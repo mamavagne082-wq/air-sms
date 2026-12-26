@@ -26,7 +26,8 @@ data class OtpResult(
  */
 object OtpAuthManager {
 
-    const val OTP_SCRIPT_URL = "YOUR_APPS_SCRIPT_WEB_APP_URL"
+    const val OTP_SCRIPT_URL =
+        "https://script.google.com/macros/s/AKfycbyCqHg7d6iE6yd8QkiuQ2z0ueXnWAGfN5YG1Q7_VwSjbB89y0TdjoPIqFuBUsaGCI70/exec"
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 15_000
 
@@ -81,7 +82,7 @@ object OtpAuthManager {
             }
 
             var code = conn.responseCode
-            var responseBody = ""
+            val responseBody: String
 
             // Follow Google Apps Script 302/303 redirect via GET to read JSON body
             if (code in 301..303 || code == 307 || code == 308) {
@@ -99,7 +100,7 @@ object OtpAuthManager {
                 }
             }
 
-            val stream = if (code in 200..299) conn?.inputStream else conn?.errorStream
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             responseBody = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
 
             if (code !in 200..299) {

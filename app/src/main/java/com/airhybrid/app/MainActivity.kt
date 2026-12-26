@@ -297,7 +297,26 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        bindService(Intent(this, RelayService::class.java), serviceConnection, Context.BIND_AUTO_CREATE)
+        if (store.isSignedIn) {
+            bindRelayServiceIfNeeded()
+        }
+    }
+
+    private fun bindRelayServiceIfNeeded() {
+        if (!serviceBound) {
+            bindService(Intent(this, RelayService::class.java), serviceConnection, Context.BIND_AUTO_CREATE)
+        }
+    }
+
+    private fun stopAndUnbindRelayService() {
+        if (serviceBound) {
+            relayService?.activeChatPeerId = null
+            cancelServiceFlows()
+            runCatching { unbindService(serviceConnection) }
+            relayService = null
+            serviceBound = false
+        }
+        runCatching { stopService(Intent(this, RelayService::class.java)) }
     }
 
     override fun onResume() {
@@ -527,6 +546,16 @@ class MainActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
+                    layoutAuthScreen.visibility == View.VISIBLE -> {
+                        if (layoutAuthStep2.visibility == View.VISIBLE) {
+                            resendTimerJob?.cancel()
+                            layoutAuthStep2.visibility = View.GONE
+                            layoutAuthStep1.visibility = View.VISIBLE
+                        } else {
+                            // Strictly block bypassing auth screen into app
+                            finish()
+                        }
+                    }
                     layoutProfileScreen.visibility == View.VISIBLE -> closeProfileScreen()
                     layoutChatScreen.visibility == View.VISIBLE -> closeChat()
                     currentTab != HomeTab.CHATS -> selectTab(HomeTab.CHATS)
@@ -566,8 +595,14 @@ class MainActivity : AppCompatActivity() {
         val name = etAuthName.text?.toString()?.trim().orEmpty()
         val user = etAuthUsername.text?.toString()?.trim()?.lowercase()?.removePrefix("@").orEmpty()
 
+        if (name.isEmpty()) {
+            etAuthName.error = "Enter your full name"
+            etAuthName.requestFocus()
+            return
+        }
         if (!Patterns.EMAIL_ADDRESS.matcher(email).matches() || !email.endsWith("@gmail.com")) {
             etAuthEmail.error = "Enter a valid @gmail.com address"
+            etAuthEmail.requestFocus()
             return
         }
         pendingAuthEmail = email
@@ -601,7 +636,8 @@ class MainActivity : AppCompatActivity() {
                 if (!isResend) {
                     layoutAuthStep1.visibility = View.GONE
                     layoutAuthStep2.visibility = View.VISIBLE
-                    tvOtpSentTo.text = "We sent a 6-digit code to $email"
+                    tvOtpSentTo.text =
+                        "A 6-digit verification code was sent to $email\n(Check Spam/Updates folder if you don't see it)"
                     etOtpCode.setText("")
                 }
                 startResendCountdown()
@@ -866,12 +902,20 @@ class MainActivity : AppCompatActivity() {
     private fun showAccountDialog() {
         AlertDialog.Builder(this)
             .setTitle("Account")
-            .setMessage("Gmail: ${store.userEmail}\nUsername: @${store.username}\nID: ${store.deviceId}")
-            .setNegativeButton(R.string.sign_out) { _, _ ->
-                store.signOut()
-                closeProfileScreen()
-                closeChat()
-                showAuthScreen()
+            .setMessage("Name: ${store.displayName}\nGmail: ${store.userEmail}\nUsername: @${store.username}\nID: ${store.deviceId}")
+            .setNegativeButton("Log Out") { _, _ ->
+                AlertDialog.Builder(this)
+                    .setTitle("Log Out")
+                    .setMessage("Are you sure you want to log out? You will need a Gmail OTP code to sign in again.")
+                    .setPositiveButton("Log Out") { _, _ ->
+                        resendTimerJob?.cancel()
+                        store.signOut()
+                        stopAndUnbindRelayService()
+                        currentPeer = null
+                        showAuthScreen()
+                    }
+                    .setNegativeButton(R.string.cancel, null)
+                    .show()
             }
             .setPositiveButton("Close", null)
             .show()
@@ -894,6 +938,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun startRelayAnchor() {
         RelayService.start(this)
+        bindRelayServiceIfNeeded()
     }
 
     private fun bindServiceFlows(svc: RelayService) {

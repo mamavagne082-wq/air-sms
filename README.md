@@ -31,20 +31,12 @@
 ---
 
 ## 📥 ডাউনলোড (APK)
-👉 **[ডাউনলোড করুন: AM Air sms Latest APK (v1.0.3)](https://github.com/mamavagne082-wq/air-sms/releases/latest)**
+👉 **[ডাউনলোড করুন: AM Air sms Latest APK (v1.0.4)](https://github.com/mamavagne082-wq/air-sms/releases/latest)**
 
 ---
 
-## 🔐 Google Apps Script (Gmail OTP) সেটআপ
-`app/src/main/java/com/airhybrid/app/core/OtpAuthManager.kt` ফাইলে নিচের লাইনে আপনার ডিপ্লয় করা `script.google.com` Web App URL বসান:
-
-```kotlin
-const val OTP_SCRIPT_URL = "https://script.google.com/macros/s/YOUR_DEPLOYMENT_ID/exec"
-```
-
-অ্যাপটি `POST` JSON পাঠায়:
-- কোড পাঠানো: `{ "action": "send", "email": "user@gmail.com" }`
-- কোড যাচাই: `{ "action": "verify", "email": "user@gmail.com", "otp": "123456" }`
+## 🔐 Google Apps Script (Gmail OTP)
+লাইভ Google Apps Script Web App URL ইতিমধ্যেই `app/src/main/java/com/airhybrid/app/core/OtpAuthManager.kt`-এ যুক্ত করা হয়েছে। নতুন অ্যাকাউন্ট খোলা বা লগইনের সময় OTP ভেরিফিকেশন বাধ্যতামূলক এবং লগ আউট না করা পর্যন্ত সেশন সেভ থাকে।
 
 ---
 

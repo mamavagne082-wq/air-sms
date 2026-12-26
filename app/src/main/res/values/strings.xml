@@ -12,7 +12,7 @@
     <string name="auth_username_hint">username (unique, e.g. alamin3829)</string>
     <string name="otp_title">Verify your Gmail</string>
     <string name="otp_hint">6-digit OTP code</string>
-    <string name="otp_verify">Verify &amp; Login</string>
+    <string name="otp_verify">Submit / Verify</string>
     <string name="otp_resend">Resend Code</string>
     <string name="e2ee_notice">Messages and calls are end-to-end encrypted. Only people in this chat can read, listen to, or share them.</string>
     <string name="sign_out">Sign out</string>
