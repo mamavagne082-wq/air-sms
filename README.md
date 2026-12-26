@@ -29,7 +29,7 @@
 
 ## 📥 ডাউনলোড (Dual-ABI APK)
 
-👉 **[ডাউনলোড করুন: AM Air sms Latest Release (v2.0.0)](https://github.com/mamavagne082-wq/air-sms/releases/latest)**
+👉 **[ডাউনলোড করুন: AM Air sms Latest Release (v2.0.1)](https://github.com/mamavagne082-wq/air-sms/releases/latest)**
 
 - নতুন 64-bit ফোন (Android 10–15): `app-arm64-v8a-release.apk`
 - পুরোনো 32-bit ফোন (Android 7/8/9): `app-armeabi-v7a-release.apk`
