@@ -2,22 +2,22 @@
 <resources>
 
     <style name="Theme.AirHybrid.Midnight" parent="Theme.Material3.Dark.NoActionBar">
-        <item name="colorPrimary">@color/midnight_accent</item>
-        <item name="android:windowBackground">@color/midnight_bg</item>
-        <item name="android:statusBarColor">@color/midnight_header</item>
-        <item name="android:navigationBarColor">@color/midnight_bg</item>
-        <item name="ahBgPrimary">@color/midnight_bg</item>
-        <item name="ahBgSurface">@color/midnight_surface</item>
-        <item name="ahBgHeader">@color/midnight_header</item>
-        <item name="ahAccent">@color/midnight_accent</item>
-        <item name="ahTextPrimary">@color/midnight_text</item>
-        <item name="ahTextSecondary">@color/midnight_text_sec</item>
-        <item name="ahBubbleOut">@color/midnight_bubble_out</item>
-        <item name="ahBubbleIn">@color/midnight_bubble_in</item>
-        <item name="ahBubbleOutText">@color/white</item>
-        <item name="ahBubbleInText">@color/midnight_text</item>
-        <item name="ahDivider">@color/midnight_divider</item>
-        <item name="ahInputBg">@color/midnight_input</item>
+        <item name="colorPrimary">@color/wa_dark_accent</item>
+        <item name="android:windowBackground">@color/wa_dark_bg</item>
+        <item name="android:statusBarColor">@color/wa_dark_bg</item>
+        <item name="android:navigationBarColor">@color/wa_dark_bg</item>
+        <item name="ahBgPrimary">@color/wa_dark_bg</item>
+        <item name="ahBgSurface">@color/wa_dark_surface</item>
+        <item name="ahBgHeader">@color/wa_dark_header</item>
+        <item name="ahAccent">@color/wa_dark_accent</item>
+        <item name="ahTextPrimary">@color/wa_text_primary</item>
+        <item name="ahTextSecondary">@color/wa_text_secondary</item>
+        <item name="ahBubbleOut">@color/wa_bubble_out</item>
+        <item name="ahBubbleIn">@color/wa_bubble_in</item>
+        <item name="ahBubbleOutText">@color/wa_text_primary</item>
+        <item name="ahBubbleInText">@color/wa_text_primary</item>
+        <item name="ahDivider">@color/wa_divider</item>
+        <item name="ahInputBg">@color/wa_dark_input</item>
     </style>
 
     <style name="Theme.AirHybrid.Obsidian" parent="Theme.Material3.Dark.NoActionBar">
@@ -53,7 +53,7 @@
         <item name="ahTextSecondary">@color/arctic_text_sec</item>
         <item name="ahBubbleOut">@color/arctic_bubble_out</item>
         <item name="ahBubbleIn">@color/arctic_bubble_in</item>
-        <item name="ahBubbleOutText">@color/white</item>
+        <item name="ahBubbleOutText">@color/arctic_text</item>
         <item name="ahBubbleInText">@color/arctic_text</item>
         <item name="ahDivider">@color/arctic_divider</item>
         <item name="ahInputBg">@color/arctic_input</item>

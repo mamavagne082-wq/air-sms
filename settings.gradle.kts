@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "AirHybrid"
+rootProject.name = "AM Air sms"
 include(":app")

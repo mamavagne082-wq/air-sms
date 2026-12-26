@@ -3,8 +3,8 @@
     android:shape="rectangle">
     <solid android:color="?attr/ahBubbleIn" />
     <corners
-        android:bottomLeftRadius="4dp"
-        android:bottomRightRadius="18dp"
-        android:topLeftRadius="18dp"
-        android:topRightRadius="18dp" />
+        android:bottomLeftRadius="12dp"
+        android:bottomRightRadius="12dp"
+        android:topLeftRadius="3dp"
+        android:topRightRadius="12dp" />
 </shape>

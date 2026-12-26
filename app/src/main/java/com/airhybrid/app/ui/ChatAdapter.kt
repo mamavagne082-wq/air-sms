@@ -1,5 +1,6 @@
 package com.airhybrid.app.ui
 
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.view.LayoutInflater
@@ -7,6 +8,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.RecyclerView
 import com.airhybrid.app.R
 import com.airhybrid.app.core.ChatMessage
@@ -21,7 +23,8 @@ class ChatAdapter(
 ) : RecyclerView.Adapter<ChatAdapter.MessageViewHolder>() {
 
     private val items = mutableListOf<ChatMessage>()
-    private val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
+    private val timeFormat = SimpleDateFormat("h:mm a", Locale.getDefault())
+    private val dateFormat = SimpleDateFormat("d MMMM yyyy", Locale.getDefault())
     private var playingMessageId: String? = null
 
     fun submitList(messages: List<ChatMessage>) {
@@ -68,12 +71,16 @@ class ChatAdapter(
     }
 
     override fun onBindViewHolder(holder: MessageViewHolder, position: Int) {
-        holder.bind(items[position])
+        val msg = items[position]
+        val dateLabel = dateFormat.format(Date(msg.timestamp))
+        val prevLabel = if (position > 0) dateFormat.format(Date(items[position - 1].timestamp)) else null
+        holder.bind(msg, if (dateLabel != prevLabel) dateLabel else null)
     }
 
     override fun getItemCount(): Int = items.size
 
     inner class MessageViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
+        private val tvDateChip: TextView = itemView.findViewById(R.id.tvDateChip)
         private val tvText: TextView = itemView.findViewById(R.id.tvMessageText)
         private val tvTime: TextView = itemView.findViewById(R.id.tvMessageTime)
         private val ivImage: ImageView = itemView.findViewById(R.id.ivMessageImage)
@@ -82,9 +89,25 @@ class ChatAdapter(
         private val tvAttachmentName: TextView = itemView.findViewById(R.id.tvAttachmentName)
         private val ivDelivered: ImageView? = itemView.findViewById(R.id.ivDelivered)
 
-        fun bind(msg: ChatMessage) {
+        fun bind(msg: ChatMessage, dateHeader: String?) {
+            if (dateHeader != null) {
+                tvDateChip.visibility = View.VISIBLE
+                tvDateChip.text = dateHeader
+            } else {
+                tvDateChip.visibility = View.GONE
+            }
+
             tvTime.text = timeFormat.format(Date(msg.timestamp))
-            ivDelivered?.visibility = if (msg.isOutgoing && msg.delivered) View.VISIBLE else View.GONE
+            if (ivDelivered != null) {
+                if (msg.isOutgoing) {
+                    ivDelivered.visibility = View.VISIBLE
+                    val tintColor = if (msg.delivered) R.color.wa_blue_tick else R.color.wa_text_secondary
+                    ivDelivered.imageTintList =
+                        ColorStateList.valueOf(ContextCompat.getColor(itemView.context, tintColor))
+                } else {
+                    ivDelivered.visibility = View.GONE
+                }
+            }
 
             ivImage.visibility = View.GONE
             layoutChip.visibility = View.GONE
@@ -101,7 +124,7 @@ class ChatAdapter(
                     } else {
                         layoutChip.visibility = View.VISIBLE
                         ivIcon.setImageResource(R.drawable.ic_file)
-                        tvAttachmentName.text = msg.attachmentName.ifBlank { "Image" }
+                        tvAttachmentName.text = msg.attachmentName.ifBlank { "Photo" }
                         layoutChip.setOnClickListener { onAttachmentClick(msg) }
                     }
                 }

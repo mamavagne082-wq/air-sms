@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="360dp"
+    android:height="640dp"
+    android:viewportWidth="360"
+    android:viewportHeight="640">
+    <!-- Subtle WhatsApp-style dark doodle wallpaper (pure vector, zero PNG bloat) -->
+    <path android:fillColor="#0B141A" android:pathData="M0,0h360v640h-360z" />
+    <path android:strokeColor="#162229" android:strokeWidth="1.5" android:fillColor="#00000000"
+        android:pathData="M34,42a16,16 0 1,0 32,0a16,16 0 1,0 -32,0M43,38h2M55,38h2M43,47q7,6 14,0" />
+    <path android:strokeColor="#162229" android:strokeWidth="1.5" android:fillColor="#00000000"
+        android:pathData="M140,28h36a6,6 0 0,1 6,6v16a6,6 0 0,1 -6,6h-22l-10,8v-8h-4a6,6 0 0,1 -6,-6v-16a6,6 0 0,1 6,-6z" />
+    <path android:strokeColor="#162229" android:strokeWidth="1.5" android:fillColor="#00000000"
+        android:pathData="M275,45l14,-22 14,22zM289,33l0,8" />
+    <path android:strokeColor="#162229" android:strokeWidth="1.5" android:fillColor="#00000000"
+        android:pathData="M220,120c0,-8 12,-14 20,-4 8,-10 20,-4 20,4 0,12 -20,22 -20,22s-20,-10 -20,-22z" />
+    <path android:strokeColor="#162229" android:strokeWidth="1.5" android:fillColor="#00000000"
+        android:pathData="M65,130l18,-10 6,16 -18,10zM71,127l6,16" />
+    <path android:strokeColor="#162229" android:strokeWidth="1.5" android:fillColor="#00000000"
+        android:pathData="M135,165a14,14 0 1,0 28,0a14,14 0 1,0 -28,0M149,151v-8M149,179v8M135,165h-8M163,165h8" />
+    <path android:strokeColor="#162229" android:strokeWidth="1.5" android:fillColor="#00000000"
+        android:pathData="M300,150h30v26h-30zM300,158h30M309,144v10M321,144v10" />
+    <path android:strokeColor="#162229" android:strokeWidth="1.5" android:fillColor="#00000000"
+        android:pathData="M24,250c12,-20 34,-20 46,0c-12,18 -34,18 -46,0zM47,242a8,8 0 1,0 0,16a8,8 0 1,0 0,-16z" />
+    <path android:strokeColor="#162229" android:strokeWidth="1.5" android:fillColor="#00000000"
+        android:pathData="M195,245a18,18 0 1,0 36,0a18,18 0 1,0 -36,0M205,245l6,6 10,-12" />
+    <path android:strokeColor="#162229" android:strokeWidth="1.5" android:fillColor="#00000000"
+        android:pathData="M112,300l18,-28 18,28 -18,10z" />
+    <path android:strokeColor="#162229" android:strokeWidth="1.5" android:fillColor="#00000000"
+        android:pathData="M285,295c0,-12 10,-22 22,-22s22,10 22,22l-6,14h-32z" />
+    <path android:strokeColor="#162229" android:strokeWidth="1.5" android:fillColor="#00000000"
+        android:pathData="M42,368h28v22h-28zM48,368v-8a8,8 0 0,1 16,0v8" />
+    <path android:strokeColor="#162229" android:strokeWidth="1.5" android:fillColor="#00000000"
+        android:pathData="M158,382l24,-12 -6,28 -8,-10z" />
+    <path android:strokeColor="#162229" android:strokeWidth="1.5" android:fillColor="#00000000"
+        android:pathData="M262,388a16,16 0 1,0 32,0a16,16 0 1,0 -32,0M272,382v12M284,382v12M272,388h12" />
+    <path android:strokeColor="#162229" android:strokeWidth="1.5" android:fillColor="#00000000"
+        android:pathData="M85,468l10,16 18,-6 -10,16 6,18 -16,-10 -16,10 6,-18 -10,-16 18,6z" />
+    <path android:strokeColor="#162229" android:strokeWidth="1.5" android:fillColor="#00000000"
+        android:pathData="M205,470h42v26h-42zM215,470l4,-8h14l4,8M226,476a7,7 0 1,0 0,14a7,7 0 1,0 0,-14z" />
+    <path android:strokeColor="#162229" android:strokeWidth="1.5" android:fillColor="#00000000"
+        android:pathData="M300,480c10,-16 26,-16 36,0v18h-36z" />
+    <path android:strokeColor="#162229" android:strokeWidth="1.5" android:fillColor="#00000000"
+        android:pathData="M30,565a18,18 0 1,0 36,0a18,18 0 1,0 -36,0M40,565h16M48,557v16" />
+    <path android:strokeColor="#162229" android:strokeWidth="1.5" android:fillColor="#00000000"
+        android:pathData="M140,570l22,-18 22,18v22h-44zM156,592v-14h12v14" />
+    <path android:strokeColor="#162229" android:strokeWidth="1.5" android:fillColor="#00000000"
+        android:pathData="M265,568h36a6,6 0 0,1 6,6v16a6,6 0 0,1 -6,6h-22l-10,8v-8h-4a6,6 0 0,1 -6,-6v-16a6,6 0 0,1 6,-6z" />
+</vector>

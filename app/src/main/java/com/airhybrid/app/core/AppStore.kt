@@ -1,3 +1,4 @@
+
 package com.airhybrid.app.core
 
 import android.content.Context
@@ -44,22 +45,44 @@ class AppStore(context: Context) {
             prefs.edit().putString(KEY_USER_EMAIL, value.trim().lowercase()).apply()
         }
 
+    var username: String
+        get() = prefs.getString(KEY_USERNAME, null) ?: defaultUsername()
+        set(value) {
+            val clean = value.trim().lowercase().removePrefix("@").replace(Regex("[^a-z0-9._]"), "")
+            prefs.edit().putString(KEY_USERNAME, clean.ifEmpty { defaultUsername() }).apply()
+        }
+
+    var aboutStatus: String
+        get() = prefs.getString(KEY_ABOUT, "Available").orEmpty().ifBlank { "Available" }
+        set(value) {
+            prefs.edit().putString(KEY_ABOUT, value.trim().take(60).ifEmpty { "Available" }).apply()
+        }
+
     var isSignedIn: Boolean
         get() = prefs.getBoolean(KEY_SIGNED_IN, false) && userEmail.isNotBlank()
         set(value) {
             prefs.edit().putBoolean(KEY_SIGNED_IN, value).apply()
         }
 
-    fun signInWithGmail(email: String, name: String) {
+    fun signInWithGmail(email: String, name: String, customUsername: String = "") {
         val cleanEmail = email.trim().lowercase()
         val cleanName = name.trim().take(32).ifEmpty {
             cleanEmail.substringBefore("@").replaceFirstChar { it.uppercaseChar() }.ifEmpty { defaultDeviceName() }
         }
+        val cleanUser = customUsername.trim().lowercase().removePrefix("@")
+            .replace(Regex("[^a-z0-9._]"), "")
+            .ifEmpty { cleanEmail.substringBefore("@").replace(Regex("[^a-z0-9._]"), "").ifEmpty { defaultUsername() } }
         prefs.edit()
             .putString(KEY_USER_EMAIL, cleanEmail)
             .putString(KEY_DISPLAY_NAME, cleanName)
+            .putString(KEY_USERNAME, cleanUser)
             .putBoolean(KEY_SIGNED_IN, true)
             .apply()
+    }
+
+    private fun defaultUsername(): String {
+        val base = userEmail.substringBefore("@").replace(Regex("[^a-z0-9]"), "")
+        return if (base.isNotEmpty()) base else "user${deviceId.take(4)}"
     }
 
     fun signOut() {
@@ -95,7 +118,7 @@ class AppStore(context: Context) {
 
     private fun defaultDeviceName(): String {
         val model = Build.MODEL?.trim().orEmpty()
-        return if (model.isNotEmpty()) model.take(20) else "AirHybrid User"
+        return if (model.isNotEmpty()) model.take(20) else "AM Air sms User"
     }
 
     // --- Blocked Peers ---
@@ -139,8 +162,13 @@ class AppStore(context: Context) {
                             isBlocked = blocked.contains(id),
                             unreadCount = obj.optInt("unread", 0),
                             email = obj.optString("email", ""),
+                            username = obj.optString("username", ""),
                             lastMessagePreview = obj.optString("lastPreview", ""),
-                            lastMessageTime = obj.optLong("lastMsgTime", 0L)
+                            lastMessageTime = obj.optLong("lastMsgTime", 0L),
+                            lastMessageOutgoing = obj.optBoolean("lastOut", false),
+                            lastMessageDelivered = obj.optBoolean("lastDeliv", false),
+                            isFavorite = obj.optBoolean("fav", false),
+                            isGroup = obj.optBoolean("group", false)
                         )
                     )
                 }
@@ -170,13 +198,77 @@ class AppStore(context: Context) {
                 isBlocked = isBlocked(peer.id),
                 unreadCount = if (peer.unreadCount > 0) peer.unreadCount else old.unreadCount,
                 email = peer.email.ifBlank { old.email },
+                username = peer.username.ifBlank { old.username },
                 lastMessagePreview = peer.lastMessagePreview.ifBlank { old.lastMessagePreview },
-                lastMessageTime = maxOf(peer.lastMessageTime, old.lastMessageTime)
+                lastMessageTime = maxOf(peer.lastMessageTime, old.lastMessageTime),
+                lastMessageOutgoing = if (peer.lastMessageTime >= old.lastMessageTime) peer.lastMessageOutgoing else old.lastMessageOutgoing,
+                lastMessageDelivered = if (peer.lastMessageTime >= old.lastMessageTime) peer.lastMessageDelivered else old.lastMessageDelivered,
+                isFavorite = old.isFavorite || peer.isFavorite,
+                isGroup = old.isGroup || peer.isGroup
             )
         } else {
             peers.add(peer.copy(isBlocked = isBlocked(peer.id)))
         }
         savePeers(peers)
+    }
+
+    @Synchronized
+    fun toggleFavorite(peerId: String) {
+        val updated = getPeers().map { if (it.id == peerId) it.copy(isFavorite = !it.isFavorite) else it }
+        savePeers(updated)
+    }
+
+    @Synchronized
+    fun markAllRead() {
+        val updated = getPeers().map { it.copy(unreadCount = 0) }
+        savePeers(updated)
+    }
+
+    @Synchronized
+    fun getCallLogs(): List<CallLogEntry> {
+        val raw = prefs.getString(KEY_CALL_LOGS, null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    add(
+                        CallLogEntry(
+                            id = o.optString("id"),
+                            peerId = o.optString("peerId"),
+                            peerName = o.optString("peerName"),
+                            isVideo = o.optBoolean("isVideo", false),
+                            isOutgoing = o.optBoolean("isOut", true),
+                            timestamp = o.optLong("ts", 0L),
+                            routeMode = runCatching { RouteMode.valueOf(o.optString("route", "MESH")) }
+                                .getOrDefault(RouteMode.MESH)
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    @Synchronized
+    fun addCallLog(entry: CallLogEntry) {
+        val list = getCallLogs().toMutableList()
+        list.add(0, entry)
+        val trimmed = list.take(50)
+        val arr = JSONArray()
+        trimmed.forEach {
+            arr.put(JSONObject().apply {
+                put("id", it.id)
+                put("peerId", it.peerId)
+                put("peerName", it.peerName)
+                put("isVideo", it.isVideo)
+                put("isOut", it.isOutgoing)
+                put("ts", it.timestamp)
+                put("route", it.routeMode.name)
+            })
+        }
+        prefs.edit().putString(KEY_CALL_LOGS, arr.toString()).apply()
     }
 
     @Synchronized
@@ -211,8 +303,13 @@ class AppStore(context: Context) {
                 put("publicKey", p.publicKeyBase64)
                 put("unread", p.unreadCount)
                 put("email", p.email)
+                put("username", p.username)
                 put("lastPreview", p.lastMessagePreview)
                 put("lastMsgTime", p.lastMessageTime)
+                put("lastOut", p.lastMessageOutgoing)
+                put("lastDeliv", p.lastMessageDelivered)
+                put("fav", p.isFavorite)
+                put("group", p.isGroup)
             })
         }
         prefs.edit().putString(KEY_PEERS, arr.toString()).apply()
@@ -269,8 +366,10 @@ class AppStore(context: Context) {
         val peers = getPeers().map { p ->
             if (p.id == message.peerId) {
                 p.copy(
-                    lastMessagePreview = if (message.isOutgoing) "You: $preview" else preview,
+                    lastMessagePreview = preview,
                     lastMessageTime = message.timestamp,
+                    lastMessageOutgoing = message.isOutgoing,
+                    lastMessageDelivered = message.delivered,
                     lastSeen = maxOf(p.lastSeen, message.timestamp),
                     route = message.routeMode
                 )
@@ -321,6 +420,9 @@ class AppStore(context: Context) {
         private const val KEY_DEVICE_ID = "device_id"
         private const val KEY_DISPLAY_NAME = "display_name"
         private const val KEY_USER_EMAIL = "user_email"
+        private const val KEY_USERNAME = "username"
+        private const val KEY_ABOUT = "about_status"
+        private const val KEY_CALL_LOGS = "call_logs"
         private const val KEY_SIGNED_IN = "is_signed_in"
         private const val KEY_PUBLIC_KEY = "ec_pub"
         private const val KEY_PRIVATE_KEY = "ec_priv"

@@ -151,7 +151,7 @@ class RelayService : Service() {
         )
 
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-        relayWakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AirHybrid::RelayBurst")?.apply {
+        relayWakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AMAirSms::RelayBurst")?.apply {
             setReferenceCounted(false)
         }
 

@@ -112,8 +112,23 @@ data class Peer(
     val isBlocked: Boolean = false,
     val unreadCount: Int = 0,
     val email: String = "",
+    val username: String = "",
     val lastMessagePreview: String = "",
-    val lastMessageTime: Long = 0L
+    val lastMessageTime: Long = 0L,
+    val lastMessageOutgoing: Boolean = false,
+    val lastMessageDelivered: Boolean = false,
+    val isFavorite: Boolean = false,
+    val isGroup: Boolean = false
+)
+
+data class CallLogEntry(
+    val id: String,
+    val peerId: String,
+    val peerName: String,
+    val isVideo: Boolean,
+    val isOutgoing: Boolean,
+    val timestamp: Long = System.currentTimeMillis(),
+    val routeMode: RouteMode = RouteMode.MESH
 )
 
 data class ChatMessage(

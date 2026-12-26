@@ -363,7 +363,7 @@ class CallActivity : AppCompatActivity() {
 
     private fun startCameraThread() {
         if (cameraThread != null) return
-        cameraThread = HandlerThread("AirHybridCam").apply { start() }
+        cameraThread = HandlerThread("AMAirSmsCam").apply { start() }
         cameraHandler = Handler(cameraThread!!.looper)
     }
 

@@ -21,13 +21,13 @@ import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.os.PowerManager
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.util.Patterns
 import android.view.LayoutInflater
-import android.view.SurfaceView
 import android.view.View
 import android.widget.EditText
 import android.widget.ImageButton
@@ -47,7 +47,10 @@ import androidx.recyclerview.widget.RecyclerView
 import com.airhybrid.app.core.AppStore
 import com.airhybrid.app.core.AppTheme
 import com.airhybrid.app.core.AppUpdater
+import com.airhybrid.app.core.CallLogEntry
 import com.airhybrid.app.core.ChatMessage
+import com.airhybrid.app.core.CryptoManager
+import com.airhybrid.app.core.OtpAuthManager
 import com.airhybrid.app.core.PacketType
 import com.airhybrid.app.core.Peer
 import com.airhybrid.app.core.ReleaseInfo
@@ -65,9 +68,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
+
+    private enum class ChatFilter { ALL, UNREAD, FAVORITES, GROUPS }
+    private enum class HomeTab { CHATS, UPDATES, COMMUNITIES, CALLS }
 
     private lateinit var store: AppStore
     private lateinit var mediaEngine: MediaEngine
@@ -76,27 +84,66 @@ class MainActivity : AppCompatActivity() {
     private var serviceBound = false
     private var serviceCollectJobs = mutableListOf<Job>()
 
-    // Screens
+    // Top-level screens
     private lateinit var layoutAuthScreen: View
+    private lateinit var layoutAuthStep1: View
+    private lateinit var layoutAuthStep2: View
     private lateinit var layoutPeersScreen: View
     private lateinit var layoutChatScreen: View
-    private lateinit var layoutEmptyPeers: View
-    private lateinit var rvPeers: RecyclerView
-    private lateinit var rvMessages: RecyclerView
-    private lateinit var tvScanStatus: TextView
+    private lateinit var layoutProfileScreen: View
+
+    // Auth views
     private lateinit var etAuthEmail: EditText
     private lateinit var etAuthName: EditText
+    private lateinit var etAuthUsername: EditText
+    private lateinit var etOtpCode: EditText
+    private lateinit var tvOtpSentTo: TextView
+    private lateinit var pbAuthSend: ProgressBar
+    private lateinit var pbAuthVerify: ProgressBar
+    private lateinit var btnAuthContinue: View
+    private lateinit var btnVerifyOtp: View
+    private lateinit var btnResendOtp: TextView
+    private var pendingAuthEmail = ""
+    private var pendingAuthName = ""
+    private var pendingAuthUsername = ""
+    private var resendTimerJob: Job? = null
+    private var resendSecondsLeft = 0
+
+    // Home views
+    private lateinit var tvHomeTitle: TextView
+    private lateinit var viewPeersStatusDot: View
     private lateinit var etSearchChats: EditText
     private lateinit var btnClearSearch: ImageButton
-    private var searchQuery: String = ""
+    private lateinit var rvPeers: RecyclerView
+    private lateinit var layoutEmptyPeers: View
+    private lateinit var tvScanStatus: TextView
+    private lateinit var tvNavChatsBadge: TextView
+    private lateinit var tabChats: View
+    private lateinit var tabUpdates: View
+    private lateinit var tabCommunities: View
+    private lateinit var tabCalls: View
+    private lateinit var pillChats: View
+    private lateinit var pillUpdates: View
+    private lateinit var pillCommunities: View
+    private lateinit var pillCalls: View
+    private lateinit var labelChats: TextView
+    private lateinit var labelUpdates: TextView
+    private lateinit var labelCommunities: TextView
+    private lateinit var labelCalls: TextView
+    private lateinit var chipAll: TextView
+    private lateinit var chipUnread: TextView
+    private lateinit var chipFavorites: TextView
+    private lateinit var chipGroups: TextView
+    private lateinit var tvCallLogsContent: TextView
+    private lateinit var tvMyStatusAvatar: TextView
+    private lateinit var tvMyStatusText: TextView
 
-    // Status dots (the ONLY auto-routing indicator in UI)
-    private lateinit var viewPeersStatusDot: View
-    private lateinit var viewChatStatusDot: View
-
-    // Chat header & composer
+    // Chat views
+    private lateinit var rvMessages: RecyclerView
     private lateinit var tvChatAvatar: TextView
     private lateinit var tvChatPeerName: TextView
+    private lateinit var tvChatSubtitle: TextView
+    private lateinit var viewChatStatusDot: View
     private lateinit var tvBlockedBanner: TextView
     private lateinit var etMessage: EditText
     private lateinit var btnVoice: ImageButton
@@ -104,14 +151,24 @@ class MainActivity : AppCompatActivity() {
     private lateinit var layoutRecordingBar: View
     private lateinit var tvRecordingTimer: TextView
 
+    // Profile views
+    private lateinit var tvProfileStatusBubble: TextView
+    private lateinit var tvProfileAvatar: TextView
+    private lateinit var tvProfileName: TextView
+    private lateinit var tvProfileUsername: TextView
+    private lateinit var tvSettingNetworkSub: TextView
+    private lateinit var tvSettingDeviceSub: TextView
+    private lateinit var tvSettingAccountSub: TextView
+
     private lateinit var peerAdapter: PeerAdapter
     private lateinit var chatAdapter: ChatAdapter
 
+    private var currentFilter = ChatFilter.ALL
+    private var currentTab = HomeTab.CHATS
+    private var searchQuery = ""
     private var currentPeer: Peer? = null
     private var isRecordingVoice = false
     private var recordingTimerJob: Job? = null
-    private var activeCallDialog: AlertDialog? = null
-    private var activeCallPeerId: String? = null
     private var updateCheckDone = false
     private var radioPromptedOnce = false
     private var pendingUpdateApk: File? = null
@@ -149,6 +206,11 @@ class MainActivity : AppCompatActivity() {
                             .joinToString(" ") { w -> w.replaceFirstChar { it.uppercaseChar() } }
                     )
                 }
+                if (etAuthUsername.text.isNullOrBlank()) {
+                    etAuthUsername.setText(
+                        email.substringBefore("@").lowercase().replace(Regex("[^a-z0-9._]"), "")
+                    )
+                }
             }
         }
     }
@@ -170,6 +232,12 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) handlePickedAttachment(uri)
+    }
+
+    private val cameraLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        // Camera shortcut opens system camera cleanly without heavy CameraX dependency
     }
 
     private val screenShareLauncher = registerForActivityResult(
@@ -221,14 +289,15 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         intent.getStringExtra(EXTRA_OPEN_PEER_ID)?.let { peerId ->
-            store.getPeer(peerId)?.let { openChat(it) }
+            if (store.isSignedIn) {
+                store.getPeer(peerId)?.let { openChat(it) }
+            }
         }
     }
 
     override fun onStart() {
         super.onStart()
-        val intent = Intent(this, RelayService::class.java)
-        bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
+        bindService(Intent(this, RelayService::class.java), serviceConnection, Context.BIND_AUTO_CREATE)
     }
 
     override fun onResume() {
@@ -254,36 +323,80 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        resendTimerJob?.cancel()
         recordingTimerJob?.cancel()
-        activeCallDialog?.dismiss()
         mediaEngine.release()
         super.onDestroy()
     }
 
     private fun bindViews() {
         layoutAuthScreen = findViewById(R.id.layoutAuthScreen)
+        layoutAuthStep1 = findViewById(R.id.layoutAuthStep1)
+        layoutAuthStep2 = findViewById(R.id.layoutAuthStep2)
         layoutPeersScreen = findViewById(R.id.layoutPeersScreen)
         layoutChatScreen = findViewById(R.id.layoutChatScreen)
-        layoutEmptyPeers = findViewById(R.id.layoutEmptyPeers)
-        rvPeers = findViewById(R.id.rvPeers)
-        rvMessages = findViewById(R.id.rvMessages)
-        tvScanStatus = findViewById(R.id.tvScanStatus)
+        layoutProfileScreen = findViewById(R.id.layoutProfileScreen)
+
         etAuthEmail = findViewById(R.id.etAuthEmail)
         etAuthName = findViewById(R.id.etAuthName)
+        etAuthUsername = findViewById(R.id.etAuthUsername)
+        etOtpCode = findViewById(R.id.etOtpCode)
+        tvOtpSentTo = findViewById(R.id.tvOtpSentTo)
+        pbAuthSend = findViewById(R.id.pbAuthSend)
+        pbAuthVerify = findViewById(R.id.pbAuthVerify)
+        btnAuthContinue = findViewById(R.id.btnAuthContinue)
+        btnVerifyOtp = findViewById(R.id.btnVerifyOtp)
+        btnResendOtp = findViewById(R.id.btnResendOtp)
+
+        tvHomeTitle = findViewById(R.id.tvHomeTitle)
+        viewPeersStatusDot = findViewById(R.id.viewPeersStatusDot)
         etSearchChats = findViewById(R.id.etSearchChats)
         btnClearSearch = findViewById(R.id.btnClearSearch)
+        rvPeers = findViewById(R.id.rvPeers)
+        layoutEmptyPeers = findViewById(R.id.layoutEmptyPeers)
+        tvScanStatus = findViewById(R.id.tvScanStatus)
+        tvNavChatsBadge = findViewById(R.id.tvNavChatsBadge)
 
-        viewPeersStatusDot = findViewById(R.id.viewPeersStatusDot)
-        viewChatStatusDot = findViewById(R.id.viewChatStatusDot)
+        tabChats = findViewById(R.id.tabChats)
+        tabUpdates = findViewById(R.id.tabUpdates)
+        tabCommunities = findViewById(R.id.tabCommunities)
+        tabCalls = findViewById(R.id.tabCalls)
+        pillChats = findViewById(R.id.pillChats)
+        pillUpdates = findViewById(R.id.pillUpdates)
+        pillCommunities = findViewById(R.id.pillCommunities)
+        pillCalls = findViewById(R.id.pillCalls)
+        labelChats = findViewById(R.id.labelChats)
+        labelUpdates = findViewById(R.id.labelUpdates)
+        labelCommunities = findViewById(R.id.labelCommunities)
+        labelCalls = findViewById(R.id.labelCalls)
 
+        chipAll = findViewById(R.id.chipAll)
+        chipUnread = findViewById(R.id.chipUnread)
+        chipFavorites = findViewById(R.id.chipFavorites)
+        chipGroups = findViewById(R.id.chipGroups)
+        tvCallLogsContent = findViewById(R.id.tvCallLogsContent)
+        tvMyStatusAvatar = findViewById(R.id.tvMyStatusAvatar)
+        tvMyStatusText = findViewById(R.id.tvMyStatusText)
+
+        rvMessages = findViewById(R.id.rvMessages)
         tvChatAvatar = findViewById(R.id.tvChatAvatar)
         tvChatPeerName = findViewById(R.id.tvChatPeerName)
+        tvChatSubtitle = findViewById(R.id.tvChatSubtitle)
+        viewChatStatusDot = findViewById(R.id.viewChatStatusDot)
         tvBlockedBanner = findViewById(R.id.tvBlockedBanner)
         etMessage = findViewById(R.id.etMessage)
         btnVoice = findViewById(R.id.btnVoice)
         btnSend = findViewById(R.id.btnSend)
         layoutRecordingBar = findViewById(R.id.layoutRecordingBar)
         tvRecordingTimer = findViewById(R.id.tvRecordingTimer)
+
+        tvProfileStatusBubble = findViewById(R.id.tvProfileStatusBubble)
+        tvProfileAvatar = findViewById(R.id.tvProfileAvatar)
+        tvProfileName = findViewById(R.id.tvProfileName)
+        tvProfileUsername = findViewById(R.id.tvProfileUsername)
+        tvSettingNetworkSub = findViewById(R.id.tvSettingNetworkSub)
+        tvSettingDeviceSub = findViewById(R.id.tvSettingDeviceSub)
+        tvSettingAccountSub = findViewById(R.id.tvSettingAccountSub)
     }
 
     private fun setupAdapters() {
@@ -303,17 +416,26 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupListeners() {
-        // Gmail authentication flow
+        // --- 2-Step Gmail OTP Auth ---
         findViewById<View>(R.id.btnPickGmailAccount).setOnClickListener { launchGmailAccountPicker() }
-        findViewById<View>(R.id.btnAuthContinue).setOnClickListener { completeGmailSignIn() }
+        btnAuthContinue.setOnClickListener { requestGmailOtp() }
+        btnVerifyOtp.setOnClickListener { submitOtpVerification() }
+        btnResendOtp.setOnClickListener {
+            if (resendSecondsLeft <= 0) sendOtpRequest(pendingAuthEmail, isResend = true)
+        }
+        findViewById<View>(R.id.btnOtpChangeEmail).setOnClickListener {
+            resendTimerJob?.cancel()
+            layoutAuthStep2.visibility = View.GONE
+            layoutAuthStep1.visibility = View.VISIBLE
+        }
 
-        // Theme toggle (quick dark/light switch) + full 4-theme picker
-        findViewById<View>(R.id.btnThemeToggle).setOnClickListener { toggleDarkLightMode() }
-        findViewById<View>(R.id.btnTheme).setOnClickListener { showThemePicker() }
-        findViewById<View>(R.id.btnProfile).setOnClickListener { showProfileDialog() }
-        findViewById<View>(R.id.btnAddPeer).setOnClickListener { showAddContactDialog() }
+        // --- Home Header & Overflow Menu ---
+        findViewById<View>(R.id.btnHomeCamera).setOnClickListener { openCameraShortcut() }
+        findViewById<View>(R.id.btnHomeMenu).setOnClickListener { showHomeOverflowMenu(it) }
+        findViewById<View>(R.id.btnFabNewChat).setOnClickListener { showAddContactDialog(isGroup = false) }
+        findViewById<View>(R.id.rowMyStatus).setOnClickListener { showEditStatusDialog() }
 
-        // Live searchable chats & contacts
+        // --- Search bar ---
         etSearchChats.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
@@ -323,10 +445,22 @@ class MainActivity : AppCompatActivity() {
             }
             override fun afterTextChanged(s: Editable?) {}
         })
-        btnClearSearch.setOnClickListener {
-            etSearchChats.setText("")
-        }
+        btnClearSearch.setOnClickListener { etSearchChats.setText("") }
 
+        // --- Filter Chips ---
+        chipAll.setOnClickListener { selectFilter(ChatFilter.ALL) }
+        chipUnread.setOnClickListener { selectFilter(ChatFilter.UNREAD) }
+        chipFavorites.setOnClickListener { selectFilter(ChatFilter.FAVORITES) }
+        chipGroups.setOnClickListener { selectFilter(ChatFilter.GROUPS) }
+        findViewById<View>(R.id.chipAdd).setOnClickListener { showAddContactDialog(isGroup = false) }
+
+        // --- 4 Bottom Navigation Tabs ---
+        findViewById<View>(R.id.navChats).setOnClickListener { selectTab(HomeTab.CHATS) }
+        findViewById<View>(R.id.navUpdates).setOnClickListener { selectTab(HomeTab.UPDATES) }
+        findViewById<View>(R.id.navCommunities).setOnClickListener { selectTab(HomeTab.COMMUNITIES) }
+        findViewById<View>(R.id.navCalls).setOnClickListener { selectTab(HomeTab.CALLS) }
+
+        // --- Chat Screen ---
         findViewById<View>(R.id.btnChatBack).setOnClickListener { closeChat() }
         findViewById<View>(R.id.btnAudioCall).setOnClickListener {
             currentPeer?.let { startLocalCall(it, isVideo = false) }
@@ -334,12 +468,12 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.btnVideoCall).setOnClickListener {
             currentPeer?.let { startLocalCall(it, isVideo = true) }
         }
-        findViewById<View>(R.id.btnChatMenu).setOnClickListener { anchor ->
-            showChatOverflowMenu(anchor)
-        }
-
-        findViewById<View>(R.id.btnAttach).setOnClickListener {
-            filePickerLauncher.launch(arrayOf("*/*"))
+        findViewById<View>(R.id.btnChatMenu).setOnClickListener { showChatOverflowMenu(it) }
+        findViewById<View>(R.id.btnAttach).setOnClickListener { filePickerLauncher.launch(arrayOf("*/*")) }
+        findViewById<View>(R.id.btnChatCamera).setOnClickListener { openCameraShortcut() }
+        findViewById<View>(R.id.btnEmoji).setOnClickListener {
+            etMessage.append("😊")
+            etMessage.setSelection(etMessage.text.length)
         }
 
         etMessage.addTextChangedListener(object : TextWatcher {
@@ -355,36 +489,422 @@ class MainActivity : AppCompatActivity() {
         btnSend.setOnClickListener { sendCurrentText() }
         btnVoice.setOnClickListener { toggleVoiceRecording() }
         findViewById<View>(R.id.btnCancelRecording).setOnClickListener { cancelVoiceRecording() }
+
+        // --- Profile & Settings Screen ---
+        findViewById<View>(R.id.btnProfileBack).setOnClickListener { closeProfileScreen() }
+        findViewById<View>(R.id.btnProfileSearch).setOnClickListener {
+            closeProfileScreen()
+            etSearchChats.requestFocus()
+        }
+        findViewById<View>(R.id.btnProfileQr).setOnClickListener { showQrIdDialog() }
+        findViewById<View>(R.id.btnProfileEdit).setOnClickListener { showEditProfileDialog() }
+        tvProfileStatusBubble.setOnClickListener { showEditStatusDialog() }
+
+        findViewById<View>(R.id.rowSettingNetwork).setOnClickListener { showNetworkStatusDialog() }
+        findViewById<View>(R.id.rowSettingDevices).setOnClickListener { showQrIdDialog() }
+        findViewById<View>(R.id.rowSettingAccount).setOnClickListener { showAccountDialog() }
+        findViewById<View>(R.id.rowSettingPrivacy).setOnClickListener { showPrivacyDialog() }
+        findViewById<View>(R.id.rowSettingLists).setOnClickListener {
+            closeProfileScreen()
+            selectFilter(ChatFilter.FAVORITES)
+        }
+        findViewById<View>(R.id.rowSettingChats).setOnClickListener { showThemePicker() }
+        findViewById<View>(R.id.rowSettingNotifications).setOnClickListener {
+            Toast.makeText(this, "Notifications active for personal messages only", Toast.LENGTH_SHORT).show()
+        }
+        findViewById<View>(R.id.rowSettingStorage).setOnClickListener {
+            val mediaBytes = File(filesDir, "media").walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            val mb = String.format(Locale.US, "%.2f MB", mediaBytes / (1024f * 1024f))
+            AlertDialog.Builder(this)
+                .setTitle("Storage and data")
+                .setMessage("Local media used: $mb\nBlind relay packets use 0 bytes of permanent storage.")
+                .setPositiveButton("OK", null)
+                .show()
+        }
     }
 
     private fun setupBackNavigation() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (layoutChatScreen.visibility == View.VISIBLE) {
-                    closeChat()
-                } else {
-                    isEnabled = false
-                    onBackPressedDispatcher.onBackPressed()
+                when {
+                    layoutProfileScreen.visibility == View.VISIBLE -> closeProfileScreen()
+                    layoutChatScreen.visibility == View.VISIBLE -> closeChat()
+                    currentTab != HomeTab.CHATS -> selectTab(HomeTab.CHATS)
+                    else -> {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                    }
                 }
             }
         })
+    }
+
+    // ==================== AUTH (GOOGLE APPS SCRIPT GMAIL OTP) ====================
+
+    private fun showAuthScreen() {
+        layoutAuthScreen.visibility = View.VISIBLE
+        layoutAuthStep1.visibility = View.VISIBLE
+        layoutAuthStep2.visibility = View.GONE
+        layoutPeersScreen.visibility = View.GONE
+        layoutChatScreen.visibility = View.GONE
+        layoutProfileScreen.visibility = View.GONE
+    }
+
+    private fun launchGmailAccountPicker() {
+        runCatching {
+            val intent = AccountManager.newChooseAccountIntent(
+                null, null, arrayOf("com.google"), null, null, null, null
+            )
+            gmailPickerLauncher.launch(intent)
+        }.onFailure {
+            Toast.makeText(this, "Enter your Gmail address below", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun requestGmailOtp() {
+        val email = etAuthEmail.text?.toString()?.trim()?.lowercase().orEmpty()
+        val name = etAuthName.text?.toString()?.trim().orEmpty()
+        val user = etAuthUsername.text?.toString()?.trim()?.lowercase()?.removePrefix("@").orEmpty()
+
+        if (!Patterns.EMAIL_ADDRESS.matcher(email).matches() || !email.endsWith("@gmail.com")) {
+            etAuthEmail.error = "Enter a valid @gmail.com address"
+            return
+        }
+        pendingAuthEmail = email
+        pendingAuthName = name
+        pendingAuthUsername = user
+        sendOtpRequest(email, isResend = false)
+    }
+
+    private fun sendOtpRequest(email: String, isResend: Boolean) {
+        if (!OtpAuthManager.isConfigured()) {
+            AlertDialog.Builder(this)
+                .setTitle("Google Apps Script URL Required")
+                .setMessage(
+                    "Set your deployed script.google.com Web App URL inside OtpAuthManager.kt:\n\n" +
+                        "OTP_SCRIPT_URL = \"https://script.google.com/macros/s/.../exec\"\n\n" +
+                        "Then rebuild to send real 6-digit OTP emails."
+                )
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+
+        pbAuthSend.visibility = View.VISIBLE
+        btnAuthContinue.isEnabled = false
+        lifecycleScope.launch {
+            val res = OtpAuthManager.sendOtp(email)
+            pbAuthSend.visibility = View.GONE
+            btnAuthContinue.isEnabled = true
+
+            if (res.success) {
+                if (!isResend) {
+                    layoutAuthStep1.visibility = View.GONE
+                    layoutAuthStep2.visibility = View.VISIBLE
+                    tvOtpSentTo.text = "We sent a 6-digit code to $email"
+                    etOtpCode.setText("")
+                }
+                startResendCountdown()
+                Toast.makeText(this@MainActivity, "OTP sent to $email", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this@MainActivity, res.message, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun startResendCountdown() {
+        resendTimerJob?.cancel()
+        resendSecondsLeft = 60
+        resendTimerJob = lifecycleScope.launch {
+            while (isActive && resendSecondsLeft > 0) {
+                btnResendOtp.text = "Resend in ${resendSecondsLeft}s"
+                btnResendOtp.alpha = 0.5f
+                delay(1000)
+                resendSecondsLeft--
+            }
+            btnResendOtp.text = getString(R.string.otp_resend)
+            btnResendOtp.alpha = 1.0f
+        }
+    }
+
+    private fun submitOtpVerification() {
+        val code = etOtpCode.text?.toString()?.trim().orEmpty()
+        if (code.length != 6) {
+            etOtpCode.error = "Enter the 6-digit OTP code"
+            return
+        }
+
+        pbAuthVerify.visibility = View.VISIBLE
+        btnVerifyOtp.isEnabled = false
+        lifecycleScope.launch {
+            val res = OtpAuthManager.verifyOtp(pendingAuthEmail, code)
+            pbAuthVerify.visibility = View.GONE
+            btnVerifyOtp.isEnabled = true
+
+            if (res.success) {
+                resendTimerJob?.cancel()
+                store.signInWithGmail(pendingAuthEmail, pendingAuthName, pendingAuthUsername)
+                showHomeScreen()
+                requestRuntimePermissions()
+                ensureOfflineRadiosEnabled(promptLocation = true)
+                checkBatteryOptimization()
+                startRelayAnchor()
+                checkForAppUpdateSilently()
+            } else {
+                etOtpCode.error = res.message
+                Toast.makeText(this@MainActivity, res.message, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    // ==================== HOME / TABS / FILTERS ====================
+
+    private fun showHomeScreen() {
+        layoutAuthScreen.visibility = View.GONE
+        layoutPeersScreen.visibility = View.VISIBLE
+        layoutChatScreen.visibility = View.GONE
+        layoutProfileScreen.visibility = View.GONE
+        selectTab(currentTab)
+        refreshPeersList()
+        tvMyStatusAvatar.text = store.displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "A"
+        tvMyStatusText.text = store.aboutStatus
+    }
+
+    private fun selectTab(tab: HomeTab) {
+        currentTab = tab
+        tabChats.visibility = if (tab == HomeTab.CHATS) View.VISIBLE else View.GONE
+        tabUpdates.visibility = if (tab == HomeTab.UPDATES) View.VISIBLE else View.GONE
+        tabCommunities.visibility = if (tab == HomeTab.COMMUNITIES) View.VISIBLE else View.GONE
+        tabCalls.visibility = if (tab == HomeTab.CALLS) View.VISIBLE else View.GONE
+
+        pillChats.visibility = if (tab == HomeTab.CHATS) View.VISIBLE else View.INVISIBLE
+        pillUpdates.visibility = if (tab == HomeTab.UPDATES) View.VISIBLE else View.INVISIBLE
+        pillCommunities.visibility = if (tab == HomeTab.COMMUNITIES) View.VISIBLE else View.INVISIBLE
+        pillCalls.visibility = if (tab == HomeTab.CALLS) View.VISIBLE else View.INVISIBLE
+
+        val activeColor = ContextCompat.getColor(this, R.color.wa_text_primary)
+        val idleColor = ContextCompat.getColor(this, R.color.wa_text_secondary)
+        labelChats.setTextColor(if (tab == HomeTab.CHATS) activeColor else idleColor)
+        labelUpdates.setTextColor(if (tab == HomeTab.UPDATES) activeColor else idleColor)
+        labelCommunities.setTextColor(if (tab == HomeTab.COMMUNITIES) activeColor else idleColor)
+        labelCalls.setTextColor(if (tab == HomeTab.CALLS) activeColor else idleColor)
+
+        tvHomeTitle.text = when (tab) {
+            HomeTab.CHATS -> getString(R.string.app_name)
+            HomeTab.UPDATES -> "Updates"
+            HomeTab.COMMUNITIES -> "Communities"
+            HomeTab.CALLS -> "Calls"
+        }
+
+        if (tab == HomeTab.CALLS) renderCallLogs()
+    }
+
+    private fun selectFilter(filter: ChatFilter) {
+        currentFilter = filter
+        val chips = listOf(
+            chipAll to ChatFilter.ALL,
+            chipUnread to ChatFilter.UNREAD,
+            chipFavorites to ChatFilter.FAVORITES,
+            chipGroups to ChatFilter.GROUPS
+        )
+        val activeText = ContextCompat.getColor(this, R.color.wa_chip_active_text)
+        val idleText = ContextCompat.getColor(this, R.color.wa_text_secondary)
+        chips.forEach { (view, f) ->
+            val selected = f == filter
+            view.setBackgroundResource(if (selected) R.drawable.bg_chip_active else R.drawable.bg_chip_inactive)
+            view.setTextColor(if (selected) activeText else idleText)
+        }
+        refreshPeersList()
+    }
+
+    private fun renderCallLogs() {
+        val logs = store.getCallLogs()
+        if (logs.isEmpty()) {
+            tvCallLogsContent.text = "No recent calls yet."
+            return
+        }
+        val fmt = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault())
+        tvCallLogsContent.text = logs.joinToString("\n\n") { entry ->
+            val kind = if (entry.isVideo) "Video call" else "Voice call"
+            val dir = if (entry.isOutgoing) "↗" else "↙"
+            "$dir  ${entry.peerName}\n     $kind • ${fmt.format(Date(entry.timestamp))}"
+        }
+    }
+
+    private fun showHomeOverflowMenu(anchor: View) {
+        val popup = PopupMenu(this, anchor)
+        popup.menuInflater.inflate(R.menu.menu_home, popup.menu)
+        popup.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                R.id.home_new_group -> { showAddContactDialog(isGroup = true); true }
+                R.id.home_broadcast -> {
+                    Toast.makeText(this, "Messages auto-relay over the mesh when offline", Toast.LENGTH_SHORT).show()
+                    true
+                }
+                R.id.home_linked_devices -> { showQrIdDialog(); true }
+                R.id.home_starred -> { selectFilter(ChatFilter.FAVORITES); true }
+                R.id.home_read_all -> {
+                    store.markAllRead()
+                    refreshPeersList()
+                    true
+                }
+                R.id.home_events -> {
+                    Toast.makeText(this, "No upcoming events", Toast.LENGTH_SHORT).show()
+                    true
+                }
+                R.id.home_settings -> { openProfileScreen(); true }
+                else -> false
+            }
+        }
+        popup.show()
+    }
+
+    // ==================== PROFILE & SETTINGS ====================
+
+    private fun openProfileScreen() {
+        tvProfileStatusBubble.text = store.aboutStatus
+        tvProfileAvatar.text = store.displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "A"
+        tvProfileName.text = store.displayName
+        tvProfileUsername.text = "@${store.username}"
+        val mode = relayService?.activeRoute?.value ?: RouteMode.MESH
+        val modeText = when (mode) {
+            RouteMode.ONLINE -> "🟢 Online (Internet)"
+            RouteMode.LAN -> "🔵 Local Router / LAN"
+            RouteMode.MESH -> "🟠 Offline E2EE Mesh"
+        }
+        tvSettingNetworkSub.text = modeText
+        tvSettingDeviceSub.text = "ID: ${store.deviceId}"
+        tvSettingAccountSub.text = store.userEmail.ifBlank { "Security notifications, Gmail" }
+
+        layoutPeersScreen.visibility = View.GONE
+        layoutChatScreen.visibility = View.GONE
+        layoutProfileScreen.visibility = View.VISIBLE
+    }
+
+    private fun closeProfileScreen() {
+        layoutProfileScreen.visibility = View.GONE
+        layoutPeersScreen.visibility = View.VISIBLE
+    }
+
+    private fun showEditProfileDialog() {
+        val view = LayoutInflater.from(this).inflate(R.layout.dialog_edit_profile, null)
+        val l1 = view.findViewById<TextView>(R.id.tvDialogLabel1)
+        val e1 = view.findViewById<EditText>(R.id.etDialogInput1)
+        val l2 = view.findViewById<TextView>(R.id.tvDialogLabel2)
+        val e2 = view.findViewById<EditText>(R.id.etDialogInput2)
+        l1.text = "Display name"
+        e1.setText(store.displayName)
+        l2.text = "@username"
+        e2.setText(store.username)
+
+        AlertDialog.Builder(this)
+            .setTitle("Edit profile")
+            .setView(view)
+            .setPositiveButton(R.string.save) { _, _ ->
+                store.displayName = e1.text?.toString().orEmpty()
+                store.username = e2.text?.toString().orEmpty()
+                openProfileScreen()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun showEditStatusDialog() {
+        val input = EditText(this).apply {
+            setText(store.aboutStatus)
+            setPadding(48, 32, 48, 16)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Update status")
+            .setView(input)
+            .setPositiveButton(R.string.save) { _, _ ->
+                store.aboutStatus = input.text?.toString().orEmpty()
+                tvProfileStatusBubble.text = store.aboutStatus
+                tvMyStatusText.text = store.aboutStatus
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun showQrIdDialog() {
+        AlertDialog.Builder(this)
+            .setTitle("Share your AM Air sms ID")
+            .setMessage(
+                "Name: ${store.displayName}\n" +
+                    "Username: @${store.username}\n" +
+                    "Gmail: ${store.userEmail}\n" +
+                    "Device ID: ${store.deviceId}"
+            )
+            .setPositiveButton("Copy ID") { _, _ ->
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("AM Air sms ID", store.deviceId))
+                Toast.makeText(this, "ID copied", Toast.LENGTH_SHORT).show()
+            }
+            .setNeutralButton("Copy @user") { _, _ ->
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("AM Air sms Username", "@${store.username}"))
+                Toast.makeText(this, "Username copied", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showNetworkStatusDialog() {
+        val mode = relayService?.activeRoute?.value ?: RouteMode.MESH
+        val desc = when (mode) {
+            RouteMode.ONLINE -> "🟢 Online Mode — Internet validated"
+            RouteMode.LAN -> "🔵 Local Router / LAN — Subnet direct link"
+            RouteMode.MESH -> "🟠 Offline E2EE Mesh — Wi-Fi Direct / BLE relay"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Network Mode Status")
+            .setMessage("$desc\n\nAuto-routing is fully automatic with zero manual switching.")
+            .setPositiveButton("OK", null)
+            .show()
+    }
+
+    private fun showAccountDialog() {
+        AlertDialog.Builder(this)
+            .setTitle("Account")
+            .setMessage("Gmail: ${store.userEmail}\nUsername: @${store.username}\nID: ${store.deviceId}")
+            .setNegativeButton(R.string.sign_out) { _, _ ->
+                store.signOut()
+                closeProfileScreen()
+                closeChat()
+                showAuthScreen()
+            }
+            .setPositiveButton("Close", null)
+            .show()
+    }
+
+    private fun showPrivacyDialog() {
+        val blockedCount = store.getBlockedPeerIds().size
+        AlertDialog.Builder(this)
+            .setTitle("Privacy & Encryption")
+            .setMessage(
+                "End-to-end encryption: AES-256-GCM + ECDH (secp256r1)\n" +
+                    "Blocked accounts: $blockedCount\n" +
+                    "Blind relay cache: RAM only (auto-deleted after forwarding)"
+            )
+            .setPositiveButton("OK", null)
+            .show()
+    }
+
+    // ==================== SERVICE FLOWS & PEER LIST ====================
+
+    private fun startRelayAnchor() {
+        RelayService.start(this)
     }
 
     private fun bindServiceFlows(svc: RelayService) {
         cancelServiceFlows()
 
         serviceCollectJobs += lifecycleScope.launch {
-            svc.activeRoute.collect { mode ->
-                updateStatusDots(mode)
-            }
+            svc.activeRoute.collect { mode -> updateStatusDots(mode) }
         }
-
         serviceCollectJobs += lifecycleScope.launch {
-            svc.peerUpdates.collect {
-                refreshPeersList()
-            }
+            svc.peerUpdates.collect { refreshPeersList() }
         }
-
         serviceCollectJobs += lifecycleScope.launch {
             svc.incomingMessages.collect { msg ->
                 refreshPeersList()
@@ -394,7 +914,6 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-
         serviceCollectJobs += lifecycleScope.launch {
             svc.deliveryAcks.collect { (peerId, msgId) ->
                 if (currentPeer?.id == peerId) {
@@ -402,18 +921,8 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-
         serviceCollectJobs += lifecycleScope.launch {
-            svc.scanStatus.collect { status ->
-                tvScanStatus.visibility = View.VISIBLE
-                tvScanStatus.text = status
-            }
-        }
-
-        serviceCollectJobs += lifecycleScope.launch {
-            svc.callSignals.collect { (peerId, jsonStr) ->
-                handleIncomingCallSignal(peerId, jsonStr)
-            }
+            svc.callSignals.collect { (peerId, jsonStr) -> handleIncomingCallSignal(peerId, jsonStr) }
         }
     }
 
@@ -427,171 +936,49 @@ class MainActivity : AppCompatActivity() {
         val tint = ColorStateList.valueOf(color)
         viewPeersStatusDot.backgroundTintList = tint
         viewChatStatusDot.backgroundTintList = tint
+        tvChatSubtitle.text = when (mode) {
+            RouteMode.ONLINE -> "online"
+            RouteMode.LAN -> "connected via local router"
+            RouteMode.MESH -> "offline mesh active"
+        }
     }
 
     private fun refreshPeersList() {
         val allPeers = store.getPeers()
-        val filtered = if (searchQuery.isEmpty()) {
-            allPeers
+        val totalUnread = store.getTotalUnread()
+        if (totalUnread > 0) {
+            tvNavChatsBadge.visibility = View.VISIBLE
+            tvNavChatsBadge.text = if (totalUnread > 99) "99+" else totalUnread.toString()
         } else {
-            allPeers.filter { p ->
-                p.name.contains(searchQuery, ignoreCase = true) ||
-                    p.email.contains(searchQuery, ignoreCase = true) ||
-                    p.id.contains(searchQuery, ignoreCase = true) ||
-                    p.lastMessagePreview.contains(searchQuery, ignoreCase = true)
+            tvNavChatsBadge.visibility = View.GONE
+        }
+
+        val byFilter = when (currentFilter) {
+            ChatFilter.ALL -> allPeers
+            ChatFilter.UNREAD -> allPeers.filter { it.unreadCount > 0 && !it.isBlocked }
+            ChatFilter.FAVORITES -> allPeers.filter { it.isFavorite }
+            ChatFilter.GROUPS -> allPeers.filter { it.isGroup }
+        }
+
+        val filtered = if (searchQuery.isEmpty()) {
+            byFilter
+        } else {
+            val q = searchQuery.removePrefix("@")
+            byFilter.filter { p ->
+                p.name.contains(q, ignoreCase = true) ||
+                    p.username.contains(q, ignoreCase = true) ||
+                    p.email.contains(q, ignoreCase = true) ||
+                    p.id.contains(q, ignoreCase = true) ||
+                    p.lastMessagePreview.contains(q, ignoreCase = true)
             }
         }
+
         peerAdapter.submitList(filtered)
         layoutEmptyPeers.visibility = if (filtered.isEmpty()) View.VISIBLE else View.GONE
         rvPeers.visibility = if (filtered.isEmpty()) View.GONE else View.VISIBLE
     }
 
-    private fun showAuthScreen() {
-        layoutAuthScreen.visibility = View.VISIBLE
-        layoutPeersScreen.visibility = View.GONE
-        layoutChatScreen.visibility = View.GONE
-    }
-
-    private fun showHomeScreen() {
-        layoutAuthScreen.visibility = View.GONE
-        layoutPeersScreen.visibility = View.VISIBLE
-        layoutChatScreen.visibility = View.GONE
-        refreshPeersList()
-    }
-
-    private fun startRelayAnchor() {
-        RelayService.start(this)
-    }
-
-    private fun launchGmailAccountPicker() {
-        runCatching {
-            val intent = AccountManager.newChooseAccountIntent(
-                null,
-                null,
-                arrayOf("com.google"),
-                null,
-                null,
-                null,
-                null
-            )
-            gmailPickerLauncher.launch(intent)
-        }.onFailure {
-            Toast.makeText(this, "Enter your Gmail address below", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    private fun completeGmailSignIn() {
-        val email = etAuthEmail.text?.toString()?.trim()?.lowercase().orEmpty()
-        val name = etAuthName.text?.toString()?.trim().orEmpty()
-        if (!Patterns.EMAIL_ADDRESS.matcher(email).matches() || !email.endsWith("@gmail.com")) {
-            etAuthEmail.error = "Enter a valid @gmail.com address"
-            return
-        }
-        store.signInWithGmail(email, name)
-        showHomeScreen()
-        requestRuntimePermissions()
-        ensureOfflineRadiosEnabled(promptLocation = true)
-        checkBatteryOptimization()
-        startRelayAnchor()
-        checkForAppUpdateSilently()
-    }
-
-    private fun checkForAppUpdateSilently() {
-        if (updateCheckDone) return
-        updateCheckDone = true
-        val currentVersion = runCatching {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0.0"
-        }.getOrDefault("1.0.0")
-
-        lifecycleScope.launch {
-            delay(2500)
-            val release = AppUpdater.checkForUpdate(currentVersion) ?: return@launch
-            if (!isFinishing && !isDestroyed) {
-                showUpdateAvailableDialog(release)
-            }
-        }
-    }
-
-    private fun showUpdateAvailableDialog(release: ReleaseInfo) {
-        val sizeText = if (release.apkSizeBytes > 0) {
-            String.format(Locale.US, " (%.2f MB)", release.apkSizeBytes / (1024f * 1024f))
-        } else ""
-        val notes = release.releaseNotes.ifBlank { "Bug fixes and performance improvements." }
-
-        AlertDialog.Builder(this)
-            .setTitle("Update available: v${release.versionName}$sizeText")
-            .setMessage(notes)
-            .setPositiveButton("Update now") { _, _ ->
-                startApkUpdateDownload(release)
-            }
-            .setNegativeButton("Later", null)
-            .show()
-    }
-
-    private fun startApkUpdateDownload(release: ReleaseInfo) {
-        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 100
-            progress = 0
-            setPadding(48, 36, 48, 16)
-        }
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("Downloading v${release.versionName}…")
-            .setMessage("0%")
-            .setView(progressBar)
-            .setCancelable(false)
-            .create()
-        dialog.show()
-
-        lifecycleScope.launch {
-            val apkFile = AppUpdater.downloadApk(this@MainActivity, release) { pct ->
-                progressBar.progress = pct
-                dialog.setMessage("$pct%")
-            }
-            dialog.dismiss()
-
-            if (apkFile == null) {
-                Toast.makeText(this@MainActivity, "Update download failed", Toast.LENGTH_SHORT).show()
-                return@launch
-            }
-
-            if (!AppUpdater.canInstallPackages(this@MainActivity)) {
-                pendingUpdateApk = apkFile
-                Toast.makeText(
-                    this@MainActivity,
-                    "Allow installing updates to continue",
-                    Toast.LENGTH_LONG
-                ).show()
-                AppUpdater.openInstallPermissionSettings(this@MainActivity)
-            } else {
-                AppUpdater.launchApkInstaller(this@MainActivity, apkFile)
-            }
-        }
-    }
-
-    private fun toggleDarkLightMode() {
-        val next = if (store.currentTheme == AppTheme.ARCTIC) AppTheme.MIDNIGHT else AppTheme.ARCTIC
-        store.currentTheme = next
-        recreate()
-    }
-
-    @SuppressLint("BatteryLife")
-    private fun checkBatteryOptimization() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
-            if (!pm.isIgnoringBatteryOptimizations(packageName)) {
-                runCatching {
-                    val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                        data = Uri.parse("package:$packageName")
-                    }
-                    startActivity(intent)
-                }.onFailure {
-                    runCatching {
-                        startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                    }
-                }
-            }
-        }
-    }
+    // ==================== 1-TO-1 CHAT ====================
 
     private fun openChat(peer: Peer) {
         if (peer.id.startsWith("p2p_") && peer.address.contains(":")) {
@@ -601,18 +988,17 @@ class MainActivity : AppCompatActivity() {
         relayService?.activeChatPeerId = peer.id
         store.clearUnread(peer.id)
 
-        val displayName = currentPeer!!.name.ifBlank { currentPeer!!.id.take(8) }
+        val displayName = currentPeer!!.name.ifBlank { currentPeer!!.username.ifBlank { currentPeer!!.id.take(8) } }
         tvChatAvatar.text = displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
         tvChatPeerName.text = displayName
         tvBlockedBanner.visibility = if (store.isBlocked(peer.id)) View.VISIBLE else View.GONE
 
         val msgs = store.getMessages(peer.id)
         chatAdapter.submitList(msgs)
-        if (msgs.isNotEmpty()) {
-            rvMessages.scrollToPosition(msgs.size - 1)
-        }
+        if (msgs.isNotEmpty()) rvMessages.scrollToPosition(msgs.size - 1)
 
         layoutPeersScreen.visibility = View.GONE
+        layoutProfileScreen.visibility = View.GONE
         layoutChatScreen.visibility = View.VISIBLE
         refreshPeersList()
     }
@@ -750,7 +1136,6 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "File unavailable", Toast.LENGTH_SHORT).show()
             return
         }
-
         if (msg.type == PacketType.VOICE) {
             val nowPlaying = mediaEngine.togglePlayVoiceNote(msg.attachmentPath) {
                 runOnUiThread { chatAdapter.setPlayingMessage(null) }
@@ -758,7 +1143,6 @@ class MainActivity : AppCompatActivity() {
             chatAdapter.setPlayingMessage(if (nowPlaying) msg.id else null)
             return
         }
-
         runCatching {
             val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
             val intent = Intent(Intent.ACTION_VIEW).apply {
@@ -780,6 +1164,13 @@ class MainActivity : AppCompatActivity() {
         }.getOrNull()
     }
 
+    private fun openCameraShortcut() {
+        runCatching { cameraLauncher.launch(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)) }
+            .onFailure { Toast.makeText(this, "Camera unavailable", Toast.LENGTH_SHORT).show() }
+    }
+
+    // ==================== CALLS & OFFLINE RADIO FLOW ====================
+
     private fun startLocalCall(peer: Peer, isVideo: Boolean) {
         val needed = mutableListOf(Manifest.permission.RECORD_AUDIO)
         if (isVideo) needed.add(Manifest.permission.CAMERA)
@@ -791,14 +1182,23 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        // For offline mesh calls, check Wi-Fi / Bluetooth / Location before hanging on "Calling…"
         val hasInternet = relayService?.networkMonitor?.hasInternet() == true
         if (!hasInternet && !areOfflineRadiosReady()) {
             showOfflineRadioPromptDialog(peer, isVideo)
             return
         }
 
-        // Launch full-screen WhatsApp/Messenger-style CallActivity immediately (no manual Find needed!)
+        val route = relayService?.activeRoute?.value ?: RouteMode.MESH
+        store.addCallLog(
+            CallLogEntry(
+                id = java.util.UUID.randomUUID().toString(),
+                peerId = peer.id,
+                peerName = peer.name,
+                isVideo = isVideo,
+                isOutgoing = true,
+                routeMode = route
+            )
+        )
         CallActivity.start(this, peer.id, peer.name, isVideo = isVideo, isIncoming = false)
     }
 
@@ -808,38 +1208,38 @@ class MainActivity : AppCompatActivity() {
         val isVideo = obj.optBoolean("video", false)
         val peer = store.getPeer(peerId) ?: Peer(id = peerId, name = peerId.take(8))
 
-        when (action) {
-            "invite" -> {
-                AlertDialog.Builder(this)
-                    .setTitle(if (isVideo) "Incoming video call" else "Incoming audio call")
-                    .setMessage(peer.name)
-                    .setPositiveButton("Answer") { _, _ ->
-                        lifecycleScope.launch {
-                            relayService?.sendCallSignal(
-                                peer.id,
-                                JSONObject().put("action", "accept").toString()
-                            )
-                        }
-                        CallActivity.start(this, peer.id, peer.name, isVideo = isVideo, isIncoming = true)
+        if (action == "invite") {
+            store.addCallLog(
+                CallLogEntry(
+                    id = java.util.UUID.randomUUID().toString(),
+                    peerId = peer.id,
+                    peerName = peer.name,
+                    isVideo = isVideo,
+                    isOutgoing = false,
+                    routeMode = relayService?.activeRoute?.value ?: RouteMode.MESH
+                )
+            )
+            AlertDialog.Builder(this)
+                .setTitle(if (isVideo) "Incoming video call" else "Incoming audio call")
+                .setMessage(peer.name)
+                .setPositiveButton("Answer") { _, _ ->
+                    lifecycleScope.launch {
+                        relayService?.sendCallSignal(
+                            peer.id,
+                            JSONObject().put("action", "accept").toString()
+                        )
                     }
-                    .setNegativeButton("Decline") { _, _ ->
-                        lifecycleScope.launch {
-                            relayService?.sendCallSignal(
-                                peer.id,
-                                JSONObject().put("action", "hangup").toString()
-                            )
-                        }
-                    }
-                    .show()
-            }
-            "hangup" -> {
-                if (activeCallPeerId == peerId) {
-                    mediaEngine.endCall()
-                    activeCallDialog?.dismiss()
-                    activeCallDialog = null
-                    activeCallPeerId = null
+                    CallActivity.start(this, peer.id, peer.name, isVideo = isVideo, isIncoming = true)
                 }
-            }
+                .setNegativeButton("Decline") { _, _ ->
+                    lifecycleScope.launch {
+                        relayService?.sendCallSignal(
+                            peer.id,
+                            JSONObject().put("action", "hangup").toString()
+                        )
+                    }
+                }
+                .show()
         }
     }
 
@@ -860,7 +1260,6 @@ class MainActivity : AppCompatActivity() {
         if (radioPromptedOnce && !promptLocation) return
         radioPromptedOnce = true
 
-        // 1. One-tap Bluetooth enable dialog (Android 10+ compliant)
         val btAdapter = (getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
         if (btAdapter != null && !btAdapter.isEnabled) {
             val canConnectBt = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
@@ -874,7 +1273,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // 2. Inline Wi-Fi Settings Panel (no internet/MB needed — required for Wi-Fi Direct!)
         val wifiMgr = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         if (wifiMgr != null && !wifiMgr.isWifiEnabled) {
             val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -886,7 +1284,6 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        // 3. Location/GPS prompt (required by Android for Wi-Fi Direct / BLE discovery)
         if (promptLocation) {
             val locMgr = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
             val locOn = locMgr != null && (
@@ -932,13 +1329,6 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun requestScreenShare() {
-        val intent = mediaEngine.createScreenCaptureIntent()
-        if (intent != null) {
-            screenShareLauncher.launch(intent)
-        }
-    }
-
     private fun showChatOverflowMenu(anchor: View) {
         val peer = currentPeer ?: return
         val popup = PopupMenu(this, anchor)
@@ -946,11 +1336,19 @@ class MainActivity : AppCompatActivity() {
         val blocked = store.isBlocked(peer.id)
         popup.menu.findItem(R.id.action_toggle_block)?.title =
             getString(if (blocked) R.string.menu_unblock_user else R.string.menu_block_user)
+        popup.menu.findItem(R.id.action_toggle_favorite)?.title =
+            if (peer.isFavorite) "Remove from Favorites" else "Add to Favorites"
 
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
+                R.id.action_toggle_favorite -> {
+                    store.toggleFavorite(peer.id)
+                    currentPeer = store.getPeer(peer.id)
+                    refreshPeersList()
+                    true
+                }
                 R.id.action_screen_share -> {
-                    requestScreenShare()
+                    mediaEngine.createScreenCaptureIntent()?.let { screenShareLauncher.launch(it) }
                     true
                 }
                 R.id.action_toggle_block -> {
@@ -958,11 +1356,6 @@ class MainActivity : AppCompatActivity() {
                     store.setBlocked(peer.id, nextBlocked)
                     tvBlockedBanner.visibility = if (nextBlocked) View.VISIBLE else View.GONE
                     refreshPeersList()
-                    Toast.makeText(
-                        this,
-                        if (nextBlocked) "User blocked" else "User unblocked",
-                        Toast.LENGTH_SHORT
-                    ).show()
                     true
                 }
                 R.id.action_clear_chat -> {
@@ -979,6 +1372,7 @@ class MainActivity : AppCompatActivity() {
     private fun showPeerQuickDialog(peer: Peer) {
         val blocked = store.isBlocked(peer.id)
         val options = arrayOf(
+            if (peer.isFavorite) "Remove from Favorites" else "Add to Favorites",
             if (blocked) "Unblock user" else "Block user",
             "Clear chat"
         )
@@ -986,13 +1380,9 @@ class MainActivity : AppCompatActivity() {
             .setTitle(peer.name)
             .setItems(options) { _, which ->
                 when (which) {
-                    0 -> {
-                        store.setBlocked(peer.id, !blocked)
-                        refreshPeersList()
-                    }
-                    1 -> {
-                        store.clearChat(peer.id)
-                    }
+                    0 -> { store.toggleFavorite(peer.id); refreshPeersList() }
+                    1 -> { store.setBlocked(peer.id, !blocked); refreshPeersList() }
+                    2 -> store.clearChat(peer.id)
                 }
             }
             .show()
@@ -1017,78 +1407,128 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun showProfileDialog() {
+    private fun showAddContactDialog(isGroup: Boolean) {
         val view = LayoutInflater.from(this).inflate(R.layout.dialog_edit_profile, null)
         val l1 = view.findViewById<TextView>(R.id.tvDialogLabel1)
         val e1 = view.findViewById<EditText>(R.id.etDialogInput1)
         val l2 = view.findViewById<TextView>(R.id.tvDialogLabel2)
         val e2 = view.findViewById<EditText>(R.id.etDialogInput2)
 
-        l1.text = "Display name"
-        e1.setText(store.displayName)
-        val emailLine = store.userEmail.ifBlank { "Not signed in" }
-        l2.text = "Gmail: $emailLine  •  ID"
-        e2.setText(store.deviceId)
-        e2.isFocusable = false
+        l1.text = if (isGroup) "Group name" else "Name"
+        e1.hint = if (isGroup) "Friends Mesh" else "Friend"
+        l2.text = if (isGroup) "Group ID" else "@username, Gmail, or Device ID"
+        e2.hint = if (isGroup) "e.g. group01" else "@alamin3829 or friend@gmail.com"
 
         AlertDialog.Builder(this)
-            .setTitle(R.string.profile_title)
-            .setView(view)
-            .setPositiveButton(R.string.save) { _, _ ->
-                store.displayName = e1.text?.toString().orEmpty()
-            }
-            .setNeutralButton("Copy ID") { _, _ ->
-                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("AirHybrid ID", store.deviceId))
-                Toast.makeText(this, "ID copied", Toast.LENGTH_SHORT).show()
-            }
-            .setNegativeButton(R.string.sign_out) { _, _ ->
-                store.signOut()
-                closeChat()
-                showAuthScreen()
-            }
-            .show()
-    }
-
-    private fun showAddContactDialog() {
-        val view = LayoutInflater.from(this).inflate(R.layout.dialog_edit_profile, null)
-        val l1 = view.findViewById<TextView>(R.id.tvDialogLabel1)
-        val e1 = view.findViewById<EditText>(R.id.etDialogInput1)
-        val l2 = view.findViewById<TextView>(R.id.tvDialogLabel2)
-        val e2 = view.findViewById<EditText>(R.id.etDialogInput2)
-
-        l1.text = "Name"
-        e1.hint = "Friend"
-        l2.text = "Contact ID or Gmail"
-        e2.hint = "Paste ID or friend@gmail.com"
-
-        AlertDialog.Builder(this)
-            .setTitle(R.string.add_contact_title)
+            .setTitle(if (isGroup) "New group" else getString(R.string.add_contact_title))
             .setView(view)
             .setPositiveButton(R.string.save) { _, _ ->
                 val raw = e2.text?.toString()?.trim().orEmpty()
                 if (raw.isNotEmpty() && raw != store.deviceId) {
                     val isEmail = Patterns.EMAIL_ADDRESS.matcher(raw).matches()
-                    val id = if (isEmail) {
-                        com.airhybrid.app.core.CryptoManager.sha256(raw.lowercase().toByteArray(Charsets.UTF_8))
+                    val isHandle = raw.startsWith("@")
+                    val normalized = if (isEmail || isHandle) raw.lowercase().removePrefix("@") else raw
+                    val id = if (isEmail || isHandle) {
+                        CryptoManager.sha256(normalized.toByteArray(Charsets.UTF_8))
                             .take(8).joinToString("") { "%02x".format(it) }
                     } else raw
                     if (id == store.deviceId) return@setPositiveButton
                     val name = e1.text?.toString()?.trim().orEmpty().ifEmpty {
-                        if (isEmail) raw.substringBefore("@").replaceFirstChar { it.uppercaseChar() } else id.take(8)
+                        if (isEmail) raw.substringBefore("@").replaceFirstChar { it.uppercaseChar() }
+                        else raw.removePrefix("@")
                     }
                     val peer = Peer(
                         id = id,
                         name = name,
                         lastSeen = System.currentTimeMillis(),
-                        email = if (isEmail) raw.lowercase() else ""
+                        email = if (isEmail) raw.lowercase() else "",
+                        username = if (isHandle) normalized else "",
+                        isGroup = isGroup
                     )
                     store.upsertPeer(peer)
                     refreshPeersList()
+                    if (!isGroup) openChat(peer)
                 }
             }
             .setNegativeButton(R.string.cancel, null)
             .show()
+    }
+
+    // ==================== PERMISSIONS, BATTERY & AUTO-UPDATER ====================
+
+    private fun checkForAppUpdateSilently() {
+        if (updateCheckDone) return
+        updateCheckDone = true
+        val currentVersion = runCatching {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0.0"
+        }.getOrDefault("1.0.0")
+
+        lifecycleScope.launch {
+            delay(2500)
+            val release = AppUpdater.checkForUpdate(currentVersion) ?: return@launch
+            if (!isFinishing && !isDestroyed) {
+                showUpdateAvailableDialog(release)
+            }
+        }
+    }
+
+    private fun showUpdateAvailableDialog(release: ReleaseInfo) {
+        val sizeText = if (release.apkSizeBytes > 0) {
+            String.format(Locale.US, " (%.2f MB)", release.apkSizeBytes / (1024f * 1024f))
+        } else ""
+        AlertDialog.Builder(this)
+            .setTitle("Update available: v${release.versionName}$sizeText")
+            .setMessage(release.releaseNotes.ifBlank { "Bug fixes and performance improvements." })
+            .setPositiveButton("Update now") { _, _ -> startApkUpdateDownload(release) }
+            .setNegativeButton("Later", null)
+            .show()
+    }
+
+    private fun startApkUpdateDownload(release: ReleaseInfo) {
+        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            setPadding(48, 36, 48, 16)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Downloading v${release.versionName}…")
+            .setMessage("0%")
+            .setView(progressBar)
+            .setCancelable(false)
+            .create()
+        dialog.show()
+
+        lifecycleScope.launch {
+            val apkFile = AppUpdater.downloadApk(this@MainActivity, release) { pct ->
+                progressBar.progress = pct
+                dialog.setMessage("$pct%")
+            }
+            dialog.dismiss()
+            if (apkFile == null) {
+                Toast.makeText(this@MainActivity, "Update download failed", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            if (!AppUpdater.canInstallPackages(this@MainActivity)) {
+                pendingUpdateApk = apkFile
+                AppUpdater.openInstallPermissionSettings(this@MainActivity)
+            } else {
+                AppUpdater.launchApkInstaller(this@MainActivity, apkFile)
+            }
+        }
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun checkBatteryOptimization() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            if (!pm.isIgnoringBatteryOptimizations(packageName)) {
+                runCatching {
+                    startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                        data = Uri.parse("package:$packageName")
+                    })
+                }
+            }
+        }
     }
 
     private fun requestRuntimePermissions() {

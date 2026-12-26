@@ -43,7 +43,7 @@ object AppUpdater {
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
                 setRequestProperty("Accept", "application/vnd.github+json")
-                setRequestProperty("User-Agent", "AirHybrid-Android/$currentVersion")
+                setRequestProperty("User-Agent", "AM-Air-sms-Android/$currentVersion")
             }
             if (conn.responseCode !in 200..299) return@withContext null
 
@@ -113,7 +113,7 @@ object AppUpdater {
                     instanceFollowRedirects = true
                     connectTimeout = CONNECT_TIMEOUT_MS
                     readTimeout = DOWNLOAD_TIMEOUT_MS
-                    setRequestProperty("User-Agent", "AirHybrid-Android")
+                    setRequestProperty("User-Agent", "AM-Air-sms-Android")
                 }
                 val code = conn.responseCode
                 if (code in 301..308) {

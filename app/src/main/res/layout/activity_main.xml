@@ -5,11 +5,12 @@
     android:layout_height="match_parent"
     android:background="?attr/ahBgPrimary">
 
-    <!-- ==================== GMAIL SIGN-IN SCREEN ==================== -->
+    <!-- ==================== 1. GMAIL OTP AUTH SCREEN ==================== -->
     <ScrollView
         android:id="@+id/layoutAuthScreen"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
+        android:background="?attr/ahBgPrimary"
         android:fillViewport="true"
         android:visibility="gone">
 
@@ -19,12 +20,13 @@
             android:gravity="center"
             android:orientation="vertical"
             android:paddingHorizontal="28dp"
-            android:paddingVertical="40dp">
+            android:paddingVertical="36dp">
 
             <FrameLayout
                 android:layout_width="76dp"
                 android:layout_height="76dp"
-                android:background="@drawable/bg_avatar_circle">
+                android:background="@drawable/bg_avatar_circle"
+                android:backgroundTint="@color/wa_fab_green">
 
                 <ImageView
                     android:layout_width="38dp"
@@ -32,80 +34,214 @@
                     android:layout_gravity="center"
                     android:contentDescription="@string/app_name"
                     android:src="@drawable/ic_bubble"
-                    app:tint="@color/white" />
+                    app:tint="#0B141A" />
             </FrameLayout>
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="20dp"
+                android:layout_marginTop="18dp"
                 android:text="@string/auth_title"
                 android:textColor="?attr/ahTextPrimary"
-                android:textSize="24sp"
+                android:textSize="23sp"
                 android:textStyle="bold" />
 
-            <TextView
+            <!-- STEP 1: Enter Gmail, Display Name & @username -->
+            <LinearLayout
+                android:id="@+id/layoutAuthStep1"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:gravity="center"
-                android:text="@string/auth_subtitle"
-                android:textColor="?attr/ahTextSecondary"
-                android:textSize="14sp" />
+                android:gravity="center_horizontal"
+                android:orientation="vertical">
 
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnPickGmailAccount"
-                style="@style/Widget.Material3.Button.TonalButton"
-                android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:layout_marginTop="28dp"
-                android:text="@string/auth_pick_gmail"
-                android:textAllCaps="false"
-                app:icon="@drawable/ic_mail"
-                app:iconSize="20dp" />
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:text="@string/auth_subtitle"
+                    android:textColor="?attr/ahTextSecondary"
+                    android:textSize="13sp" />
 
-            <EditText
-                android:id="@+id/etAuthEmail"
-                android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:layout_marginTop="16dp"
-                android:background="@drawable/bg_input_bar"
-                android:hint="@string/auth_email_hint"
-                android:importantForAutofill="yes"
-                android:inputType="textEmailAddress"
-                android:paddingHorizontal="16dp"
-                android:singleLine="true"
-                android:textColor="?attr/ahTextPrimary"
-                android:textColorHint="?attr/ahTextSecondary"
-                android:textSize="15sp" />
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnPickGmailAccount"
+                    style="@style/Widget.Material3.Button.TonalButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="24dp"
+                    android:text="@string/auth_pick_gmail"
+                    android:textAllCaps="false"
+                    app:icon="@drawable/ic_mail"
+                    app:iconSize="18dp" />
 
-            <EditText
-                android:id="@+id/etAuthName"
-                android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:layout_marginTop="12dp"
-                android:background="@drawable/bg_input_bar"
-                android:hint="@string/auth_name_hint"
-                android:importantForAutofill="no"
-                android:inputType="textCapWords"
-                android:paddingHorizontal="16dp"
-                android:singleLine="true"
-                android:textColor="?attr/ahTextPrimary"
-                android:textColorHint="?attr/ahTextSecondary"
-                android:textSize="15sp" />
+                <EditText
+                    android:id="@+id/etAuthEmail"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:layout_marginTop="14dp"
+                    android:background="@drawable/bg_input_bar"
+                    android:hint="@string/auth_email_hint"
+                    android:importantForAutofill="yes"
+                    android:inputType="textEmailAddress"
+                    android:paddingHorizontal="16dp"
+                    android:singleLine="true"
+                    android:textColor="?attr/ahTextPrimary"
+                    android:textColorHint="?attr/ahTextSecondary"
+                    android:textSize="15sp" />
 
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnAuthContinue"
+                <EditText
+                    android:id="@+id/etAuthName"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/bg_input_bar"
+                    android:hint="@string/auth_name_hint"
+                    android:importantForAutofill="no"
+                    android:inputType="textCapWords"
+                    android:paddingHorizontal="16dp"
+                    android:singleLine="true"
+                    android:textColor="?attr/ahTextPrimary"
+                    android:textColorHint="?attr/ahTextSecondary"
+                    android:textSize="15sp" />
+
+                <EditText
+                    android:id="@+id/etAuthUsername"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/bg_input_bar"
+                    android:hint="@string/auth_username_hint"
+                    android:importantForAutofill="no"
+                    android:inputType="textNoSuggestions"
+                    android:paddingHorizontal="16dp"
+                    android:singleLine="true"
+                    android:textColor="?attr/ahTextPrimary"
+                    android:textColorHint="?attr/ahTextSecondary"
+                    android:textSize="15sp" />
+
+                <ProgressBar
+                    android:id="@+id/pbAuthSend"
+                    android:layout_width="28dp"
+                    android:layout_height="28dp"
+                    android:layout_marginTop="12dp"
+                    android:indeterminateTint="@color/wa_fab_green"
+                    android:visibility="gone" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnAuthContinue"
+                    android:layout_width="match_parent"
+                    android:layout_height="50dp"
+                    android:layout_marginTop="16dp"
+                    android:backgroundTint="@color/wa_fab_green"
+                    android:text="@string/auth_continue"
+                    android:textAllCaps="false"
+                    android:textColor="#0B141A"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- STEP 2: Enter 6-Digit OTP -->
+            <LinearLayout
+                android:id="@+id/layoutAuthStep2"
                 android:layout_width="match_parent"
-                android:layout_height="50dp"
-                android:layout_marginTop="20dp"
-                android:text="@string/auth_continue"
-                android:textAllCaps="false"
-                android:textSize="16sp" />
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:gravity="center_horizontal"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/otp_title"
+                    android:textColor="?attr/ahTextPrimary"
+                    android:textSize="18sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvOtpSentTo"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:gravity="center"
+                    android:textColor="?attr/ahTextSecondary"
+                    android:textSize="13sp" />
+
+                <EditText
+                    android:id="@+id/etOtpCode"
+                    android:layout_width="match_parent"
+                    android:layout_height="56dp"
+                    android:layout_marginTop="20dp"
+                    android:background="@drawable/bg_input_bar"
+                    android:gravity="center"
+                    android:hint="@string/otp_hint"
+                    android:importantForAutofill="no"
+                    android:inputType="number"
+                    android:letterSpacing="0.35"
+                    android:maxLength="6"
+                    android:singleLine="true"
+                    android:textColor="?attr/ahTextPrimary"
+                    android:textColorHint="?attr/ahTextSecondary"
+                    android:textSize="22sp"
+                    android:textStyle="bold" />
+
+                <ProgressBar
+                    android:id="@+id/pbAuthVerify"
+                    android:layout_width="28dp"
+                    android:layout_height="28dp"
+                    android:layout_marginTop="12dp"
+                    android:indeterminateTint="@color/wa_fab_green"
+                    android:visibility="gone" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnVerifyOtp"
+                    android:layout_width="match_parent"
+                    android:layout_height="50dp"
+                    android:layout_marginTop="16dp"
+                    android:backgroundTint="@color/wa_fab_green"
+                    android:text="@string/otp_verify"
+                    android:textAllCaps="false"
+                    android:textColor="#0B141A"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:gravity="center"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/btnResendOtp"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:padding="8dp"
+                        android:text="@string/otp_resend"
+                        android:textColor="@color/wa_fab_green"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="  •  "
+                        android:textColor="?attr/ahTextSecondary" />
+
+                    <TextView
+                        android:id="@+id/btnOtpChangeEmail"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:padding="8dp"
+                        android:text="Change email"
+                        android:textColor="?attr/ahTextSecondary"
+                        android:textSize="14sp" />
+                </LinearLayout>
+            </LinearLayout>
         </LinearLayout>
     </ScrollView>
 
-    <!-- ==================== CHATS / CONTACTS LIST SCREEN ==================== -->
+    <!-- ==================== 2. WHATSAPP-CLONE HOME SCREEN ==================== -->
     <LinearLayout
         android:id="@+id/layoutPeersScreen"
         android:layout_width="match_parent"
@@ -113,24 +249,25 @@
         android:orientation="vertical"
         android:visibility="visible">
 
-        <!-- Header -->
+        <!-- Top App Bar -->
         <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="60dp"
+            android:layout_height="58dp"
             android:background="?attr/ahBgHeader"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:paddingHorizontal="16dp">
 
             <TextView
+                android:id="@+id/tvHomeTitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="@string/app_name"
                 android:textColor="?attr/ahTextPrimary"
-                android:textSize="21sp"
+                android:textSize="22sp"
                 android:textStyle="bold" />
 
-            <!-- Live status dot ONLY (Green = Online, Blue = LAN, Orange = Mesh) -->
+            <!-- Existing live network status dot (Green = Online, Blue = LAN, Orange = Mesh) -->
             <View
                 android:id="@+id/viewPeersStatusDot"
                 android:layout_width="9dp"
@@ -144,404 +281,1363 @@
                 android:layout_weight="1" />
 
             <ImageButton
-                android:id="@+id/btnThemeToggle"
+                android:id="@+id/btnHomeCamera"
                 android:layout_width="40dp"
                 android:layout_height="40dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Dark or light mode"
-                android:padding="9dp"
-                android:src="@drawable/ic_theme_mode"
-                app:tint="?attr/ahTextPrimary" />
-
-            <ImageButton
-                android:id="@+id/btnTheme"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Themes"
-                android:padding="9dp"
-                android:src="@drawable/ic_palette"
-                app:tint="?attr/ahTextPrimary" />
-
-            <ImageButton
-                android:id="@+id/btnProfile"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/profile_title"
-                android:padding="9dp"
-                android:src="@drawable/ic_person"
-                app:tint="?attr/ahTextPrimary" />
-        </LinearLayout>
-
-        <View
-            android:layout_width="match_parent"
-            android:layout_height="1dp"
-            android:background="?attr/ahDivider" />
-
-        <!-- Messenger-style Search Bar -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:paddingHorizontal="16dp"
-            android:paddingTop="10dp"
-            android:paddingBottom="4dp">
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="42dp"
-                android:background="@drawable/bg_input_bar"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingHorizontal="14dp">
-
-                <ImageView
-                    android:layout_width="18dp"
-                    android:layout_height="18dp"
-                    android:contentDescription="@null"
-                    android:src="@drawable/ic_search"
-                    app:tint="?attr/ahTextSecondary" />
-
-                <EditText
-                    android:id="@+id/etSearchChats"
-                    android:layout_width="0dp"
-                    android:layout_height="match_parent"
-                    android:layout_marginStart="8dp"
-                    android:layout_weight="1"
-                    android:background="@null"
-                    android:hint="@string/search_chats"
-                    android:imeOptions="actionSearch"
-                    android:importantForAutofill="no"
-                    android:inputType="text"
-                    android:singleLine="true"
-                    android:textColor="?attr/ahTextPrimary"
-                    android:textColorHint="?attr/ahTextSecondary"
-                    android:textSize="14sp" />
-
-                <ImageButton
-                    android:id="@+id/btnClearSearch"
-                    android:layout_width="28dp"
-                    android:layout_height="28dp"
-                    android:background="?attr/selectableItemBackgroundBorderless"
-                    android:contentDescription="@string/cancel"
-                    android:padding="4dp"
-                    android:src="@drawable/ic_close"
-                    android:visibility="gone"
-                    app:tint="?attr/ahTextSecondary" />
-            </LinearLayout>
-        </LinearLayout>
-
-        <!-- Clean Action Strip: auto-discovery runs in background (no Find click required) -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingHorizontal="16dp"
-            android:paddingVertical="6dp">
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnAddPeer"
-                style="@style/Widget.Material3.Button.TonalButton"
-                android:layout_width="wrap_content"
-                android:layout_height="36dp"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:text="Add Contact"
-                android:textAllCaps="false"
-                android:textSize="13sp"
-                app:icon="@drawable/ic_add"
-                app:iconSize="16dp" />
-
-            <View
-                android:layout_width="0dp"
-                android:layout_height="1dp"
-                android:layout_weight="1" />
-
-            <TextView
-                android:id="@+id/tvScanStatus"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:text="Auto-discovery active"
-                android:textColor="?attr/ahTextSecondary"
-                android:textSize="12sp"
-                android:visibility="visible" />
-        </LinearLayout>
-
-        <!-- Peer / Chat List -->
-        <FrameLayout
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1">
-
-            <androidx.recyclerview.widget.RecyclerView
-                android:id="@+id/rvPeers"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:clipToPadding="false"
-                android:paddingBottom="16dp" />
-
-            <LinearLayout
-                android:id="@+id/layoutEmptyPeers"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:gravity="center"
-                android:orientation="vertical"
-                android:padding="32dp">
-
-                <ImageView
-                    android:layout_width="56dp"
-                    android:layout_height="56dp"
-                    android:alpha="0.4"
-                    android:contentDescription="@null"
-                    android:src="@drawable/ic_bubble"
-                    app:tint="?attr/ahTextSecondary" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:text="@string/empty_peers_title"
-                    android:textColor="?attr/ahTextPrimary"
-                    android:textSize="16sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:gravity="center"
-                    android:text="@string/empty_peers_subtitle"
-                    android:textColor="?attr/ahTextSecondary"
-                    android:textSize="13sp" />
-            </LinearLayout>
-        </FrameLayout>
-    </LinearLayout>
-
-    <!-- ==================== 1-TO-1 CHAT SCREEN ==================== -->
-    <LinearLayout
-        android:id="@+id/layoutChatScreen"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:orientation="vertical"
-        android:visibility="gone">
-
-        <!-- Chat Header -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="60dp"
-            android:background="?attr/ahBgHeader"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingHorizontal="8dp">
-
-            <ImageButton
-                android:id="@+id/btnChatBack"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Back"
+                android:contentDescription="Camera"
                 android:padding="8dp"
-                android:src="@drawable/ic_back"
-                app:tint="?attr/ahTextPrimary" />
-
-            <TextView
-                android:id="@+id/tvChatAvatar"
-                android:layout_width="38dp"
-                android:layout_height="38dp"
-                android:layout_marginStart="4dp"
-                android:background="@drawable/bg_avatar_circle"
-                android:gravity="center"
-                android:textColor="@color/white"
-                android:textSize="15sp"
-                android:textStyle="bold" />
-
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="10dp"
-                android:layout_weight="1"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:id="@+id/tvChatPeerName"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:ellipsize="end"
-                    android:maxLines="1"
-                    android:textColor="?attr/ahTextPrimary"
-                    android:textSize="17sp"
-                    android:textStyle="bold" />
-
-                <!-- ONLY auto-routing indicator: Green / Blue / Orange dot -->
-                <View
-                    android:id="@+id/viewChatStatusDot"
-                    android:layout_width="9dp"
-                    android:layout_height="9dp"
-                    android:layout_marginStart="8dp"
-                    android:background="@drawable/bg_status_dot" />
-            </LinearLayout>
-
-            <ImageButton
-                android:id="@+id/btnAudioCall"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/menu_audio_call"
-                android:padding="8dp"
-                android:src="@drawable/ic_call"
+                android:src="@drawable/ic_camera"
                 app:tint="?attr/ahTextPrimary" />
 
             <ImageButton
-                android:id="@+id/btnVideoCall"
+                android:id="@+id/btnHomeMenu"
                 android:layout_width="40dp"
                 android:layout_height="40dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/menu_video_call"
-                android:padding="8dp"
-                android:src="@drawable/ic_videocam"
-                app:tint="?attr/ahTextPrimary" />
-
-            <ImageButton
-                android:id="@+id/btnChatMenu"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="More"
+                android:contentDescription="Menu"
                 android:padding="8dp"
                 android:src="@drawable/ic_more_vert"
                 app:tint="?attr/ahTextPrimary" />
         </LinearLayout>
 
+        <!-- Main Body Area (switches between Chats / Updates / Communities / Calls) -->
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+            <!-- TAB 1: CHATS -->
+            <LinearLayout
+                android:id="@+id/tabChats"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:orientation="vertical">
+
+                <!-- Pill Search Bar -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="46dp"
+                    android:layout_marginHorizontal="14dp"
+                    android:layout_marginTop="4dp"
+                    android:background="@drawable/bg_input_bar"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="16dp">
+
+                    <ImageView
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_search"
+                        app:tint="?attr/ahTextSecondary" />
+
+                    <EditText
+                        android:id="@+id/etSearchChats"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_marginStart="10dp"
+                        android:layout_weight="1"
+                        android:background="@null"
+                        android:hint="@string/search_chats"
+                        android:imeOptions="actionSearch"
+                        android:importantForAutofill="no"
+                        android:inputType="text"
+                        android:singleLine="true"
+                        android:textColor="?attr/ahTextPrimary"
+                        android:textColorHint="?attr/ahTextSecondary"
+                        android:textSize="15sp" />
+
+                    <ImageButton
+                        android:id="@+id/btnClearSearch"
+                        android:layout_width="28dp"
+                        android:layout_height="28dp"
+                        android:background="?attr/selectableItemBackgroundBorderless"
+                        android:contentDescription="@string/cancel"
+                        android:padding="4dp"
+                        android:src="@drawable/ic_close"
+                        android:visibility="gone"
+                        app:tint="?attr/ahTextSecondary" />
+                </LinearLayout>
+
+                <!-- Filter Chips Row: All, Unread, Favorites, Groups, + -->
+                <HorizontalScrollView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:layout_marginBottom="6dp"
+                    android:scrollbars="none">
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:paddingHorizontal="14dp">
+
+                        <TextView
+                            android:id="@+id/chipAll"
+                            android:layout_width="wrap_content"
+                            android:layout_height="34dp"
+                            android:background="@drawable/bg_chip_active"
+                            android:gravity="center"
+                            android:paddingHorizontal="16dp"
+                            android:text="All"
+                            android:textColor="@color/wa_chip_active_text"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/chipUnread"
+                            android:layout_width="wrap_content"
+                            android:layout_height="34dp"
+                            android:layout_marginStart="8dp"
+                            android:background="@drawable/bg_chip_inactive"
+                            android:gravity="center"
+                            android:paddingHorizontal="14dp"
+                            android:text="Unread"
+                            android:textColor="?attr/ahTextSecondary"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/chipFavorites"
+                            android:layout_width="wrap_content"
+                            android:layout_height="34dp"
+                            android:layout_marginStart="8dp"
+                            android:background="@drawable/bg_chip_inactive"
+                            android:gravity="center"
+                            android:paddingHorizontal="14dp"
+                            android:text="Favorites"
+                            android:textColor="?attr/ahTextSecondary"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/chipGroups"
+                            android:layout_width="wrap_content"
+                            android:layout_height="34dp"
+                            android:layout_marginStart="8dp"
+                            android:background="@drawable/bg_chip_inactive"
+                            android:gravity="center"
+                            android:paddingHorizontal="14dp"
+                            android:text="Groups"
+                            android:textColor="?attr/ahTextSecondary"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/chipAdd"
+                            android:layout_width="36dp"
+                            android:layout_height="34dp"
+                            android:layout_marginStart="8dp"
+                            android:background="@drawable/bg_chip_inactive"
+                            android:gravity="center"
+                            android:text="+"
+                            android:textColor="?attr/ahTextSecondary"
+                            android:textSize="18sp" />
+                    </LinearLayout>
+                </HorizontalScrollView>
+
+                <TextView
+                    android:id="@+id/tvScanStatus"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:paddingHorizontal="16dp"
+                    android:paddingBottom="4dp"
+                    android:textColor="?attr/ahTextSecondary"
+                    android:textSize="11sp"
+                    android:visibility="gone" />
+
+                <!-- Peer / Chat List -->
+                <FrameLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_weight="1">
+
+                    <androidx.recyclerview.widget.RecyclerView
+                        android:id="@+id/rvPeers"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:clipToPadding="false"
+                        android:paddingBottom="96dp" />
+
+                    <LinearLayout
+                        android:id="@+id/layoutEmptyPeers"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:gravity="center"
+                        android:orientation="vertical"
+                        android:padding="32dp">
+
+                        <ImageView
+                            android:layout_width="54dp"
+                            android:layout_height="54dp"
+                            android:alpha="0.35"
+                            android:contentDescription="@null"
+                            android:src="@drawable/ic_bubble"
+                            app:tint="?attr/ahTextSecondary" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="12dp"
+                            android:text="@string/empty_peers_title"
+                            android:textColor="?attr/ahTextPrimary"
+                            android:textSize="16sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:gravity="center"
+                            android:text="@string/empty_peers_subtitle"
+                            android:textColor="?attr/ahTextSecondary"
+                            android:textSize="13sp" />
+                    </LinearLayout>
+                </FrameLayout>
+            </LinearLayout>
+
+            <!-- TAB 2: UPDATES -->
+            <LinearLayout
+                android:id="@+id/tabUpdates"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:orientation="vertical"
+                android:padding="20dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Status"
+                    android:textColor="?attr/ahTextPrimary"
+                    android:textSize="19sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout
+                    android:id="@+id/rowMyStatus"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/tvMyStatusAvatar"
+                        android:layout_width="52dp"
+                        android:layout_height="52dp"
+                        android:background="@drawable/bg_avatar_circle"
+                        android:backgroundTint="@color/wa_dark_accent"
+                        android:gravity="center"
+                        android:textColor="@color/white"
+                        android:textSize="20sp"
+                        android:textStyle="bold" />
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="14dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="My status"
+                            android:textColor="?attr/ahTextPrimary"
+                            android:textSize="16sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvMyStatusText"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Available"
+                            android:textColor="?attr/ahTextSecondary"
+                            android:textSize="13sp" />
+                    </LinearLayout>
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- TAB 3: COMMUNITIES -->
+            <LinearLayout
+                android:id="@+id/tabCommunities"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:gravity="center"
+                android:orientation="vertical"
+                android:padding="32dp"
+                android:visibility="gone">
+
+                <ImageView
+                    android:layout_width="72dp"
+                    android:layout_height="72dp"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_communities"
+                    app:tint="@color/wa_dark_accent" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:text="Stay connected with a community"
+                    android:textColor="?attr/ahTextPrimary"
+                    android:textSize="18sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:gravity="center"
+                    android:text="AM Air sms communities bridge nearby offline mesh peers and online groups automatically."
+                    android:textColor="?attr/ahTextSecondary"
+                    android:textSize="13sp" />
+            </LinearLayout>
+
+            <!-- TAB 4: CALLS -->
+            <LinearLayout
+                android:id="@+id/tabCalls"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:paddingHorizontal="16dp"
+                    android:paddingVertical="12dp"
+                    android:text="Recent calls"
+                    android:textColor="?attr/ahTextPrimary"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvCallLogsContent"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:paddingHorizontal="16dp"
+                    android:text="No recent calls yet."
+                    android:textColor="?attr/ahTextSecondary"
+                    android:textSize="14sp" />
+            </LinearLayout>
+
+            <!-- Green Square-Rounded FAB (+ New Chat) -->
+            <ImageButton
+                android:id="@+id/btnFabNewChat"
+                android:layout_width="56dp"
+                android:layout_height="56dp"
+                android:layout_gravity="bottom|end"
+                android:layout_marginEnd="16dp"
+                android:layout_marginBottom="16dp"
+                android:background="@drawable/bg_fab_green"
+                android:contentDescription="New chat"
+                android:elevation="6dp"
+                android:padding="16dp"
+                android:src="@drawable/ic_new_chat" />
+        </FrameLayout>
+
         <View
             android:layout_width="match_parent"
             android:layout_height="1dp"
             android:background="?attr/ahDivider" />
 
-        <!-- Blocked banner -->
-        <TextView
-            android:id="@+id/tvBlockedBanner"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="@color/status_danger"
-            android:gravity="center"
-            android:paddingVertical="6dp"
-            android:text="@string/blocked_banner"
-            android:textColor="@color/white"
-            android:textSize="12sp"
-            android:visibility="gone" />
-
-        <!-- Messages -->
-        <androidx.recyclerview.widget.RecyclerView
-            android:id="@+id/rvMessages"
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1"
-            android:clipToPadding="false"
-            android:paddingHorizontal="12dp"
-            android:paddingVertical="10dp" />
-
-        <!-- Voice recording indicator bar -->
-        <LinearLayout
-            android:id="@+id/layoutRecordingBar"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="?attr/ahBgSurface"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingHorizontal="16dp"
-            android:paddingVertical="8dp"
-            android:visibility="gone">
-
-            <View
-                android:layout_width="10dp"
-                android:layout_height="10dp"
-                android:background="@drawable/bg_status_dot"
-                android:backgroundTint="@color/status_danger" />
-
-            <TextView
-                android:id="@+id/tvRecordingTimer"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="10dp"
-                android:layout_weight="1"
-                android:text="Recording… 00:00"
-                android:textColor="?attr/ahTextPrimary"
-                android:textSize="13sp" />
-
-            <ImageButton
-                android:id="@+id/btnCancelRecording"
-                android:layout_width="36dp"
-                android:layout_height="36dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/cancel"
-                android:padding="6dp"
-                android:src="@drawable/ic_close"
-                app:tint="?attr/ahTextSecondary" />
-        </LinearLayout>
-
-        <!-- Composer Bar -->
+        <!-- Bottom Navigation Bar (4 WhatsApp Tabs) -->
         <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
+            android:layout_height="68dp"
             android:background="?attr/ahBgHeader"
             android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingHorizontal="8dp"
-            android:paddingVertical="8dp">
+            android:orientation="horizontal">
 
-            <ImageButton
-                android:id="@+id/btnAttach"
-                android:layout_width="42dp"
-                android:layout_height="42dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Attach"
-                android:padding="9dp"
-                android:src="@drawable/ic_attach"
-                app:tint="?attr/ahTextSecondary" />
-
-            <EditText
-                android:id="@+id/etMessage"
+            <!-- Chats -->
+            <LinearLayout
+                android:id="@+id/navChats"
                 android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginHorizontal="4dp"
+                android:layout_height="match_parent"
                 android:layout_weight="1"
-                android:background="@drawable/bg_input_bar"
-                android:hint="@string/type_message"
-                android:importantForAutofill="no"
-                android:inputType="textCapSentences|textMultiLine"
-                android:maxLines="4"
-                android:minHeight="42dp"
-                android:paddingHorizontal="16dp"
-                android:paddingVertical="10dp"
-                android:textColor="?attr/ahTextPrimary"
-                android:textColorHint="?attr/ahTextSecondary"
-                android:textSize="15sp" />
+                android:gravity="center"
+                android:orientation="vertical">
 
-            <ImageButton
-                android:id="@+id/btnVoice"
-                android:layout_width="42dp"
-                android:layout_height="42dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Voice note"
-                android:padding="9dp"
-                android:src="@drawable/ic_mic"
-                app:tint="?attr/ahAccent" />
+                <FrameLayout
+                    android:layout_width="60dp"
+                    android:layout_height="32dp">
 
-            <ImageButton
-                android:id="@+id/btnSend"
-                android:layout_width="42dp"
-                android:layout_height="42dp"
-                android:background="@drawable/bg_avatar_circle"
-                android:contentDescription="Send"
-                android:padding="10dp"
-                android:src="@drawable/ic_send"
-                android:visibility="gone"
-                app:tint="@color/white" />
+                    <View
+                        android:id="@+id/pillChats"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:background="@drawable/bg_chip_active" />
+
+                    <ImageView
+                        android:layout_width="22dp"
+                        android:layout_height="22dp"
+                        android:layout_gravity="center"
+                        android:contentDescription="Chats"
+                        android:src="@drawable/ic_bubble"
+                        app:tint="?attr/ahTextPrimary" />
+
+                    <TextView
+                        android:id="@+id/tvNavChatsBadge"
+                        android:layout_width="wrap_content"
+                        android:layout_height="17dp"
+                        android:layout_gravity="top|end"
+                        android:layout_marginTop="1dp"
+                        android:layout_marginEnd="6dp"
+                        android:background="@drawable/bg_avatar_circle"
+                        android:backgroundTint="@color/wa_fab_green"
+                        android:gravity="center"
+                        android:minWidth="17dp"
+                        android:paddingHorizontal="4dp"
+                        android:textColor="#0B141A"
+                        android:textSize="10sp"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
+                </FrameLayout>
+
+                <TextView
+                    android:id="@+id/labelChats"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="Chats"
+                    android:textColor="?attr/ahTextPrimary"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- Updates -->
+            <LinearLayout
+                android:id="@+id/navUpdates"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:gravity="center"
+                android:orientation="vertical">
+
+                <FrameLayout
+                    android:layout_width="60dp"
+                    android:layout_height="32dp">
+
+                    <View
+                        android:id="@+id/pillUpdates"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:background="@drawable/bg_chip_active"
+                        android:visibility="invisible" />
+
+                    <ImageView
+                        android:layout_width="22dp"
+                        android:layout_height="22dp"
+                        android:layout_gravity="center"
+                        android:contentDescription="Updates"
+                        android:src="@drawable/ic_updates"
+                        app:tint="?attr/ahTextPrimary" />
+
+                    <View
+                        android:layout_width="9dp"
+                        android:layout_height="9dp"
+                        android:layout_gravity="top|end"
+                        android:layout_marginTop="3dp"
+                        android:layout_marginEnd="13dp"
+                        android:background="@drawable/bg_avatar_circle"
+                        android:backgroundTint="@color/wa_fab_green" />
+                </FrameLayout>
+
+                <TextView
+                    android:id="@+id/labelUpdates"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="Updates"
+                    android:textColor="?attr/ahTextSecondary"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <!-- Communities -->
+            <LinearLayout
+                android:id="@+id/navCommunities"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:gravity="center"
+                android:orientation="vertical">
+
+                <FrameLayout
+                    android:layout_width="60dp"
+                    android:layout_height="32dp">
+
+                    <View
+                        android:id="@+id/pillCommunities"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:background="@drawable/bg_chip_active"
+                        android:visibility="invisible" />
+
+                    <ImageView
+                        android:layout_width="22dp"
+                        android:layout_height="22dp"
+                        android:layout_gravity="center"
+                        android:contentDescription="Communities"
+                        android:src="@drawable/ic_communities"
+                        app:tint="?attr/ahTextPrimary" />
+                </FrameLayout>
+
+                <TextView
+                    android:id="@+id/labelCommunities"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="Communities"
+                    android:textColor="?attr/ahTextSecondary"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <!-- Calls -->
+            <LinearLayout
+                android:id="@+id/navCalls"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:gravity="center"
+                android:orientation="vertical">
+
+                <FrameLayout
+                    android:layout_width="60dp"
+                    android:layout_height="32dp">
+
+                    <View
+                        android:id="@+id/pillCalls"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:background="@drawable/bg_chip_active"
+                        android:visibility="invisible" />
+
+                    <ImageView
+                        android:layout_width="22dp"
+                        android:layout_height="22dp"
+                        android:layout_gravity="center"
+                        android:contentDescription="Calls"
+                        android:src="@drawable/ic_call"
+                        app:tint="?attr/ahTextPrimary" />
+                </FrameLayout>
+
+                <TextView
+                    android:id="@+id/labelCalls"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="Calls"
+                    android:textColor="?attr/ahTextSecondary"
+                    android:textSize="12sp" />
+            </LinearLayout>
         </LinearLayout>
+    </LinearLayout>
+
+    <!-- ==================== 3. WHATSAPP-CLONE CHAT SCREEN ==================== -->
+    <FrameLayout
+        android:id="@+id/layoutChatScreen"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone">
+
+        <!-- Classic Dark Doodle Wallpaper -->
+        <ImageView
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:contentDescription="@null"
+            android:scaleType="centerCrop"
+            android:src="@drawable/bg_chat_wallpaper" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical">
+
+            <!-- Chat Top Bar -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="60dp"
+                android:background="#0B141A"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="6dp">
+
+                <ImageButton
+                    android:id="@+id/btnChatBack"
+                    android:layout_width="38dp"
+                    android:layout_height="38dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Back"
+                    android:padding="7dp"
+                    android:src="@drawable/ic_back"
+                    app:tint="@color/wa_text_primary" />
+
+                <TextView
+                    android:id="@+id/tvChatAvatar"
+                    android:layout_width="38dp"
+                    android:layout_height="38dp"
+                    android:layout_marginStart="2dp"
+                    android:background="@drawable/bg_avatar_circle"
+                    android:gravity="center"
+                    android:textColor="@color/white"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="10dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/tvChatPeerName"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:textColor="@color/wa_text_primary"
+                            android:textSize="17sp"
+                            android:textStyle="bold" />
+
+                        <View
+                            android:id="@+id/viewChatStatusDot"
+                            android:layout_width="8dp"
+                            android:layout_height="8dp"
+                            android:layout_marginStart="7dp"
+                            android:background="@drawable/bg_status_dot" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/tvChatSubtitle"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:text="last seen recently"
+                        android:textColor="@color/wa_text_secondary"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
+                <ImageButton
+                    android:id="@+id/btnVideoCall"
+                    android:layout_width="38dp"
+                    android:layout_height="38dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/menu_video_call"
+                    android:padding="8dp"
+                    android:src="@drawable/ic_videocam"
+                    app:tint="@color/wa_text_primary" />
+
+                <ImageButton
+                    android:id="@+id/btnAudioCall"
+                    android:layout_width="38dp"
+                    android:layout_height="38dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/menu_audio_call"
+                    android:padding="8dp"
+                    android:src="@drawable/ic_call"
+                    app:tint="@color/wa_text_primary" />
+
+                <ImageButton
+                    android:id="@+id/btnChatMenu"
+                    android:layout_width="36dp"
+                    android:layout_height="38dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="More"
+                    android:padding="7dp"
+                    android:src="@drawable/ic_more_vert"
+                    app:tint="@color/wa_text_primary" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/tvBlockedBanner"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@color/status_danger"
+                android:gravity="center"
+                android:paddingVertical="6dp"
+                android:text="@string/blocked_banner"
+                android:textColor="@color/white"
+                android:textSize="12sp"
+                android:visibility="gone" />
+
+            <!-- E2EE Notice Banner -->
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_horizontal"
+                android:layout_marginHorizontal="24dp"
+                android:layout_marginTop="10dp"
+                android:layout_marginBottom="4dp"
+                android:background="@drawable/bg_date_chip"
+                android:gravity="center"
+                android:orientation="horizontal"
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="6dp">
+
+                <ImageView
+                    android:layout_width="13dp"
+                    android:layout_height="13dp"
+                    android:layout_marginEnd="6dp"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_lock"
+                    app:tint="@color/wa_e2ee_gold" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:text="@string/e2ee_notice"
+                    android:textColor="@color/wa_e2ee_gold"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
+            <!-- Messages -->
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/rvMessages"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:clipToPadding="false"
+                android:paddingHorizontal="10dp"
+                android:paddingVertical="6dp" />
+
+            <!-- Voice recording bar -->
+            <LinearLayout
+                android:id="@+id/layoutRecordingBar"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="#1F2C34"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="16dp"
+                android:paddingVertical="8dp"
+                android:visibility="gone">
+
+                <View
+                    android:layout_width="10dp"
+                    android:layout_height="10dp"
+                    android:background="@drawable/bg_status_dot"
+                    android:backgroundTint="@color/status_danger" />
+
+                <TextView
+                    android:id="@+id/tvRecordingTimer"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="10dp"
+                    android:layout_weight="1"
+                    android:text="Recording… 00:00"
+                    android:textColor="@color/wa_text_primary"
+                    android:textSize="13sp" />
+
+                <ImageButton
+                    android:id="@+id/btnCancelRecording"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/cancel"
+                    android:padding="6dp"
+                    android:src="@drawable/ic_close"
+                    app:tint="@color/wa_text_secondary" />
+            </LinearLayout>
+
+            <!-- Bottom Input Bar (Pill + Green Circular Mic/Send) -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="8dp"
+                android:paddingTop="4dp"
+                android:paddingBottom="10dp">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_input_bar"
+                    android:gravity="center_vertical"
+                    android:minHeight="48dp"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="6dp">
+
+                    <ImageButton
+                        android:id="@+id/btnEmoji"
+                        android:layout_width="36dp"
+                        android:layout_height="36dp"
+                        android:background="?attr/selectableItemBackgroundBorderless"
+                        android:contentDescription="Emoji"
+                        android:padding="6dp"
+                        android:src="@drawable/ic_emoji"
+                        app:tint="@color/wa_text_secondary" />
+
+                    <EditText
+                        android:id="@+id/etMessage"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:background="@null"
+                        android:hint="@string/type_message"
+                        android:importantForAutofill="no"
+                        android:inputType="textCapSentences|textMultiLine"
+                        android:maxLines="4"
+                        android:paddingHorizontal="6dp"
+                        android:paddingVertical="10dp"
+                        android:textColor="@color/wa_text_primary"
+                        android:textColorHint="@color/wa_text_secondary"
+                        android:textSize="16sp" />
+
+                    <ImageButton
+                        android:id="@+id/btnAttach"
+                        android:layout_width="36dp"
+                        android:layout_height="36dp"
+                        android:background="?attr/selectableItemBackgroundBorderless"
+                        android:contentDescription="Attach"
+                        android:padding="6dp"
+                        android:src="@drawable/ic_attach"
+                        app:tint="@color/wa_text_secondary" />
+
+                    <ImageButton
+                        android:id="@+id/btnChatCamera"
+                        android:layout_width="36dp"
+                        android:layout_height="36dp"
+                        android:background="?attr/selectableItemBackgroundBorderless"
+                        android:contentDescription="Camera"
+                        android:padding="6dp"
+                        android:src="@drawable/ic_camera"
+                        app:tint="@color/wa_text_secondary" />
+                </LinearLayout>
+
+                <ImageButton
+                    android:id="@+id/btnVoice"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_avatar_circle"
+                    android:backgroundTint="@color/wa_fab_green"
+                    android:contentDescription="Voice note"
+                    android:padding="12dp"
+                    android:src="@drawable/ic_mic"
+                    app:tint="#0B141A" />
+
+                <ImageButton
+                    android:id="@+id/btnSend"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_avatar_circle"
+                    android:backgroundTint="@color/wa_fab_green"
+                    android:contentDescription="Send"
+                    android:padding="12dp"
+                    android:src="@drawable/ic_send"
+                    android:visibility="gone"
+                    app:tint="#0B141A" />
+            </LinearLayout>
+        </LinearLayout>
+    </FrameLayout>
+
+    <!-- ==================== 4. WHATSAPP-CLONE PROFILE & SETTINGS SCREEN ==================== -->
+    <LinearLayout
+        android:id="@+id/layoutProfileScreen"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="?attr/ahBgPrimary"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content">
+
+            <ImageView
+                android:layout_width="match_parent"
+                android:layout_height="190dp"
+                android:alpha="0.7"
+                android:contentDescription="@null"
+                android:scaleType="centerCrop"
+                android:src="@drawable/bg_chat_wallpaper" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
+
+                <!-- Profile Top Bar -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="56dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="6dp">
+
+                    <ImageButton
+                        android:id="@+id/btnProfileBack"
+                        android:layout_width="40dp"
+                        android:layout_height="40dp"
+                        android:background="?attr/selectableItemBackgroundBorderless"
+                        android:contentDescription="Back"
+                        android:padding="8dp"
+                        android:src="@drawable/ic_back"
+                        app:tint="?attr/ahTextPrimary" />
+
+                    <View
+                        android:layout_width="0dp"
+                        android:layout_height="1dp"
+                        android:layout_weight="1" />
+
+                    <ImageButton
+                        android:id="@+id/btnProfileSearch"
+                        android:layout_width="40dp"
+                        android:layout_height="40dp"
+                        android:background="?attr/selectableItemBackgroundBorderless"
+                        android:contentDescription="Search"
+                        android:padding="8dp"
+                        android:src="@drawable/ic_search"
+                        app:tint="?attr/ahTextPrimary" />
+
+                    <ImageButton
+                        android:id="@+id/btnProfileQr"
+                        android:layout_width="40dp"
+                        android:layout_height="40dp"
+                        android:background="?attr/selectableItemBackgroundBorderless"
+                        android:contentDescription="QR Code"
+                        android:padding="8dp"
+                        android:src="@drawable/ic_qr"
+                        app:tint="?attr/ahTextPrimary" />
+
+                    <ImageButton
+                        android:id="@+id/btnProfileEdit"
+                        android:layout_width="40dp"
+                        android:layout_height="40dp"
+                        android:background="?attr/selectableItemBackgroundBorderless"
+                        android:contentDescription="Edit profile"
+                        android:padding="8dp"
+                        android:src="@drawable/ic_edit"
+                        app:tint="?attr/ahTextPrimary" />
+                </LinearLayout>
+
+                <!-- Centered Status Pill + Avatar + Name + @username -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_horizontal"
+                    android:orientation="vertical"
+                    android:paddingBottom="20dp">
+
+                    <TextView
+                        android:id="@+id/tvProfileStatusBubble"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:background="@drawable/bg_input_bar"
+                        android:paddingHorizontal="18dp"
+                        android:paddingVertical="7dp"
+                        android:text="Available"
+                        android:textColor="?attr/ahTextPrimary"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvProfileAvatar"
+                        android:layout_width="96dp"
+                        android:layout_height="96dp"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_avatar_circle"
+                        android:backgroundTint="@color/wa_dark_accent"
+                        android:gravity="center"
+                        android:textColor="@color/white"
+                        android:textSize="38sp"
+                        android:textStyle="bold" />
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/tvProfileName"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Alamin"
+                            android:textColor="?attr/ahTextPrimary"
+                            android:textSize="22sp"
+                            android:textStyle="bold" />
+
+                        <ImageView
+                            android:layout_width="20dp"
+                            android:layout_height="20dp"
+                            android:layout_marginStart="4dp"
+                            android:contentDescription="@null"
+                            android:src="@drawable/ic_dropdown"
+                            app:tint="?attr/ahTextPrimary" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/tvProfileUsername"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="@string/app_name"
+                        android:textColor="?attr/ahTextSecondary"
+                        android:textSize="14sp" />
+                </LinearLayout>
+            </LinearLayout>
+        </FrameLayout>
+
+        <ScrollView
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingBottom="24dp">
+
+                <!-- 1. Network Mode Status -->
+                <LinearLayout
+                    android:id="@+id/rowSettingNetwork"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="?attr/selectableItemBackground"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="20dp"
+                    android:paddingVertical="14dp">
+
+                    <ImageView
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_diamond"
+                        app:tint="?attr/ahTextSecondary" />
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="20dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Network Mode Status"
+                            android:textColor="?attr/ahTextPrimary"
+                            android:textSize="16sp" />
+
+                        <TextView
+                            android:id="@+id/tvSettingNetworkSub"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Auto-routing active"
+                            android:textColor="?attr/ahTextSecondary"
+                            android:textSize="13sp" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- 2. Linked devices -->
+                <LinearLayout
+                    android:id="@+id/rowSettingDevices"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="?attr/selectableItemBackground"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="20dp"
+                    android:paddingVertical="14dp">
+
+                    <ImageView
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_devices"
+                        app:tint="?attr/ahTextSecondary" />
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="20dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Linked devices"
+                            android:textColor="?attr/ahTextPrimary"
+                            android:textSize="16sp" />
+
+                        <TextView
+                            android:id="@+id/tvSettingDeviceSub"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Use AM Air sms across nearby mesh"
+                            android:textColor="?attr/ahTextSecondary"
+                            android:textSize="13sp" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- 3. Account -->
+                <LinearLayout
+                    android:id="@+id/rowSettingAccount"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="?attr/selectableItemBackground"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="20dp"
+                    android:paddingVertical="14dp">
+
+                    <ImageView
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_key"
+                        app:tint="?attr/ahTextSecondary" />
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="20dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Account"
+                            android:textColor="?attr/ahTextPrimary"
+                            android:textSize="16sp" />
+
+                        <TextView
+                            android:id="@+id/tvSettingAccountSub"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Security notifications, Gmail, sign out"
+                            android:textColor="?attr/ahTextSecondary"
+                            android:textSize="13sp" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- 4. Privacy -->
+                <LinearLayout
+                    android:id="@+id/rowSettingPrivacy"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="?attr/selectableItemBackground"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="20dp"
+                    android:paddingVertical="14dp">
+
+                    <ImageView
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_lock"
+                        app:tint="?attr/ahTextSecondary" />
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="20dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Privacy"
+                            android:textColor="?attr/ahTextPrimary"
+                            android:textSize="16sp" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Blocked accounts, E2EE keys"
+                            android:textColor="?attr/ahTextSecondary"
+                            android:textSize="13sp" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- 5. Lists -->
+                <LinearLayout
+                    android:id="@+id/rowSettingLists"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="?attr/selectableItemBackground"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="20dp"
+                    android:paddingVertical="14dp">
+
+                    <ImageView
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_lists"
+                        app:tint="?attr/ahTextSecondary" />
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="20dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Lists"
+                            android:textColor="?attr/ahTextPrimary"
+                            android:textSize="16sp" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Manage people and groups"
+                            android:textColor="?attr/ahTextSecondary"
+                            android:textSize="13sp" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- 6. Chats (Theme picker) -->
+                <LinearLayout
+                    android:id="@+id/rowSettingChats"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="?attr/selectableItemBackground"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="20dp"
+                    android:paddingVertical="14dp">
+
+                    <ImageView
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_bubble"
+                        app:tint="?attr/ahTextSecondary" />
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="20dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Chats"
+                            android:textColor="?attr/ahTextPrimary"
+                            android:textSize="16sp" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Theme, wallpaper, chat history"
+                            android:textColor="?attr/ahTextSecondary"
+                            android:textSize="13sp" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- 7. Notifications -->
+                <LinearLayout
+                    android:id="@+id/rowSettingNotifications"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="?attr/selectableItemBackground"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="20dp"
+                    android:paddingVertical="14dp">
+
+                    <ImageView
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_bell"
+                        app:tint="?attr/ahTextSecondary" />
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="20dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Notifications"
+                            android:textColor="?attr/ahTextPrimary"
+                            android:textSize="16sp" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Message &amp; call tones"
+                            android:textColor="?attr/ahTextSecondary"
+                            android:textSize="13sp" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- 8. Storage and data -->
+                <LinearLayout
+                    android:id="@+id/rowSettingStorage"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="?attr/selectableItemBackground"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="20dp"
+                    android:paddingVertical="14dp">
+
+                    <ImageView
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_storage"
+                        app:tint="?attr/ahTextSecondary" />
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="20dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Storage and data"
+                            android:textColor="?attr/ahTextPrimary"
+                            android:textSize="16sp" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Local media usage, auto-download"
+                            android:textColor="?attr/ahTextSecondary"
+                            android:textSize="13sp" />
+                    </LinearLayout>
+                </LinearLayout>
+            </LinearLayout>
+        </ScrollView>
     </LinearLayout>
 
 </FrameLayout>

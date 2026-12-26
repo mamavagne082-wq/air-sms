@@ -4,6 +4,7 @@ import android.content.res.ColorStateList
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.RecyclerView
@@ -20,6 +21,7 @@ class PeerAdapter(
 
     private val items = mutableListOf<Peer>()
     private val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
+    private val dateFormat = SimpleDateFormat("MM/dd/yy", Locale.getDefault())
 
     fun submitList(peers: List<Peer>) {
         items.clear()
@@ -43,13 +45,14 @@ class PeerAdapter(
         private val avatar: TextView = itemView.findViewById(R.id.tvPeerAvatar)
         private val name: TextView = itemView.findViewById(R.id.tvPeerName)
         private val time: TextView = itemView.findViewById(R.id.tvPeerTime)
+        private val tick: ImageView = itemView.findViewById(R.id.ivPeerTick)
         private val subtitle: TextView = itemView.findViewById(R.id.tvPeerSubtitle)
         private val dot: View = itemView.findViewById(R.id.viewPeerDot)
         private val unread: TextView = itemView.findViewById(R.id.tvPeerUnread)
 
         fun bind(peer: Peer) {
             val ctx = itemView.context
-            val displayName = peer.name.ifBlank { peer.id.take(8) }
+            val displayName = peer.name.ifBlank { peer.username.ifBlank { peer.id.take(8) } }
             avatar.text = displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
             name.text = displayName
 
@@ -57,11 +60,23 @@ class PeerAdapter(
             dot.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(ctx, colorRes))
 
             val ts = maxOf(peer.lastMessageTime, peer.lastSeen)
-            time.text = if (ts > 0L) timeFormat.format(Date(ts)) else ""
+            time.text = if (ts > 0L) {
+                val now = System.currentTimeMillis()
+                if (now - ts < 24 * 60 * 60 * 1000L) timeFormat.format(Date(ts))
+                else dateFormat.format(Date(ts))
+            } else ""
+
+            val showTick = peer.lastMessageOutgoing && peer.lastMessagePreview.isNotBlank() && !peer.isBlocked
+            tick.visibility = if (showTick) View.VISIBLE else View.GONE
+            if (showTick) {
+                val tickColor = if (peer.lastMessageDelivered) R.color.wa_blue_tick else R.color.wa_text_secondary
+                tick.imageTintList = ColorStateList.valueOf(ContextCompat.getColor(ctx, tickColor))
+            }
 
             subtitle.text = when {
                 peer.isBlocked -> "Blocked"
                 peer.lastMessagePreview.isNotBlank() -> peer.lastMessagePreview
+                peer.username.isNotBlank() -> "@${peer.username}"
                 peer.email.isNotBlank() -> peer.email
                 else -> "Tap to chat"
             }
@@ -69,8 +84,10 @@ class PeerAdapter(
             if (peer.unreadCount > 0 && !peer.isBlocked) {
                 unread.visibility = View.VISIBLE
                 unread.text = if (peer.unreadCount > 99) "99+" else peer.unreadCount.toString()
+                time.setTextColor(ContextCompat.getColor(ctx, R.color.wa_fab_green))
             } else {
                 unread.visibility = View.GONE
+                time.setTextColor(ContextCompat.getColor(ctx, R.color.wa_text_secondary))
             }
 
             itemView.alpha = if (peer.isBlocked) 0.55f else 1.0f
