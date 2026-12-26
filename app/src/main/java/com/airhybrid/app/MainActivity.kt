@@ -28,6 +28,7 @@ import android.view.View
 import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.PopupMenu
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -41,9 +42,11 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.airhybrid.app.core.AppStore
 import com.airhybrid.app.core.AppTheme
+import com.airhybrid.app.core.AppUpdater
 import com.airhybrid.app.core.ChatMessage
 import com.airhybrid.app.core.PacketType
 import com.airhybrid.app.core.Peer
+import com.airhybrid.app.core.ReleaseInfo
 import com.airhybrid.app.core.RouteMode
 import com.airhybrid.app.media.MediaEngine
 import com.airhybrid.app.service.FloatingChatService
@@ -106,6 +109,8 @@ class MainActivity : AppCompatActivity() {
     private var recordingTimerJob: Job? = null
     private var activeCallDialog: AlertDialog? = null
     private var activeCallPeerId: String? = null
+    private var updateCheckDone = false
+    private var pendingUpdateApk: File? = null
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
@@ -187,6 +192,7 @@ class MainActivity : AppCompatActivity() {
             requestRuntimePermissions()
             checkBatteryOptimization()
             startRelayAnchor()
+            checkForAppUpdateSilently()
         } else {
             showAuthScreen()
         }
@@ -211,6 +217,15 @@ class MainActivity : AppCompatActivity() {
         super.onStart()
         val intent = Intent(this, RelayService::class.java)
         bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val apk = pendingUpdateApk
+        if (apk != null && apk.exists() && AppUpdater.canInstallPackages(this)) {
+            pendingUpdateApk = null
+            AppUpdater.launchApkInstaller(this, apk)
+        }
     }
 
     override fun onStop() {
@@ -480,6 +495,79 @@ class MainActivity : AppCompatActivity() {
         requestRuntimePermissions()
         checkBatteryOptimization()
         startRelayAnchor()
+        checkForAppUpdateSilently()
+    }
+
+    private fun checkForAppUpdateSilently() {
+        if (updateCheckDone) return
+        updateCheckDone = true
+        val currentVersion = runCatching {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0.0"
+        }.getOrDefault("1.0.0")
+
+        lifecycleScope.launch {
+            delay(2500)
+            val release = AppUpdater.checkForUpdate(currentVersion) ?: return@launch
+            if (!isFinishing && !isDestroyed) {
+                showUpdateAvailableDialog(release)
+            }
+        }
+    }
+
+    private fun showUpdateAvailableDialog(release: ReleaseInfo) {
+        val sizeText = if (release.apkSizeBytes > 0) {
+            String.format(Locale.US, " (%.2f MB)", release.apkSizeBytes / (1024f * 1024f))
+        } else ""
+        val notes = release.releaseNotes.ifBlank { "Bug fixes and performance improvements." }
+
+        AlertDialog.Builder(this)
+            .setTitle("Update available: v${release.versionName}$sizeText")
+            .setMessage(notes)
+            .setPositiveButton("Update now") { _, _ ->
+                startApkUpdateDownload(release)
+            }
+            .setNegativeButton("Later", null)
+            .show()
+    }
+
+    private fun startApkUpdateDownload(release: ReleaseInfo) {
+        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            setPadding(48, 36, 48, 16)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Downloading v${release.versionName}…")
+            .setMessage("0%")
+            .setView(progressBar)
+            .setCancelable(false)
+            .create()
+        dialog.show()
+
+        lifecycleScope.launch {
+            val apkFile = AppUpdater.downloadApk(this@MainActivity, release) { pct ->
+                progressBar.progress = pct
+                dialog.setMessage("$pct%")
+            }
+            dialog.dismiss()
+
+            if (apkFile == null) {
+                Toast.makeText(this@MainActivity, "Update download failed", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+
+            if (!AppUpdater.canInstallPackages(this@MainActivity)) {
+                pendingUpdateApk = apkFile
+                Toast.makeText(
+                    this@MainActivity,
+                    "Allow installing updates to continue",
+                    Toast.LENGTH_LONG
+                ).show()
+                AppUpdater.openInstallPermissionSettings(this@MainActivity)
+            } else {
+                AppUpdater.launchApkInstaller(this@MainActivity, apkFile)
+            }
+        }
     }
 
     private fun toggleDarkLightMode() {

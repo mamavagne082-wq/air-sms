@@ -11,6 +11,7 @@
 -keep class com.airhybrid.app.core.HybridPacket { *; }
 -keep class com.airhybrid.app.core.Peer { *; }
 -keep class com.airhybrid.app.core.ChatMessage { *; }
+-keep class com.airhybrid.app.core.ReleaseInfo { *; }
 
 # Keep Android entry points
 -keep public class com.airhybrid.app.MainActivity { *; }
