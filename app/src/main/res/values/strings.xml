@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AirHybrid</string>
+    <string name="find">Find</string>
+    <string name="search_chats">Search chats or contacts</string>
+    <string name="type_message">Message</string>
+    <string name="auth_title">Welcome to AirHybrid</string>
+    <string name="auth_subtitle">Sign in with your Gmail account to create your profile and start messaging instantly.</string>
+    <string name="auth_pick_gmail">Choose Gmail account</string>
+    <string name="auth_continue">Continue</string>
+    <string name="auth_email_hint">you@gmail.com</string>
+    <string name="auth_name_hint">Display name</string>
+    <string name="sign_out">Sign out</string>
+    <string name="empty_peers_title">No chats yet</string>
+    <string name="empty_peers_subtitle">Tap Find to discover nearby contacts or add one by ID.</string>
+    <string name="relay_running_text">Active in background</string>
+    <string name="channel_relay_name">Background service</string>
+    <string name="channel_relay_desc">Keeps AirHybrid ready for seamless delivery</string>
+    <string name="channel_messages_name">Messages</string>
+    <string name="channel_messages_desc">Incoming personal messages</string>
+    <string name="menu_audio_call">Audio call</string>
+    <string name="menu_video_call">Video call</string>
+    <string name="menu_screen_share">Share screen</string>
+    <string name="menu_floating_head">Floating chat head</string>
+    <string name="menu_block_user">Block user</string>
+    <string name="menu_unblock_user">Unblock user</string>
+    <string name="menu_clear_chat">Clear chat</string>
+    <string name="call_connecting">Calling…</string>
+    <string name="call_active">In call</string>
+    <string name="voice_recording">Recording…</string>
+    <string name="blocked_banner">You blocked this user</string>
+    <string name="profile_title">Profile</string>
+    <string name="add_contact_title">Add contact by ID</string>
+    <string name="save">Save</string>
+    <string name="cancel">Cancel</string>
+</resources>

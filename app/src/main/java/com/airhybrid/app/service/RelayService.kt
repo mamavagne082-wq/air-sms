@@ -1,0 +1,534 @@
+package com.airhybrid.app.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Binder
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import androidx.core.app.NotificationCompat
+import com.airhybrid.app.MainActivity
+import com.airhybrid.app.R
+import com.airhybrid.app.core.AppStore
+import com.airhybrid.app.core.AutoRoutingEngine
+import com.airhybrid.app.core.ChatMessage
+import com.airhybrid.app.core.HybridPacket
+import com.airhybrid.app.core.NetworkMonitor
+import com.airhybrid.app.core.PacketType
+import com.airhybrid.app.core.Peer
+import com.airhybrid.app.core.RouteMode
+import com.airhybrid.app.transports.LanTransport
+import com.airhybrid.app.transports.MeshTransport
+import com.airhybrid.app.transports.OnlineTransport
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Lightweight background Foreground Service acting as the invisible hybrid transport anchor
+ * and blind E2EE relay node.
+ *
+ * Blind relay guarantees:
+ * - Relayed packets addressed to other devices are NEVER decrypted.
+ * - Relayed packets are NEVER persisted to disk.
+ * - Relayed packets NEVER generate notifications or appear in UI.
+ * - Relayed packets are deleted from the ephemeral RAM cache immediately after forwarding/expiry.
+ */
+class RelayService : Service() {
+
+    inner class LocalBinder : Binder() {
+        fun getService(): RelayService = this@RelayService
+    }
+
+    private val binder = LocalBinder()
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    lateinit var store: AppStore
+        private set
+    lateinit var networkMonitor: NetworkMonitor
+        private set
+    lateinit var onlineTransport: OnlineTransport
+        private set
+    lateinit var lanTransport: LanTransport
+        private set
+    lateinit var meshTransport: MeshTransport
+        private set
+    lateinit var routingEngine: AutoRoutingEngine
+        private set
+
+    // Ephemeral blind-relay RAM cache only; wiped immediately once forwarded or expired.
+    private val ephemeralRelayCache = ConcurrentHashMap<String, RelayEntry>()
+    private var relayWakeLock: PowerManager.WakeLock? = null
+
+    // Events for bound UI (only packets addressed to THIS device owner!)
+    private val _incomingMessages = MutableSharedFlow<ChatMessage>(extraBufferCapacity = 32)
+    val incomingMessages: SharedFlow<ChatMessage> = _incomingMessages.asSharedFlow()
+
+    private val _peerUpdates = MutableSharedFlow<Peer>(extraBufferCapacity = 32)
+    val peerUpdates: SharedFlow<Peer> = _peerUpdates.asSharedFlow()
+
+    private val _callSignals = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 16)
+    val callSignals: SharedFlow<Pair<String, String>> = _callSignals.asSharedFlow()
+
+    private val _deliveryAcks = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 32)
+    val deliveryAcks: SharedFlow<Pair<String, String>> = _deliveryAcks.asSharedFlow()
+
+    private val _scanStatus = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val scanStatus: SharedFlow<String> = _scanStatus.asSharedFlow()
+
+    val activeRoute: StateFlow<RouteMode>
+        get() = routingEngine.activeRoute
+
+    @Volatile
+    var activeChatPeerId: String? = null
+
+    private var started = false
+
+    override fun onCreate() {
+        super.onCreate()
+        store = AppStore(this)
+        networkMonitor = NetworkMonitor(this)
+
+        onlineTransport = OnlineTransport(
+            localDeviceId = store.deviceId,
+            onPacketReceived = { packet ->
+                routingEngine.onIncomingPacket(packet, RouteMode.ONLINE)
+            }
+        )
+
+        lanTransport = LanTransport(
+            context = this,
+            localDeviceId = store.deviceId,
+            localDisplayName = { store.displayName },
+            localPublicKey = store.publicKeyBase64,
+            onPeerDiscovered = { peer -> handleDiscoveredPeer(peer) },
+            onPacketReceived = { packet ->
+                routingEngine.onIncomingPacket(packet, RouteMode.LAN)
+            }
+        )
+
+        meshTransport = MeshTransport(
+            context = this,
+            localDeviceId = store.deviceId,
+            localDisplayName = { store.displayName },
+            onPeerDiscovered = { peer -> handleDiscoveredPeer(peer) },
+            onPacketReceived = { packet ->
+                routingEngine.onIncomingPacket(packet, RouteMode.MESH)
+            },
+            onP2pStatusChanged = { msg -> _scanStatus.tryEmit(msg) }
+        )
+
+        routingEngine = AutoRoutingEngine(
+            localDeviceId = store.deviceId,
+            localDisplayName = { store.displayName },
+            localPublicKey = store.publicKeyBase64,
+            networkMonitor = networkMonitor,
+            onlineTransport = onlineTransport,
+            lanTransport = lanTransport,
+            meshTransport = meshTransport,
+            isPeerBlocked = { peerId -> store.isBlocked(peerId) },
+            keyProvider = { peerId -> store.deriveSessionKey(peerId) },
+            onPacketForMe = { packet, decryptedBytes, route ->
+                handlePacketForMe(packet, decryptedBytes, route)
+            },
+            onBlindRelayPacket = { packet ->
+                handleBlindRelay(packet)
+            }
+        )
+
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        relayWakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AirHybrid::RelayBurst")?.apply {
+            setReferenceCounted(false)
+        }
+
+        createNotificationChannels()
+        startForegroundSafely()
+        startEngine()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForegroundSafely()
+        if (!started) startEngine()
+        return START_STICKY
+    }
+
+    override fun onBind(intent: Intent?): IBinder = binder
+
+    override fun onDestroy() {
+        started = false
+        ephemeralRelayCache.clear()
+        runCatching {
+            if (relayWakeLock?.isHeld == true) relayWakeLock?.release()
+        }
+        relayWakeLock = null
+        onlineTransport.stop()
+        lanTransport.stop()
+        meshTransport.stop()
+        networkMonitor.stop()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    private fun startEngine() {
+        if (started) return
+        started = true
+        networkMonitor.start()
+        onlineTransport.start(serviceScope)
+        lanTransport.start(serviceScope)
+        meshTransport.start(serviceScope)
+
+        // React automatically to network changes (zero user intervention)
+        serviceScope.launch {
+            networkMonitor.state.collect {
+                routingEngine.refreshRoute()
+            }
+        }
+
+        // Periodically expire ephemeral blind relay entries and seen caches
+        serviceScope.launch {
+            while (true) {
+                delay(CLEANUP_INTERVAL_MS)
+                val now = System.currentTimeMillis()
+                ephemeralRelayCache.entries.removeIf {
+                    now - it.value.storedAt > RELAY_EXPIRY_MS || it.value.packet.ttl <= 0
+                }
+                routingEngine.pruneExpiredSeenIds()
+            }
+        }
+    }
+
+    fun triggerFindNearby() {
+        lanTransport.triggerDiscovery()
+        meshTransport.triggerManualDiscovery()
+    }
+
+    fun connectDirectPeer(address: String) {
+        meshTransport.connectToPeerAddress(address)
+    }
+
+    suspend fun sendText(peerId: String, text: String): ChatMessage {
+        val route = routingEngine.sendMessage(
+            senderId = store.deviceId,
+            receiverId = peerId,
+            plainText = text,
+            sharedKey = store.deriveSessionKey(peerId),
+            type = PacketType.TEXT
+        )
+        val message = ChatMessage(
+            id = java.util.UUID.randomUUID().toString(),
+            peerId = peerId,
+            senderId = store.deviceId,
+            isOutgoing = true,
+            type = PacketType.TEXT,
+            text = text,
+            timestamp = System.currentTimeMillis(),
+            routeMode = route,
+            delivered = false
+        )
+        store.appendMessage(message)
+        return message
+    }
+
+    suspend fun sendAttachment(
+        peerId: String,
+        rawBytes: ByteArray,
+        type: PacketType,
+        mimeType: String,
+        fileName: String,
+        localPath: String
+    ): ChatMessage {
+        val route = routingEngine.sendBinaryPayload(
+            senderId = store.deviceId,
+            receiverId = peerId,
+            rawBytes = rawBytes,
+            sharedKey = store.deriveSessionKey(peerId),
+            type = type,
+            mimeType = mimeType,
+            fileName = fileName
+        )
+        val message = ChatMessage(
+            id = java.util.UUID.randomUUID().toString(),
+            peerId = peerId,
+            senderId = store.deviceId,
+            isOutgoing = true,
+            type = type,
+            attachmentPath = localPath,
+            attachmentName = fileName,
+            mimeType = mimeType,
+            timestamp = System.currentTimeMillis(),
+            routeMode = route,
+            delivered = false
+        )
+        store.appendMessage(message)
+        return message
+    }
+
+    suspend fun sendCallSignal(peerId: String, signalJson: String): RouteMode =
+        routingEngine.sendCallSignal(peerId, signalJson)
+
+    fun resolveLanAddress(peerId: String): String? =
+        lanTransport.getPeerAddress(peerId)?.first
+
+    private fun handleDiscoveredPeer(peer: Peer) {
+        if (peer.id == store.deviceId) return
+        store.upsertPeer(peer)
+        _peerUpdates.tryEmit(peer)
+        // If we haven't exchanged public keys yet on LAN/Online, send quiet handshake
+        if (peer.publicKeyBase64.isEmpty() && peer.route == RouteMode.LAN) {
+            serviceScope.launch {
+                runCatching { routingEngine.sendHandshake(peer.id) }
+            }
+        }
+    }
+
+    private fun handlePacketForMe(packet: HybridPacket, decryptedBytes: ByteArray, route: RouteMode) {
+        // Update peer record with latest public key / display name / route
+        val peer = Peer(
+            id = packet.senderId,
+            name = packet.senderName.ifBlank { store.getPeer(packet.senderId)?.name ?: packet.senderId.take(8) },
+            lastSeen = System.currentTimeMillis(),
+            route = route,
+            publicKeyBase64 = packet.senderPublicKey
+        )
+        store.upsertPeer(peer)
+        _peerUpdates.tryEmit(peer)
+
+        when (packet.type) {
+            PacketType.HANDSHAKE -> {
+                // Public key already captured via upsertPeer above
+            }
+
+            PacketType.ACK -> {
+                val ackId = String(decryptedBytes, Charsets.UTF_8)
+                store.markMessageDelivered(packet.senderId, ackId)
+                _deliveryAcks.tryEmit(packet.senderId to ackId)
+            }
+
+            PacketType.CALL_SIGNAL -> {
+                val json = String(decryptedBytes, Charsets.UTF_8)
+                _callSignals.tryEmit(packet.senderId to json)
+            }
+
+            PacketType.TEXT -> {
+                val text = String(decryptedBytes, Charsets.UTF_8)
+                val msg = ChatMessage(
+                    id = packet.messageId,
+                    peerId = packet.senderId,
+                    senderId = packet.senderId,
+                    isOutgoing = false,
+                    type = PacketType.TEXT,
+                    text = text,
+                    timestamp = packet.timestamp,
+                    routeMode = route,
+                    delivered = true
+                )
+                deliverIncomingMessage(msg, peer.name, text)
+                sendAckAsync(packet.senderId, packet.messageId)
+            }
+
+            PacketType.VOICE, PacketType.IMAGE, PacketType.FILE -> {
+                val fallbackExt = when (packet.type) {
+                    PacketType.VOICE -> "voice_${packet.timestamp}.m4a"
+                    PacketType.IMAGE -> "img_${packet.timestamp}.jpg"
+                    else -> "file_${packet.timestamp}.bin"
+                }
+                val fileName = packet.fileName.ifBlank { fallbackExt }
+                val file = store.saveOwnMediaFile(fileName, decryptedBytes)
+                val label = when (packet.type) {
+                    PacketType.VOICE -> "Voice note"
+                    PacketType.IMAGE -> "Photo"
+                    else -> fileName
+                }
+                val msg = ChatMessage(
+                    id = packet.messageId,
+                    peerId = packet.senderId,
+                    senderId = packet.senderId,
+                    isOutgoing = false,
+                    type = packet.type,
+                    attachmentPath = file.absolutePath,
+                    attachmentName = fileName,
+                    mimeType = packet.mimeType,
+                    timestamp = packet.timestamp,
+                    routeMode = route,
+                    delivered = true
+                )
+                deliverIncomingMessage(msg, peer.name, label)
+                sendAckAsync(packet.senderId, packet.messageId)
+            }
+        }
+    }
+
+    private fun deliverIncomingMessage(msg: ChatMessage, senderName: String, preview: String) {
+        store.appendMessage(msg)
+        if (activeChatPeerId != msg.peerId) {
+            store.incrementUnread(msg.peerId)
+            showIncomingMessageNotification(msg.peerId, senderName, preview)
+            FloatingChatService.updateBadge(this, store.getTotalUnread())
+        }
+        _incomingMessages.tryEmit(msg)
+    }
+
+    private fun sendAckAsync(peerId: String, messageId: String) {
+        serviceScope.launch {
+            runCatching { routingEngine.sendAck(peerId, messageId) }
+        }
+    }
+
+    /**
+     * Strict blind relay path:
+     * - Does NOT decrypt payload.
+     * - Does NOT persist to SharedPreferences or filesDir.
+     * - Does NOT show any notification.
+     * - Deletes packet from RAM cache as soon as forwarded.
+     */
+    private fun handleBlindRelay(packet: HybridPacket) {
+        if (packet.ttl <= 0) return
+        if (ephemeralRelayCache.containsKey(packet.messageId)) return
+
+        if (ephemeralRelayCache.size >= MAX_RELAY_CACHE) {
+            val oldest = ephemeralRelayCache.entries.minByOrNull { it.value.storedAt }?.key
+            if (oldest != null) ephemeralRelayCache.remove(oldest)
+        }
+        ephemeralRelayCache[packet.messageId] = RelayEntry(packet, System.currentTimeMillis())
+
+        serviceScope.launch {
+            runCatching { relayWakeLock?.acquire(5_000L) }
+            try {
+                if (networkMonitor.hasInternet()) {
+                    onlineTransport.send(packet)
+                }
+                if (networkMonitor.isConnectedToWifiRouter()) {
+                    lanTransport.forwardEncryptedPacket(packet)
+                }
+                meshTransport.broadcastEncryptedPacket(packet)
+            } finally {
+                // Immediately delete relayed packet from cache once forwarded
+                ephemeralRelayCache.remove(packet.messageId)
+                runCatching {
+                    if (relayWakeLock?.isHeld == true) relayWakeLock?.release()
+                }
+            }
+        }
+    }
+
+    private fun createNotificationChannels() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(NotificationManager::class.java) ?: return
+            val relayChannel = NotificationChannel(
+                CHANNEL_RELAY,
+                getString(R.string.channel_relay_name),
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                setShowBadge(false)
+                description = getString(R.string.channel_relay_desc)
+            }
+            val msgChannel = NotificationChannel(
+                CHANNEL_MESSAGES,
+                getString(R.string.channel_messages_name),
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = getString(R.string.channel_messages_desc)
+            }
+            nm.createNotificationChannel(relayChannel)
+            nm.createNotificationChannel(msgChannel)
+        }
+    }
+
+    private fun startForegroundSafely() {
+        val notification = buildSilentRelayNotification()
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIF_ID_RELAY,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+            } else {
+                startForeground(NOTIF_ID_RELAY, notification)
+            }
+        } catch (_: Exception) {
+            runCatching { startForeground(NOTIF_ID_RELAY, notification) }
+        }
+    }
+
+    private fun buildSilentRelayNotification(): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        return NotificationCompat.Builder(this, CHANNEL_RELAY)
+            .setSmallIcon(R.drawable.ic_bubble)
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText(getString(R.string.relay_running_text))
+            .setOngoing(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setContentIntent(openIntent)
+            .build()
+    }
+
+    private fun showIncomingMessageNotification(peerId: String, senderName: String, preview: String) {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            peerId.hashCode(),
+            Intent(this, MainActivity::class.java).apply {
+                putExtra(MainActivity.EXTRA_OPEN_PEER_ID, peerId)
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val notification = NotificationCompat.Builder(this, CHANNEL_MESSAGES)
+            .setSmallIcon(R.drawable.ic_bubble)
+            .setContentTitle(senderName)
+            .setContentText(preview.take(80))
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentIntent(openIntent)
+            .build()
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        runCatching { nm?.notify(peerId.hashCode(), notification) }
+    }
+
+    private data class RelayEntry(
+        val packet: HybridPacket,
+        val storedAt: Long
+    )
+
+    companion object {
+        private const val CHANNEL_RELAY = "airhybrid_relay"
+        private const val CHANNEL_MESSAGES = "airhybrid_messages"
+        private const val NOTIF_ID_RELAY = 1001
+        private const val CLEANUP_INTERVAL_MS = 30_000L
+        private const val RELAY_EXPIRY_MS = 5 * 60 * 1000L
+        private const val MAX_RELAY_CACHE = 150
+
+        fun start(context: Context) {
+            val intent = Intent(context, RelayService::class.java)
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (_: Exception) {
+                // Background start restriction on rare OEM states; binding will start it.
+            }
+        }
+    }
+}

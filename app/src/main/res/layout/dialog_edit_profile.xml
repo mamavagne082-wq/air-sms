@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingHorizontal="20dp"
+    android:paddingTop="16dp">
+
+    <TextView
+        android:id="@+id/tvDialogLabel1"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:textColor="?attr/ahTextSecondary"
+        android:textSize="12sp" />
+
+    <EditText
+        android:id="@+id/etDialogInput1"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:importantForAutofill="no"
+        android:inputType="textCapWords"
+        android:textColor="?attr/ahTextPrimary" />
+
+    <TextView
+        android:id="@+id/tvDialogLabel2"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:textColor="?attr/ahTextSecondary"
+        android:textSize="12sp" />
+
+    <EditText
+        android:id="@+id/etDialogInput2"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:importantForAutofill="no"
+        android:inputType="textNoSuggestions"
+        android:textColor="?attr/ahTextPrimary" />
+</LinearLayout>

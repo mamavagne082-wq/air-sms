@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <style name="Theme.AirHybrid.Midnight" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/midnight_accent</item>
+        <item name="android:windowBackground">@color/midnight_bg</item>
+        <item name="android:statusBarColor">@color/midnight_header</item>
+        <item name="android:navigationBarColor">@color/midnight_bg</item>
+        <item name="ahBgPrimary">@color/midnight_bg</item>
+        <item name="ahBgSurface">@color/midnight_surface</item>
+        <item name="ahBgHeader">@color/midnight_header</item>
+        <item name="ahAccent">@color/midnight_accent</item>
+        <item name="ahTextPrimary">@color/midnight_text</item>
+        <item name="ahTextSecondary">@color/midnight_text_sec</item>
+        <item name="ahBubbleOut">@color/midnight_bubble_out</item>
+        <item name="ahBubbleIn">@color/midnight_bubble_in</item>
+        <item name="ahBubbleOutText">@color/white</item>
+        <item name="ahBubbleInText">@color/midnight_text</item>
+        <item name="ahDivider">@color/midnight_divider</item>
+        <item name="ahInputBg">@color/midnight_input</item>
+    </style>
+
+    <style name="Theme.AirHybrid.Obsidian" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/obsidian_accent</item>
+        <item name="android:windowBackground">@color/obsidian_bg</item>
+        <item name="android:statusBarColor">@color/obsidian_header</item>
+        <item name="android:navigationBarColor">@color/obsidian_bg</item>
+        <item name="ahBgPrimary">@color/obsidian_bg</item>
+        <item name="ahBgSurface">@color/obsidian_surface</item>
+        <item name="ahBgHeader">@color/obsidian_header</item>
+        <item name="ahAccent">@color/obsidian_accent</item>
+        <item name="ahTextPrimary">@color/obsidian_text</item>
+        <item name="ahTextSecondary">@color/obsidian_text_sec</item>
+        <item name="ahBubbleOut">@color/obsidian_bubble_out</item>
+        <item name="ahBubbleIn">@color/obsidian_bubble_in</item>
+        <item name="ahBubbleOutText">@color/white</item>
+        <item name="ahBubbleInText">@color/obsidian_text</item>
+        <item name="ahDivider">@color/obsidian_divider</item>
+        <item name="ahInputBg">@color/obsidian_input</item>
+    </style>
+
+    <style name="Theme.AirHybrid.Arctic" parent="Theme.Material3.Light.NoActionBar">
+        <item name="colorPrimary">@color/arctic_accent</item>
+        <item name="android:windowBackground">@color/arctic_bg</item>
+        <item name="android:statusBarColor">@color/arctic_header</item>
+        <item name="android:navigationBarColor">@color/arctic_bg</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="ahBgPrimary">@color/arctic_bg</item>
+        <item name="ahBgSurface">@color/arctic_surface</item>
+        <item name="ahBgHeader">@color/arctic_header</item>
+        <item name="ahAccent">@color/arctic_accent</item>
+        <item name="ahTextPrimary">@color/arctic_text</item>
+        <item name="ahTextSecondary">@color/arctic_text_sec</item>
+        <item name="ahBubbleOut">@color/arctic_bubble_out</item>
+        <item name="ahBubbleIn">@color/arctic_bubble_in</item>
+        <item name="ahBubbleOutText">@color/white</item>
+        <item name="ahBubbleInText">@color/arctic_text</item>
+        <item name="ahDivider">@color/arctic_divider</item>
+        <item name="ahInputBg">@color/arctic_input</item>
+    </style>
+
+    <style name="Theme.AirHybrid.Ocean" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/ocean_accent</item>
+        <item name="android:windowBackground">@color/ocean_bg</item>
+        <item name="android:statusBarColor">@color/ocean_header</item>
+        <item name="android:navigationBarColor">@color/ocean_bg</item>
+        <item name="ahBgPrimary">@color/ocean_bg</item>
+        <item name="ahBgSurface">@color/ocean_surface</item>
+        <item name="ahBgHeader">@color/ocean_header</item>
+        <item name="ahAccent">@color/ocean_accent</item>
+        <item name="ahTextPrimary">@color/ocean_text</item>
+        <item name="ahTextSecondary">@color/ocean_text_sec</item>
+        <item name="ahBubbleOut">@color/ocean_bubble_out</item>
+        <item name="ahBubbleIn">@color/ocean_bubble_in</item>
+        <item name="ahBubbleOutText">@color/white</item>
+        <item name="ahBubbleInText">@color/ocean_text</item>
+        <item name="ahDivider">@color/ocean_divider</item>
+        <item name="ahInputBg">@color/ocean_input</item>
+    </style>
+
+</resources>

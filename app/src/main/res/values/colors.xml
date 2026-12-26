@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Tiny chat-header routing status dots -->
+    <color name="status_online">#22C55E</color>
+    <color name="status_lan">#3B82F6</color>
+    <color name="status_mesh">#F97316</color>
+    <color name="status_danger">#EF4444</color>
+
+    <!-- Theme 1: Midnight (Default Dark Slate) -->
+    <color name="midnight_bg">#0F172A</color>
+    <color name="midnight_surface">#1E293B</color>
+    <color name="midnight_header">#111827</color>
+    <color name="midnight_accent">#38BDF8</color>
+    <color name="midnight_text">#F8FAFC</color>
+    <color name="midnight_text_sec">#94A3B8</color>
+    <color name="midnight_bubble_out">#0284C7</color>
+    <color name="midnight_bubble_in">#1E293B</color>
+    <color name="midnight_divider">#263348</color>
+    <color name="midnight_input">#1E293B</color>
+
+    <!-- Theme 2: Obsidian (AMOLED Black) -->
+    <color name="obsidian_bg">#000000</color>
+    <color name="obsidian_surface">#121212</color>
+    <color name="obsidian_header">#0A0A0A</color>
+    <color name="obsidian_accent">#10B981</color>
+    <color name="obsidian_text">#FAFAFA</color>
+    <color name="obsidian_text_sec">#8E8E93</color>
+    <color name="obsidian_bubble_out">#059669</color>
+    <color name="obsidian_bubble_in">#1C1C1E</color>
+    <color name="obsidian_divider">#1F1F23</color>
+    <color name="obsidian_input">#18181B</color>
+
+    <!-- Theme 3: Arctic (Clean Light) -->
+    <color name="arctic_bg">#F8FAFC</color>
+    <color name="arctic_surface">#FFFFFF</color>
+    <color name="arctic_header">#FFFFFF</color>
+    <color name="arctic_accent">#0D9488</color>
+    <color name="arctic_text">#0F172A</color>
+    <color name="arctic_text_sec">#64748B</color>
+    <color name="arctic_bubble_out">#0D9488</color>
+    <color name="arctic_bubble_in">#E2E8F0</color>
+    <color name="arctic_divider">#E2E8F0</color>
+    <color name="arctic_input">#F1F5F9</color>
+
+    <!-- Theme 4: Ocean (Deep Navy) -->
+    <color name="ocean_bg">#081426</color>
+    <color name="ocean_surface">#10233D</color>
+    <color name="ocean_header">#0B1B31</color>
+    <color name="ocean_accent">#60A5FA</color>
+    <color name="ocean_text">#EFF6FF</color>
+    <color name="ocean_text_sec">#93B4D8</color>
+    <color name="ocean_bubble_out">#2563EB</color>
+    <color name="ocean_bubble_in">#163052</color>
+    <color name="ocean_divider">#1C3A60</color>
+    <color name="ocean_input">#10233D</color>
+
+    <color name="white">#FFFFFF</color>
+</resources>

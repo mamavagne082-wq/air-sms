@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <attr name="ahBgPrimary" format="color" />
+    <attr name="ahBgSurface" format="color" />
+    <attr name="ahBgHeader" format="color" />
+    <attr name="ahAccent" format="color" />
+    <attr name="ahTextPrimary" format="color" />
+    <attr name="ahTextSecondary" format="color" />
+    <attr name="ahBubbleOut" format="color" />
+    <attr name="ahBubbleIn" format="color" />
+    <attr name="ahBubbleOutText" format="color" />
+    <attr name="ahBubbleInText" format="color" />
+    <attr name="ahDivider" format="color" />
+    <attr name="ahInputBg" format="color" />
+</resources>

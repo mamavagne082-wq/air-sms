@@ -1,0 +1,368 @@
+package com.airhybrid.app.media
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.AudioTrack
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
+import android.media.MediaPlayer
+import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.view.Surface
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.File
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Lightweight native Android media engine — ZERO WebRTC blobs.
+ * - Voice notes: MediaRecorder (AAC/M4A) + MediaPlayer
+ * - Local audio call: full-duplex AudioRecord / AudioTrack over UDP PCM 16kHz
+ * - Video call & screen share hooks: MediaCodec H.264 + MediaProjection VirtualDisplay
+ */
+class MediaEngine(private val context: Context) {
+
+    // --- Voice Note Recording & Playback ---
+    private var voiceRecorder: MediaRecorder? = null
+    private var currentVoiceFile: File? = null
+    private var voiceStartMs: Long = 0L
+    private var mediaPlayer: MediaPlayer? = null
+    private var playingPath: String? = null
+
+    fun startVoiceNote(outputFile: File): Boolean {
+        stopVoiceNote()
+        return try {
+            val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                MediaRecorder(context)
+            } else {
+                @Suppress("DEPRECATION")
+                MediaRecorder()
+            }
+            recorder.apply {
+                setAudioSource(MediaRecorder.AudioSource.MIC)
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                setAudioEncodingBitRate(32_000)
+                setAudioSamplingRate(16_000)
+                setOutputFile(outputFile.absolutePath)
+                prepare()
+                start()
+            }
+            voiceRecorder = recorder
+            currentVoiceFile = outputFile
+            voiceStartMs = System.currentTimeMillis()
+            true
+        } catch (_: Exception) {
+            runCatching { outputFile.delete() }
+            voiceRecorder = null
+            currentVoiceFile = null
+            false
+        }
+    }
+
+    fun stopVoiceNote(): Pair<File, Long>? {
+        val file = currentVoiceFile
+        val durationMs = (System.currentTimeMillis() - voiceStartMs).coerceAtLeast(0L)
+        voiceRecorder?.let {
+            runCatching { it.stop() }
+            runCatching { it.release() }
+        }
+        voiceRecorder = null
+        currentVoiceFile = null
+        return if (file != null && file.exists() && file.length() > 0 && durationMs >= 300L) {
+            file to durationMs
+        } else {
+            runCatching { file?.delete() }
+            null
+        }
+    }
+
+    fun cancelVoiceNote() {
+        val file = currentVoiceFile
+        voiceRecorder?.let {
+            runCatching { it.stop() }
+            runCatching { it.release() }
+        }
+        voiceRecorder = null
+        currentVoiceFile = null
+        runCatching { file?.delete() }
+    }
+
+    fun togglePlayVoiceNote(filePath: String, onCompleted: () -> Unit): Boolean {
+        if (playingPath == filePath && mediaPlayer?.isPlaying == true) {
+            stopPlayback()
+            return false
+        }
+        stopPlayback()
+        return try {
+            val player = MediaPlayer().apply {
+                setDataSource(filePath)
+                prepare()
+                setOnCompletionListener {
+                    stopPlayback()
+                    onCompleted()
+                }
+                start()
+            }
+            mediaPlayer = player
+            playingPath = filePath
+            true
+        } catch (_: Exception) {
+            stopPlayback()
+            false
+        }
+    }
+
+    fun stopPlayback() {
+        mediaPlayer?.let {
+            runCatching { it.stop() }
+            runCatching { it.release() }
+        }
+        mediaPlayer = null
+        playingPath = null
+    }
+
+    // --- Lightweight Local Audio Call (AudioRecord / AudioTrack over UDP) ---
+    private val callActive = AtomicBoolean(false)
+    private val muted = AtomicBoolean(false)
+    private var audioSocket: DatagramSocket? = null
+    private var sendJob: Job? = null
+    private var recvJob: Job? = null
+    private var audioRecord: AudioRecord? = null
+    private var audioTrack: AudioTrack? = null
+    private var echoCanceler: AcousticEchoCanceler? = null
+
+    @SuppressLint("MissingPermission")
+    fun startAudioCall(scope: CoroutineScope, remoteIp: String?, speakerOn: Boolean = false) {
+        if (!callActive.compareAndSet(false, true)) return
+
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        audioManager?.mode = AudioManager.MODE_IN_COMMUNICATION
+        @Suppress("DEPRECATION")
+        audioManager?.isSpeakerphoneOn = speakerOn
+
+        val minRecBuf = AudioRecord.getMinBufferSize(
+            AUDIO_SAMPLE_RATE,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(FRAME_BYTES * 2)
+
+        val minPlayBuf = AudioTrack.getMinBufferSize(
+            AUDIO_SAMPLE_RATE,
+            AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(FRAME_BYTES * 2)
+
+        runCatching {
+            val recorder = AudioRecord(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                AUDIO_SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                minRecBuf
+            )
+            if (AcousticEchoCanceler.isAvailable()) {
+                echoCanceler = AcousticEchoCanceler.create(recorder.audioSessionId)?.apply {
+                    enabled = true
+                }
+            }
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(AUDIO_SAMPLE_RATE)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setBufferSizeInBytes(minPlayBuf)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+
+            val socket = DatagramSocket(AUDIO_UDP_PORT).apply {
+                soTimeout = 1000
+            }
+
+            audioRecord = recorder
+            audioTrack = track
+            audioSocket = socket
+
+            recorder.startRecording()
+            track.play()
+
+            val targetAddr = remoteIp?.takeIf { it.isNotBlank() }?.let {
+                runCatching { InetAddress.getByName(it) }.getOrNull()
+            }
+
+            if (targetAddr != null) {
+                sendJob = scope.launch(Dispatchers.IO) {
+                    val buf = ByteArray(FRAME_BYTES)
+                    while (isActive && callActive.get()) {
+                        val read = recorder.read(buf, 0, buf.size)
+                        if (read > 0 && !muted.get()) {
+                            runCatching {
+                                socket.send(DatagramPacket(buf, read, targetAddr, AUDIO_UDP_PORT))
+                            }
+                        }
+                    }
+                }
+            }
+
+            recvJob = scope.launch(Dispatchers.IO) {
+                val buf = ByteArray(FRAME_BYTES * 2)
+                while (isActive && callActive.get()) {
+                    runCatching {
+                        val pkt = DatagramPacket(buf, buf.size)
+                        socket.receive(pkt)
+                        if (pkt.length > 0) {
+                            track.write(pkt.data, pkt.offset, pkt.length)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun setMuted(mute: Boolean) {
+        muted.set(mute)
+    }
+
+    fun isMuted(): Boolean = muted.get()
+
+    fun setSpeaker(enabled: Boolean) {
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        @Suppress("DEPRECATION")
+        audioManager?.isSpeakerphoneOn = enabled
+    }
+
+    // --- Lightweight H.264 MediaCodec & MediaProjection Screen Share Hooks ---
+    private var videoEncoder: MediaCodec? = null
+    private var encoderSurface: Surface? = null
+    private var mediaProjection: MediaProjection? = null
+    private var virtualDisplay: VirtualDisplay? = null
+
+    fun createScreenCaptureIntent(): Intent? {
+        val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+        return mgr?.createScreenCaptureIntent()
+    }
+
+    /**
+     * Initializes an H.264 hardware encoder surface via MediaCodec and attaches
+     * MediaProjection VirtualDisplay for lightweight local screen sharing.
+     */
+    fun startScreenShareHook(
+        resultCode: Int,
+        data: Intent,
+        width: Int = 720,
+        height: Int = 1280,
+        dpi: Int = 320
+    ): Boolean {
+        return try {
+            val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+                ?: return false
+            val projection = mgr.getMediaProjection(resultCode, data) ?: return false
+
+            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                setInteger(MediaFormat.KEY_BIT_RATE, 800_000)
+                setInteger(MediaFormat.KEY_FRAME_RATE, 15)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+            }
+            val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            val surface = encoder.createInputSurface()
+            encoder.start()
+
+            val display = projection.createVirtualDisplay(
+                "AirHybridShare",
+                width,
+                height,
+                dpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                surface,
+                null,
+                null
+            )
+
+            mediaProjection = projection
+            videoEncoder = encoder
+            encoderSurface = surface
+            virtualDisplay = display
+            true
+        } catch (_: Exception) {
+            stopScreenShareHook()
+            false
+        }
+    }
+
+    fun stopScreenShareHook() {
+        runCatching { virtualDisplay?.release() }
+        virtualDisplay = null
+        runCatching { encoderSurface?.release() }
+        encoderSurface = null
+        runCatching { videoEncoder?.stop() }
+        runCatching { videoEncoder?.release() }
+        videoEncoder = null
+        runCatching { mediaProjection?.stop() }
+        mediaProjection = null
+    }
+
+    fun endCall() {
+        callActive.set(false)
+        muted.set(false)
+        sendJob?.cancel()
+        recvJob?.cancel()
+        sendJob = null
+        recvJob = null
+
+        stopScreenShareHook()
+
+        runCatching { audioSocket?.close() }
+        audioSocket = null
+        runCatching { echoCanceler?.release() }
+        echoCanceler = null
+        runCatching { audioRecord?.stop() }
+        runCatching { audioRecord?.release() }
+        audioRecord = null
+        runCatching { audioTrack?.stop() }
+        runCatching { audioTrack?.release() }
+        audioTrack = null
+
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        audioManager?.mode = AudioManager.MODE_NORMAL
+    }
+
+    fun release() {
+        stopVoiceNote()
+        stopPlayback()
+        endCall()
+    }
+
+    companion object {
+        const val AUDIO_UDP_PORT = 45457
+        private const val AUDIO_SAMPLE_RATE = 16_000
+        private const val FRAME_BYTES = 640 // 20 ms PCM16 @ 16 kHz
+    }
+}
