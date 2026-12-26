@@ -50,6 +50,7 @@ import com.airhybrid.app.core.AppUpdater
 import com.airhybrid.app.core.CallLogEntry
 import com.airhybrid.app.core.ChatMessage
 import com.airhybrid.app.core.CryptoManager
+import com.airhybrid.app.core.MediaSaveHelper
 import com.airhybrid.app.core.OtpAuthManager
 import com.airhybrid.app.core.PacketType
 import com.airhybrid.app.core.Peer
@@ -154,11 +155,20 @@ class MainActivity : AppCompatActivity() {
     // Profile views
     private lateinit var tvProfileStatusBubble: TextView
     private lateinit var tvProfileAvatar: TextView
+    private lateinit var ivProfileAvatar: android.widget.ImageView
     private lateinit var tvProfileName: TextView
     private lateinit var tvProfileUsername: TextView
     private lateinit var tvSettingNetworkSub: TextView
     private lateinit var tvSettingDeviceSub: TextView
     private lateinit var tvSettingAccountSub: TextView
+
+    // In-app mini call bar (NOT FloatingChatService)
+    private lateinit var layoutMiniCallBar: View
+    private lateinit var tvMiniCallLabel: TextView
+    private var incomingCallDialog: AlertDialog? = null
+    private var incomingCallPeerId: String? = null
+    private var pendingSaveImage: Pair<File, String>? = null
+    private var pendingAvatarCamUri: Uri? = null
 
     private lateinit var peerAdapter: PeerAdapter
     private lateinit var chatAdapter: ChatAdapter
@@ -234,6 +244,37 @@ class MainActivity : AppCompatActivity() {
         if (uri != null) handlePickedAttachment(uri)
     }
 
+    private val avatarGalleryLauncher = registerForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) saveAvatarFromUri(uri)
+    }
+
+    private val avatarCameraLauncher = registerForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { success ->
+        val uri = pendingAvatarCamUri
+        pendingAvatarCamUri = null
+        if (success && uri != null) saveAvatarFromUri(uri)
+    }
+
+    private val legacySavePermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val pair = pendingSaveImage
+        pendingSaveImage = null
+        if (granted && pair != null) {
+            val ok = MediaSaveHelper.saveImageToGallery(this, pair.first, pair.second)
+            Toast.makeText(
+                this,
+                if (ok) "Saved to Gallery" else "Failed to save image",
+                Toast.LENGTH_SHORT
+            ).show()
+        } else if (!granted) {
+            Toast.makeText(this, "Storage permission required to save", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private val cameraLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) {
@@ -255,6 +296,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         store = AppStore(this)
+        store.runStartupMigrationIfNeeded()
         ThemeManager.applyTheme(this, store.currentTheme)
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
@@ -411,23 +453,44 @@ class MainActivity : AppCompatActivity() {
 
         tvProfileStatusBubble = findViewById(R.id.tvProfileStatusBubble)
         tvProfileAvatar = findViewById(R.id.tvProfileAvatar)
+        ivProfileAvatar = findViewById(R.id.ivProfileAvatar)
         tvProfileName = findViewById(R.id.tvProfileName)
         tvProfileUsername = findViewById(R.id.tvProfileUsername)
         tvSettingNetworkSub = findViewById(R.id.tvSettingNetworkSub)
         tvSettingDeviceSub = findViewById(R.id.tvSettingDeviceSub)
         tvSettingAccountSub = findViewById(R.id.tvSettingAccountSub)
+
+        layoutMiniCallBar = findViewById(R.id.layoutMiniCallBar)
+        tvMiniCallLabel = findViewById(R.id.tvMiniCallLabel)
     }
 
     private fun setupAdapters() {
         peerAdapter = PeerAdapter(
-            onClick = { peer -> openChat(peer) },
+            onClick = { peer ->
+                if (!peer.isAccepted) {
+                    AlertDialog.Builder(this)
+                        .setTitle("Add ${peer.name}?")
+                        .setMessage("Accept this contact to start messaging and calling.")
+                        .setPositiveButton("Add Contact") { _, _ ->
+                            val accepted = peer.copy(isAccepted = true)
+                            store.upsertPeer(accepted)
+                            refreshPeersList()
+                            openChat(accepted)
+                        }
+                        .setNegativeButton(R.string.cancel, null)
+                        .show()
+                } else {
+                    openChat(peer)
+                }
+            },
             onLongClick = { peer -> showPeerQuickDialog(peer) }
         )
         rvPeers.layoutManager = LinearLayoutManager(this)
         rvPeers.adapter = peerAdapter
 
         chatAdapter = ChatAdapter(
-            onAttachmentClick = { msg -> handleAttachmentClick(msg) }
+            onAttachmentClick = { msg -> handleAttachmentClick(msg) },
+            onImageLongClick = { msg -> showImageSaveMenu(msg) }
         )
         val lm = LinearLayoutManager(this).apply { stackFromEnd = true }
         rvMessages.layoutManager = lm
@@ -516,8 +579,23 @@ class MainActivity : AppCompatActivity() {
             etSearchChats.requestFocus()
         }
         findViewById<View>(R.id.btnProfileQr).setOnClickListener { showQrIdDialog() }
-        findViewById<View>(R.id.btnProfileEdit).setOnClickListener { showEditProfileDialog() }
+        findViewById<View>(R.id.btnProfileEdit).setOnClickListener { showProfilePhotoSheet() }
+        findViewById<View>(R.id.layoutProfileAvatarWrap).setOnClickListener { showProfilePhotoSheet() }
+        findViewById<View>(R.id.rowProfileName).setOnClickListener { showEditProfileDialog() }
         tvProfileStatusBubble.setOnClickListener { showEditStatusDialog() }
+
+        layoutMiniCallBar.setOnClickListener {
+            val active = relayService?.activeCall?.value ?: return@setOnClickListener
+            CallActivity.start(this, active.peerId, active.peerName, active.isVideo, active.isIncoming)
+        }
+        findViewById<View>(R.id.btnMiniCallEnd).setOnClickListener {
+            val svc = relayService ?: return@setOnClickListener
+            val active = svc.activeCall.value ?: return@setOnClickListener
+            lifecycleScope.launch {
+                svc.sendCallControlAllTransports(active.peerId, "CALL_END", active.isVideo)
+            }
+            svc.setActiveCall(null)
+        }
 
         findViewById<View>(R.id.rowSettingNetwork).setOnClickListener { showNetworkStatusDialog() }
         findViewById<View>(R.id.rowSettingDevices).setOnClickListener { showQrIdDialog() }
@@ -799,7 +877,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun openProfileScreen() {
         tvProfileStatusBubble.text = store.aboutStatus
-        tvProfileAvatar.text = store.displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "A"
+        renderProfileAvatar()
         tvProfileName.text = store.displayName
         tvProfileUsername.text = "@${store.username}"
         val mode = relayService?.activeRoute?.value ?: RouteMode.MESH
@@ -969,6 +1047,17 @@ class MainActivity : AppCompatActivity() {
         serviceCollectJobs += lifecycleScope.launch {
             svc.callSignals.collect { (peerId, jsonStr) -> handleIncomingCallSignal(peerId, jsonStr) }
         }
+        serviceCollectJobs += lifecycleScope.launch {
+            svc.activeCall.collect { state ->
+                if (state != null) {
+                    layoutMiniCallBar.visibility = View.VISIBLE
+                    val kind = if (state.isVideo) "Video call" else "Voice call"
+                    tvMiniCallLabel.text = "$kind with ${state.peerName} • Tap to return"
+                } else {
+                    layoutMiniCallBar.visibility = View.GONE
+                }
+            }
+        }
     }
 
     private fun cancelServiceFlows() {
@@ -1009,13 +1098,17 @@ class MainActivity : AppCompatActivity() {
             byFilter
         } else {
             val q = searchQuery.removePrefix("@")
-            byFilter.filter { p ->
+            val acceptedMatches = byFilter.filter { p ->
                 p.name.contains(q, ignoreCase = true) ||
                     p.username.contains(q, ignoreCase = true) ||
                     p.email.contains(q, ignoreCase = true) ||
                     p.id.contains(q, ignoreCase = true) ||
                     p.lastMessagePreview.contains(q, ignoreCase = true)
             }
+            // Show unaccepted discovered peers ONLY on exact @username/email/id/name search
+            val exactHidden = store.searchKnownPeersByExactQuery(searchQuery)
+                .filter { kp -> acceptedMatches.none { it.canonicalKey() == kp.canonicalKey() } }
+            acceptedMatches + exactHidden
         }
 
         peerAdapter.submitList(filtered)
@@ -1181,6 +1274,10 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "File unavailable", Toast.LENGTH_SHORT).show()
             return
         }
+        if (msg.type == PacketType.IMAGE) {
+            PhotoViewerActivity.start(this, file.absolutePath, msg.attachmentName.ifBlank { "Photo" })
+            return
+        }
         if (msg.type == PacketType.VOICE) {
             val nowPlaying = mediaEngine.togglePlayVoiceNote(msg.attachmentPath) {
                 runOnUiThread { chatAdapter.setPlayingMessage(null) }
@@ -1253,6 +1350,15 @@ class MainActivity : AppCompatActivity() {
         val isVideo = obj.optBoolean("video", false)
         val peer = store.getPeer(peerId) ?: Peer(id = peerId, name = peerId.take(8))
 
+        if (action == "hangup" || action == "reject" || action == "CALL_END" || action == "CALL_REJECT") {
+            if (incomingCallPeerId == peerId) {
+                incomingCallDialog?.dismiss()
+                incomingCallDialog = null
+                incomingCallPeerId = null
+            }
+            return
+        }
+
         if (action == "invite") {
             store.addCallLog(
                 CallLogEntry(
@@ -1264,28 +1370,130 @@ class MainActivity : AppCompatActivity() {
                     routeMode = relayService?.activeRoute?.value ?: RouteMode.MESH
                 )
             )
-            AlertDialog.Builder(this)
+            incomingCallDialog?.dismiss()
+            incomingCallPeerId = peer.id
+            incomingCallDialog = AlertDialog.Builder(this)
                 .setTitle(if (isVideo) "Incoming video call" else "Incoming audio call")
                 .setMessage(peer.name)
+                .setCancelable(false)
                 .setPositiveButton("Answer") { _, _ ->
+                    incomingCallDialog = null
+                    incomingCallPeerId = null
                     lifecycleScope.launch {
-                        relayService?.sendCallSignal(
-                            peer.id,
-                            JSONObject().put("action", "accept").toString()
-                        )
+                        relayService?.sendCallControlAllTransports(peer.id, "CALL_ACCEPT", isVideo)
                     }
                     CallActivity.start(this, peer.id, peer.name, isVideo = isVideo, isIncoming = true)
                 }
                 .setNegativeButton("Decline") { _, _ ->
+                    incomingCallDialog = null
+                    incomingCallPeerId = null
                     lifecycleScope.launch {
-                        relayService?.sendCallSignal(
-                            peer.id,
-                            JSONObject().put("action", "hangup").toString()
-                        )
+                        relayService?.sendCallControlAllTransports(peer.id, "CALL_REJECT", isVideo)
                     }
                 }
                 .show()
         }
+    }
+
+    private fun renderProfileAvatar() {
+        tvProfileAvatar.text = store.displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "A"
+        val file = store.getProfileAvatarFile()
+        if (file.exists() && file.length() > 0L) {
+            val bmp = runCatching { android.graphics.BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+            if (bmp != null) {
+                ivProfileAvatar.setImageBitmap(bmp)
+                ivProfileAvatar.visibility = View.VISIBLE
+                tvProfileAvatar.visibility = View.GONE
+                return
+            }
+        }
+        ivProfileAvatar.visibility = View.GONE
+        tvProfileAvatar.visibility = View.VISIBLE
+    }
+
+    private fun showProfilePhotoSheet() {
+        val options = arrayOf("Choose from Gallery", "Take Photo", "Remove Photo")
+        AlertDialog.Builder(this)
+            .setTitle("Profile photo")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> avatarGalleryLauncher.launch(
+                        androidx.activity.result.PickVisualMediaRequest(
+                            ActivityResultContracts.PickVisualMedia.ImageOnly
+                        )
+                    )
+                    1 -> launchAvatarCamera()
+                    2 -> {
+                        store.clearProfileAvatar()
+                        renderProfileAvatar()
+                        Toast.makeText(this, "Profile photo removed", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun launchAvatarCamera() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            permissionsLauncher.launch(arrayOf(Manifest.permission.CAMERA))
+            return
+        }
+        runCatching {
+            val dir = File(cacheDir, "camera").apply { mkdirs() }
+            val tmpFile = File(dir, "avatar_capture.jpg")
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", tmpFile)
+            pendingAvatarCamUri = uri
+            avatarCameraLauncher.launch(uri)
+        }.onFailure {
+            Toast.makeText(this, "Camera unavailable", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun saveAvatarFromUri(uri: Uri) {
+        lifecycleScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: return@runCatching false
+                    val target = store.getProfileAvatarFile()
+                    val saved = MediaSaveHelper.saveResizedAvatar(bytes, target, 512)
+                    if (saved) store.profileAvatarPath = target.absolutePath
+                    saved
+                }.getOrDefault(false)
+            }
+            if (ok) {
+                renderProfileAvatar()
+                Toast.makeText(this@MainActivity, "Profile photo updated", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this@MainActivity, "Failed to update photo", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun showImageSaveMenu(msg: ChatMessage) {
+        val file = File(msg.attachmentPath)
+        if (!file.exists()) return
+        val name = msg.attachmentName.ifBlank { "photo_${msg.timestamp}.jpg" }
+        AlertDialog.Builder(this)
+            .setItems(arrayOf("Save to Gallery")) { _, _ ->
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+                    ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    != PackageManager.PERMISSION_GRANTED
+                ) {
+                    pendingSaveImage = file to name
+                    legacySavePermLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                } else {
+                    val ok = MediaSaveHelper.saveImageToGallery(this, file, name)
+                    Toast.makeText(
+                        this,
+                        if (ok) "Saved to Gallery" else "Failed to save image",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+            .show()
     }
 
     private fun areOfflineRadiosReady(): Boolean {

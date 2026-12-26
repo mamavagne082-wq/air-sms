@@ -63,8 +63,10 @@ class CallActivity : AppCompatActivity() {
     private var serviceBound = false
     private var signalJob: Job? = null
     private var timerJob: Job? = null
+    private var timeoutJob: Job? = null
     private var videoSendJob: Job? = null
     private var videoRecvJob: Job? = null
+    private var endingCall = false
 
     private lateinit var peerId: String
     private lateinit var peerName: String
@@ -115,13 +117,36 @@ class CallActivity : AppCompatActivity() {
 
             // Resolve best direct IP (LAN or Wi-Fi Direct mesh host)
             activeRemoteIp = svc.resolveCallTargetIp(peerId)
+            val isOfflineNoDirectIp = activeRemoteIp == null && !svc.networkMonitor.hasInternet()
             val routeLabel = when {
                 activeRemoteIp != null -> "Direct local link"
                 svc.networkMonitor.hasInternet() -> "Online signaling"
-                else -> "Offline mesh relay"
+                else -> "Offline mesh (audio-only — Wi-Fi Direct needed for video)"
             }
             tvRouteHint.visibility = View.VISIBLE
             tvRouteHint.text = routeLabel
+
+            // Default to audio-only when offline without direct LAN/Wi-Fi Direct socket
+            if (isOfflineNoDirectIp && isVideoEnabled) {
+                isVideoEnabled = false
+                closeCamera()
+                updateCallUiMode()
+                Toast.makeText(
+                    this@CallActivity,
+                    "Offline video requires Wi-Fi Direct / LAN. Switching to audio-only.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+
+            svc.setActiveCall(
+                RelayService.ActiveCallState(
+                    peerId = peerId,
+                    peerName = peerName,
+                    isVideo = isVideoEnabled,
+                    isIncoming = isIncoming,
+                    connected = callConnected
+                )
+            )
 
             // Restart audio/video sockets with resolved target IP if needed
             if (activeRemoteIp != null) {
@@ -131,6 +156,9 @@ class CallActivity : AppCompatActivity() {
                     stopVideoUdpStreaming()
                     startVideoUdpStreaming(activeRemoteIp)
                 }
+            } else if (!svc.networkMonitor.hasInternet()) {
+                tvStatus.text = "Connecting via offline mesh…"
+                tvStatusVideo.text = "Connecting via offline mesh…"
             }
 
             if (!isIncoming) {
@@ -141,6 +169,7 @@ class CallActivity : AppCompatActivity() {
                     }.toString()
                     svc.sendCallSignal(peerId, signal)
                 }
+                startUnansweredTimeout(svc)
             }
 
             signalJob?.cancel()
@@ -149,8 +178,9 @@ class CallActivity : AppCompatActivity() {
                     if (senderId != peerId) return@collect
                     val obj = runCatching { JSONObject(jsonStr) }.getOrNull() ?: return@collect
                     when (obj.optString("action")) {
-                        "accept" -> markCallConnected()
-                        "hangup" -> finishCallLocally("Call ended")
+                        "accept", "CALL_ACCEPT" -> markCallConnected()
+                        "hangup", "reject", "CALL_END", "CALL_REJECT" ->
+                            finishCallLocally("Call ended")
                     }
                 }
             }
@@ -182,6 +212,14 @@ class CallActivity : AppCompatActivity() {
         setupButtons()
         updateCallUiMode()
 
+        onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (!enterCallPipIfSupported()) {
+                    moveTaskToBack(false)
+                }
+            }
+        })
+
         if (isIncoming) {
             markCallConnected()
         }
@@ -212,12 +250,65 @@ class CallActivity : AppCompatActivity() {
         }
     }
 
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (!endingCall && !isFinishing) {
+            enterCallPipIfSupported()
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: android.content.res.Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        val controlsVisibility = if (isInPictureInPictureMode) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.btnCallMute)?.parent?.let { (it as? View)?.visibility = controlsVisibility }
+        cardLocalPreview.visibility = if (isInPictureInPictureMode || !isVideoEnabled) View.GONE else View.VISIBLE
+        tvRouteHint.visibility = if (isInPictureInPictureMode) View.GONE else View.VISIBLE
+    }
+
+    private fun enterCallPipIfSupported(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+        ) {
+            return runCatching {
+                val params = android.app.PictureInPictureParams.Builder()
+                    .setAspectRatio(android.util.Rational(9, 16))
+                    .build()
+                enterPictureInPictureMode(params)
+                true
+            }.getOrDefault(false)
+        }
+        return false
+    }
+
+    private fun startUnansweredTimeout(svc: RelayService) {
+        timeoutJob?.cancel()
+        timeoutJob = lifecycleScope.launch {
+            delay(CALL_TIMEOUT_MS)
+            if (!callConnected && !endingCall) {
+                svc.sendCallControlAllTransports(peerId, "CALL_END", isVideoEnabled)
+                val reason = if (activeRemoteIp == null && !svc.networkMonitor.hasInternet()) {
+                    "Peer unreachable — turn on Wi-Fi (no MB needed)"
+                } else {
+                    "Connection timed out"
+                }
+                finishCallLocally(reason)
+            }
+        }
+    }
+
     override fun onDestroy() {
+        timeoutJob?.cancel()
         timerJob?.cancel()
         stopVideoUdpStreaming()
         closeCamera()
         stopCameraThread()
         mediaEngine.endCall()
+        if (endingCall) {
+            relayService?.setActiveCall(null)
+        }
         super.onDestroy()
     }
 
@@ -283,11 +374,13 @@ class CallActivity : AppCompatActivity() {
         }
 
         findViewById<View>(R.id.btnCallEnd).setOnClickListener {
-            lifecycleScope.launch {
-                relayService?.sendCallSignal(
-                    peerId,
-                    JSONObject().put("action", "hangup").toString()
-                )
+            endingCall = true
+            val svc = relayService
+            if (svc != null) {
+                kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+                    svc.sendCallControlAllTransports(peerId, "CALL_END", isVideoEnabled)
+                }
+                svc.setActiveCall(null)
             }
             finishCallLocally(null)
         }
@@ -339,6 +432,10 @@ class CallActivity : AppCompatActivity() {
     private fun markCallConnected() {
         if (callConnected) return
         callConnected = true
+        timeoutJob?.cancel()
+        relayService?.setActiveCall(
+            RelayService.ActiveCallState(peerId, peerName, isVideoEnabled, isIncoming, connected = true)
+        )
         callStartMs = System.currentTimeMillis()
         timerJob?.cancel()
         timerJob = lifecycleScope.launch {
@@ -353,6 +450,9 @@ class CallActivity : AppCompatActivity() {
     }
 
     private fun finishCallLocally(toast: String?) {
+        endingCall = true
+        timeoutJob?.cancel()
+        relayService?.setActiveCall(null)
         if (!toast.isNullOrBlank()) {
             Toast.makeText(this, toast, Toast.LENGTH_SHORT).show()
         }
@@ -569,6 +669,7 @@ class CallActivity : AppCompatActivity() {
         const val EXTRA_IS_VIDEO = "is_video"
         const val EXTRA_IS_INCOMING = "is_incoming"
         private const val VIDEO_UDP_PORT = 45459
+        private const val CALL_TIMEOUT_MS = 45_000L
 
         fun start(context: Context, peerId: String, peerName: String, isVideo: Boolean, isIncoming: Boolean) {
             val intent = Intent(context, CallActivity::class.java).apply {

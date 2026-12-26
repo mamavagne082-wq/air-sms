@@ -20,6 +20,8 @@ import java.util.Collections
 class AutoRoutingEngine(
     private val localDeviceId: String,
     private val localDisplayName: () -> String,
+    private val localUsername: () -> String,
+    private val localEmail: () -> String,
     private val localPublicKey: String,
     private val networkMonitor: NetworkMonitor,
     private val onlineTransport: OnlineTransport,
@@ -75,6 +77,8 @@ class AutoRoutingEngine(
             ttl = HybridPacket.MAX_TTL,
             type = type,
             senderName = localDisplayName(),
+            senderUsername = localUsername(),
+            senderEmail = localEmail(),
             senderPublicKey = localPublicKey,
             mimeType = mimeType,
             fileName = fileName
@@ -99,6 +103,8 @@ class AutoRoutingEngine(
             ttl = HybridPacket.MAX_TTL,
             type = type,
             senderName = localDisplayName(),
+            senderUsername = localUsername(),
+            senderEmail = localEmail(),
             senderPublicKey = localPublicKey,
             mimeType = mimeType,
             fileName = fileName
@@ -116,6 +122,36 @@ class AutoRoutingEngine(
         sharedKey = keyProvider(receiverId),
         type = PacketType.CALL_SIGNAL
     )
+
+    /**
+     * Broadcasts critical call-control packets (CALL_END / CALL_REJECT / CALL_ACCEPT)
+     * across ALL active transports simultaneously for instant two-way hangup.
+     */
+    suspend fun sendCallControlAllTransports(
+        receiverId: String,
+        signalJson: String
+    ) = withContext(Dispatchers.IO) {
+        val encrypted = CryptoManager.encrypt(signalJson, keyProvider(receiverId))
+        val packet = HybridPacket(
+            senderId = localDeviceId,
+            receiverId = receiverId,
+            encryptedPayload = encrypted,
+            ttl = HybridPacket.MAX_TTL,
+            type = PacketType.CALL_SIGNAL,
+            senderName = localDisplayName(),
+            senderUsername = localUsername(),
+            senderEmail = localEmail(),
+            senderPublicKey = localPublicKey
+        )
+        markSeen(packet.messageId)
+        if (networkMonitor.hasInternet()) {
+            runCatching { onlineTransport.send(packet) }
+        }
+        if (networkMonitor.isConnectedToWifiRouter()) {
+            runCatching { lanTransport.send(packet) }
+        }
+        runCatching { meshTransport.broadcastEncryptedPacket(packet) }
+    }
 
     suspend fun sendHandshake(receiverId: String): RouteMode = withContext(Dispatchers.IO) {
         val packet = HybridPacket(

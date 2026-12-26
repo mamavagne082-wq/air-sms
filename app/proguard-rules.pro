@@ -18,6 +18,7 @@
 # Keep Android entry points
 -keep public class com.airhybrid.app.MainActivity { *; }
 -keep public class com.airhybrid.app.CallActivity { *; }
+-keep public class com.airhybrid.app.PhotoViewerActivity { *; }
 -keep public class com.airhybrid.app.service.RelayService { *; }
 
 # Coroutines

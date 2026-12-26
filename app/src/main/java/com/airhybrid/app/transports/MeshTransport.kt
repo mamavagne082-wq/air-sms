@@ -104,6 +104,8 @@ class MeshTransport(
     private var advertiseCallback: AdvertiseCallback? = null
     private var scanCallback: ScanCallback? = null
     private val bleRelayDevices = ConcurrentHashMap<String, BluetoothDevice>()
+    private var rfcommServerSocket: android.bluetooth.BluetoothServerSocket? = null
+    private var rfcommJob: Job? = null
 
     private val p2pReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -147,6 +149,7 @@ class MeshTransport(
 
         initWifiDirect()
         startBleMesh()
+        startBluetoothClassicServer()
     }
 
     fun stop() {
@@ -165,6 +168,7 @@ class MeshTransport(
         }
 
         stopBleMesh()
+        stopBluetoothClassicServer()
         relayBuffer.clear()
         meshSeenIds.clear()
         connectedHosts.clear()
@@ -240,6 +244,12 @@ class MeshTransport(
             bleRelayDevices.values.toList().forEach { device ->
                 pushBlePacket(device, bytes)
             }
+        }
+
+        // 2b. Bluetooth Classic RFCOMM fallback for offline paired/nearby devices (no Wi-Fi required!)
+        if (bytes.size <= MAX_PACKET_BYTES) {
+            val btSent = sendViaBluetoothClassic(bytes)
+            if (btSent > 0) sentCount += btSent
         }
 
         // 3. Keep temporarily in volatile store-and-forward RAM buffer if not yet widely relayed
@@ -563,6 +573,78 @@ class MeshTransport(
         runCatching { gattServer?.close() }
         gattServer = null
         bleRelayDevices.clear()
+    }
+
+    // --- Bluetooth Classic RFCOMM fallback (works with Wi-Fi OFF for text & call signaling) ---
+
+    @SuppressLint("MissingPermission")
+    private fun startBluetoothClassicServer() {
+        val adapter = bluetoothAdapter ?: return
+        if (!adapter.isEnabled || !hasBleConnectPermission()) return
+        val scope = scopeRef ?: return
+        if (rfcommJob != null) return
+
+        rfcommJob = scope.launch(Dispatchers.IO) {
+            try {
+                val server = adapter.listenUsingInsecureRfcommWithServiceRecord(
+                    "AMAirSmsMesh",
+                    MESH_SERVICE_UUID
+                )
+                rfcommServerSocket = server
+                while (isActive && running.get()) {
+                    val sock = server.accept() ?: continue
+                    scope.launch(Dispatchers.IO) {
+                        runCatching {
+                            sock.use { s ->
+                                val input = DataInputStream(BufferedInputStream(s.inputStream))
+                                val len = input.readInt()
+                                if (len <= 0 || len > MAX_PACKET_BYTES) return@use
+                                val data = ByteArray(len)
+                                input.readFully(data)
+                                val packet = HybridPacket.fromJson(String(data, Charsets.UTF_8)) ?: return@use
+                                if (markMeshSeen(packet.messageId)) {
+                                    onPacketReceived(packet)
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // Stopped or adapter unavailable
+            }
+        }
+    }
+
+    private fun stopBluetoothClassicServer() {
+        rfcommJob?.cancel()
+        rfcommJob = null
+        runCatching { rfcommServerSocket?.close() }
+        rfcommServerSocket = null
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun sendViaBluetoothClassic(bytes: ByteArray): Int {
+        val adapter = bluetoothAdapter ?: return 0
+        if (!adapter.isEnabled || !hasBleConnectPermission()) return 0
+        var sent = 0
+        val targets = mutableSetOf<BluetoothDevice>()
+        runCatching { adapter.bondedDevices?.let { targets.addAll(it) } }
+        targets.addAll(bleRelayDevices.values)
+
+        targets.take(6).forEach { device ->
+            runCatching {
+                val sock = device.createInsecureRfcommSocketToServiceRecord(MESH_SERVICE_UUID)
+                sock.use { s ->
+                    s.connect()
+                    val out = DataOutputStream(BufferedOutputStream(s.outputStream))
+                    out.writeInt(bytes.size)
+                    out.write(bytes)
+                    out.flush()
+                    sent++
+                }
+            }
+        }
+        return sent
     }
 
     // --- Housekeeping ---

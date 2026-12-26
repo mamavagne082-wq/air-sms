@@ -19,7 +19,8 @@ import java.util.Date
 import java.util.Locale
 
 class ChatAdapter(
-    private val onAttachmentClick: (ChatMessage) -> Unit
+    private val onAttachmentClick: (ChatMessage) -> Unit,
+    private val onImageLongClick: (ChatMessage) -> Unit = {}
 ) : RecyclerView.Adapter<ChatAdapter.MessageViewHolder>() {
 
     private val items = mutableListOf<ChatMessage>()
@@ -121,6 +122,10 @@ class ChatAdapter(
                         ivImage.visibility = View.VISIBLE
                         ivImage.setImageBitmap(bmp)
                         ivImage.setOnClickListener { onAttachmentClick(msg) }
+                        ivImage.setOnLongClickListener {
+                            onImageLongClick(msg)
+                            true
+                        }
                     } else {
                         layoutChip.visibility = View.VISIBLE
                         ivIcon.setImageResource(R.drawable.ic_file)

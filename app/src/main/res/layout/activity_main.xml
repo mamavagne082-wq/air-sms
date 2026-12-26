@@ -1246,24 +1246,65 @@
                         android:textSize="13sp"
                         android:textStyle="bold" />
 
-                    <TextView
-                        android:id="@+id/tvProfileAvatar"
-                        android:layout_width="96dp"
-                        android:layout_height="96dp"
+                    <FrameLayout
+                        android:id="@+id/layoutProfileAvatarWrap"
+                        android:layout_width="104dp"
+                        android:layout_height="104dp"
                         android:layout_marginTop="6dp"
-                        android:background="@drawable/bg_avatar_circle"
-                        android:backgroundTint="@color/wa_dark_accent"
-                        android:gravity="center"
-                        android:textColor="@color/white"
-                        android:textSize="38sp"
-                        android:textStyle="bold" />
+                        android:clickable="true"
+                        android:focusable="true">
+
+                        <androidx.cardview.widget.CardView
+                            android:layout_width="96dp"
+                            android:layout_height="96dp"
+                            android:layout_gravity="center"
+                            app:cardBackgroundColor="@color/wa_dark_accent"
+                            app:cardCornerRadius="48dp"
+                            app:cardElevation="0dp">
+
+                            <TextView
+                                android:id="@+id/tvProfileAvatar"
+                                android:layout_width="match_parent"
+                                android:layout_height="match_parent"
+                                android:gravity="center"
+                                android:textColor="@color/white"
+                                android:textSize="38sp"
+                                android:textStyle="bold" />
+
+                            <ImageView
+                                android:id="@+id/ivProfileAvatar"
+                                android:layout_width="match_parent"
+                                android:layout_height="match_parent"
+                                android:contentDescription="Profile photo"
+                                android:scaleType="centerCrop"
+                                android:visibility="gone" />
+                        </androidx.cardview.widget.CardView>
+
+                        <ImageView
+                            android:layout_width="30dp"
+                            android:layout_height="30dp"
+                            android:layout_gravity="bottom|end"
+                            android:layout_marginEnd="2dp"
+                            android:layout_marginBottom="2dp"
+                            android:background="@drawable/bg_avatar_circle"
+                            android:backgroundTint="@color/wa_fab_green"
+                            android:contentDescription="Change photo"
+                            android:padding="7dp"
+                            android:src="@drawable/ic_camera"
+                            app:tint="#0B141A" />
+                    </FrameLayout>
 
                     <LinearLayout
+                        android:id="@+id/rowProfileName"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="12dp"
+                        android:clickable="true"
+                        android:focusable="true"
                         android:gravity="center_vertical"
-                        android:orientation="horizontal">
+                        android:orientation="horizontal"
+                        android:paddingHorizontal="12dp"
+                        android:paddingVertical="4dp">
 
                         <TextView
                             android:id="@+id/tvProfileName"
@@ -1638,6 +1679,53 @@
                 </LinearLayout>
             </LinearLayout>
         </ScrollView>
+    </LinearLayout>
+
+    <!-- In-app compact top active call bar (NOT FloatingChatService — only shown inside app during active call) -->
+    <LinearLayout
+        android:id="@+id/layoutMiniCallBar"
+        android:layout_width="match_parent"
+        android:layout_height="44dp"
+        android:layout_gravity="top"
+        android:background="@color/wa_dark_accent"
+        android:clickable="true"
+        android:elevation="12dp"
+        android:focusable="true"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="16dp"
+        android:visibility="gone">
+
+        <ImageView
+            android:layout_width="18dp"
+            android:layout_height="18dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_call"
+            app:tint="#0B141A" />
+
+        <TextView
+            android:id="@+id/tvMiniCallLabel"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="10dp"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="Tap to return to call"
+            android:textColor="#0B141A"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <ImageButton
+            android:id="@+id/btnMiniCallEnd"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
+            android:background="@drawable/bg_avatar_circle"
+            android:backgroundTint="@color/status_danger"
+            android:contentDescription="End call"
+            android:padding="7dp"
+            android:src="@drawable/ic_call_end"
+            app:tint="@color/white" />
     </LinearLayout>
 
 </FrameLayout>

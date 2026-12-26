@@ -40,6 +40,8 @@ data class HybridPacket(
     val timestamp: Long = System.currentTimeMillis(),
     val type: PacketType = PacketType.TEXT,
     val senderName: String = "",
+    val senderUsername: String = "",
+    val senderEmail: String = "",
     val senderPublicKey: String = "",
     val mimeType: String = "",
     val fileName: String = "",
@@ -60,6 +62,8 @@ data class HybridPacket(
         obj.put("timestamp", timestamp)
         obj.put("type", type.name)
         if (senderName.isNotEmpty()) obj.put("senderName", senderName)
+        if (senderUsername.isNotEmpty()) obj.put("senderUsername", senderUsername)
+        if (senderEmail.isNotEmpty()) obj.put("senderEmail", senderEmail)
         if (senderPublicKey.isNotEmpty()) obj.put("senderPublicKey", senderPublicKey)
         if (mimeType.isNotEmpty()) obj.put("mimeType", mimeType)
         if (fileName.isNotEmpty()) obj.put("fileName", fileName)
@@ -89,6 +93,8 @@ data class HybridPacket(
                     timestamp = obj.optLong("timestamp", System.currentTimeMillis()),
                     type = type,
                     senderName = obj.optString("senderName", ""),
+                    senderUsername = obj.optString("senderUsername", ""),
+                    senderEmail = obj.optString("senderEmail", ""),
                     senderPublicKey = obj.optString("senderPublicKey", ""),
                     mimeType = obj.optString("mimeType", ""),
                     fileName = obj.optString("fileName", ""),
@@ -118,8 +124,25 @@ data class Peer(
     val lastMessageOutgoing: Boolean = false,
     val lastMessageDelivered: Boolean = false,
     val isFavorite: Boolean = false,
-    val isGroup: Boolean = false
-)
+    val isGroup: Boolean = false,
+    val isAccepted: Boolean = false,
+    val lanIp: String = "",
+    val meshEndpointId: String = "",
+    val avatarPath: String = ""
+) {
+    /**
+     * Canonical unique identity key: lowercase @username > verified email > normalized name > device id.
+     */
+    fun canonicalKey(): String {
+        val u = username.trim().lowercase().removePrefix("@")
+        if (u.isNotEmpty()) return "u:$u"
+        val e = email.trim().lowercase()
+        if (e.isNotEmpty()) return "e:$e"
+        val cleanName = name.trim().lowercase().replace(Regex("\\s+"), "")
+        if (cleanName.isNotEmpty() && !cleanName.startsWith("nearbydevice")) return "n:$cleanName"
+        return "id:${id.lowercase()}"
+    }
+}
 
 data class CallLogEntry(
     val id: String,

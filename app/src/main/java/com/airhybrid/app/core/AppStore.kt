@@ -58,6 +58,19 @@ class AppStore(context: Context) {
             prefs.edit().putString(KEY_ABOUT, value.trim().take(60).ifEmpty { "Available" }).apply()
         }
 
+    var profileAvatarPath: String
+        get() = prefs.getString(KEY_AVATAR_PATH, "").orEmpty()
+        set(value) {
+            prefs.edit().putString(KEY_AVATAR_PATH, value).apply()
+        }
+
+    fun getProfileAvatarFile(): File = File(appContext.filesDir, "profile_avatar.jpg")
+
+    fun clearProfileAvatar() {
+        runCatching { getProfileAvatarFile().delete() }
+        profileAvatarPath = ""
+    }
+
     var isSignedIn: Boolean
         get() = prefs.getBoolean(KEY_SIGNED_IN, false) && userEmail.isNotBlank()
         set(value) {
@@ -137,11 +150,77 @@ class AppStore(context: Context) {
         prefs.edit().putStringSet(KEY_BLOCKED, next).apply()
     }
 
-    // --- Known Peers ---
+    // --- Accepted Contacts (Chats Tab ONLY) & Hidden Known Peers (Routing / Search Cache) ---
 
     @Synchronized
-    fun getPeers(): List<Peer> {
-        val raw = prefs.getString(KEY_PEERS, null) ?: return emptyList()
+    fun runStartupMigrationIfNeeded() {
+        if (prefs.getBoolean(KEY_MIGRATED_V2, false)) return
+        val rawAll = readPeerArray(KEY_PEERS)
+        val mergedByKey = linkedMapOf<String, Peer>()
+        val hiddenKnown = mutableListOf<Peer>()
+
+        for (p in rawAll) {
+            val hasHistory = getMessages(p.id).isNotEmpty() || p.lastMessageTime > 0L
+            val isManual = !p.id.startsWith("p2p_")
+            val shouldAccept = p.isAccepted || hasHistory || (isManual && p.publicKeyBase64.isNotEmpty())
+            if (!shouldAccept) {
+                hiddenKnown.add(p.copy(isAccepted = false))
+                continue
+            }
+            val key = p.canonicalKey()
+            val prev = mergedByKey[key]
+            if (prev == null) {
+                mergedByKey[key] = p.copy(isAccepted = true)
+            } else {
+                val primary = if (p.lastMessageTime > prev.lastMessageTime ||
+                    (getMessages(p.id).size > getMessages(prev.id).size)
+                ) p else prev
+                val secondary = if (primary === p) prev else p
+                mergedByKey[key] = primary.copy(
+                    name = primary.name.ifBlank { secondary.name },
+                    username = primary.username.ifBlank { secondary.username },
+                    email = primary.email.ifBlank { secondary.email },
+                    publicKeyBase64 = primary.publicKeyBase64.ifBlank { secondary.publicKeyBase64 },
+                    lanIp = primary.lanIp.ifBlank {
+                        secondary.lanIp.ifBlank { secondary.address.takeIf { it.contains('.') }.orEmpty() }
+                    },
+                    meshEndpointId = primary.meshEndpointId.ifBlank {
+                        secondary.meshEndpointId.ifBlank { secondary.address.takeIf { it.contains(':') }.orEmpty() }
+                    },
+                    address = primary.address.ifBlank { secondary.address },
+                    lastSeen = maxOf(primary.lastSeen, secondary.lastSeen),
+                    isFavorite = primary.isFavorite || secondary.isFavorite,
+                    unreadCount = primary.unreadCount + secondary.unreadCount,
+                    isAccepted = true
+                )
+            }
+        }
+
+        savePeers(mergedByKey.values.toList())
+        saveKnownPeers(hiddenKnown)
+        prefs.edit().putBoolean(KEY_MIGRATED_V2, true).apply()
+    }
+
+    @Synchronized
+    fun getPeers(): List<Peer> = readPeerArray(KEY_PEERS).filter { it.isAccepted }
+
+    @Synchronized
+    fun getKnownPeers(): List<Peer> = readPeerArray(KEY_KNOWN_PEERS)
+
+    @Synchronized
+    fun searchKnownPeersByExactQuery(query: String): List<Peer> {
+        val q = query.trim().lowercase().removePrefix("@")
+        if (q.isEmpty()) return emptyList()
+        return getKnownPeers().filter { kp ->
+            kp.username.lowercase() == q ||
+                kp.email.lowercase() == q ||
+                kp.id.lowercase() == q ||
+                kp.name.lowercase() == q
+        }
+    }
+
+    private fun readPeerArray(prefKey: String): List<Peer> {
+        val raw = prefs.getString(prefKey, null) ?: return emptyList()
         val blocked = getBlockedPeerIds()
         return try {
             val arr = JSONArray(raw)
@@ -168,7 +247,11 @@ class AppStore(context: Context) {
                             lastMessageOutgoing = obj.optBoolean("lastOut", false),
                             lastMessageDelivered = obj.optBoolean("lastDeliv", false),
                             isFavorite = obj.optBoolean("fav", false),
-                            isGroup = obj.optBoolean("group", false)
+                            isGroup = obj.optBoolean("group", false),
+                            isAccepted = obj.optBoolean("accepted", prefKey == KEY_PEERS),
+                            lanIp = obj.optString("lanIp", ""),
+                            meshEndpointId = obj.optString("meshId", ""),
+                            avatarPath = obj.optString("avatarPath", "")
                         )
                     )
                 }
@@ -179,37 +262,94 @@ class AppStore(context: Context) {
     }
 
     @Synchronized
-    fun getPeer(peerId: String): Peer? = getPeers().firstOrNull { it.id == peerId }
+    fun getPeer(peerId: String): Peer? {
+        val accepted = readPeerArray(KEY_PEERS)
+        accepted.firstOrNull { it.id == peerId }?.let { return it }
+        return readPeerArray(KEY_KNOWN_PEERS).firstOrNull { it.id == peerId }
+    }
+
+    @Synchronized
+    fun upsertKnownPeerOnly(peer: Peer) {
+        if (peer.id == deviceId || peer.id.isBlank()) return
+        val incomingKey = peer.canonicalKey()
+        val accepted = readPeerArray(KEY_PEERS).toMutableList()
+        val matchIdx = accepted.indexOfFirst {
+            it.id == peer.id || it.canonicalKey() == incomingKey
+        }
+        if (matchIdx >= 0) {
+            accepted[matchIdx] = mergePeer(accepted[matchIdx], peer, forceAccepted = true)
+            savePeers(accepted)
+            return
+        }
+
+        val known = readPeerArray(KEY_KNOWN_PEERS).toMutableList()
+        val kIdx = known.indexOfFirst {
+            it.id == peer.id || it.canonicalKey() == incomingKey
+        }
+        if (kIdx >= 0) {
+            known[kIdx] = mergePeer(known[kIdx], peer, forceAccepted = false)
+        } else {
+            known.add(peer.copy(isAccepted = false, isBlocked = isBlocked(peer.id)))
+        }
+        saveKnownPeers(known.take(150))
+    }
 
     @Synchronized
     fun upsertPeer(peer: Peer) {
         if (peer.id == deviceId || peer.id.isBlank()) return
-        val peers = getPeers().toMutableList()
-        val idx = peers.indexOfFirst { it.id == peer.id }
+        val peers = readPeerArray(KEY_PEERS).toMutableList()
+        val incomingKey = peer.canonicalKey()
+        val idx = peers.indexOfFirst {
+            it.id == peer.id || it.canonicalKey() == incomingKey
+        }
         if (idx >= 0) {
-            val old = peers[idx]
-            peers[idx] = old.copy(
-                name = peer.name.ifBlank { old.name },
-                lastSeen = maxOf(peer.lastSeen, old.lastSeen),
-                route = peer.route,
-                address = peer.address.ifBlank { old.address },
-                port = if (peer.port > 0) peer.port else old.port,
-                publicKeyBase64 = peer.publicKeyBase64.ifBlank { old.publicKeyBase64 },
-                isBlocked = isBlocked(peer.id),
-                unreadCount = if (peer.unreadCount > 0) peer.unreadCount else old.unreadCount,
-                email = peer.email.ifBlank { old.email },
-                username = peer.username.ifBlank { old.username },
-                lastMessagePreview = peer.lastMessagePreview.ifBlank { old.lastMessagePreview },
-                lastMessageTime = maxOf(peer.lastMessageTime, old.lastMessageTime),
-                lastMessageOutgoing = if (peer.lastMessageTime >= old.lastMessageTime) peer.lastMessageOutgoing else old.lastMessageOutgoing,
-                lastMessageDelivered = if (peer.lastMessageTime >= old.lastMessageTime) peer.lastMessageDelivered else old.lastMessageDelivered,
-                isFavorite = old.isFavorite || peer.isFavorite,
-                isGroup = old.isGroup || peer.isGroup
-            )
+            peers[idx] = mergePeer(peers[idx], peer, forceAccepted = true)
         } else {
-            peers.add(peer.copy(isBlocked = isBlocked(peer.id)))
+            val cached = readPeerArray(KEY_KNOWN_PEERS)
+                .firstOrNull { it.id == peer.id || it.canonicalKey() == incomingKey }
+            val merged = if (cached != null) mergePeer(peer, cached, forceAccepted = true)
+            else peer.copy(isAccepted = true, isBlocked = isBlocked(peer.id))
+            peers.add(merged)
         }
         savePeers(peers)
+    }
+
+    private fun mergePeer(base: Peer, update: Peer, forceAccepted: Boolean): Peer {
+        val nextLanIp = update.lanIp.ifBlank {
+            update.address.takeIf { it.contains('.') }.orEmpty()
+        }.ifBlank { base.lanIp }
+        val nextMeshId = update.meshEndpointId.ifBlank {
+            update.address.takeIf { it.contains(':') }.orEmpty()
+        }.ifBlank { base.meshEndpointId }
+        val bestRoute = if (update.lastSeen >= base.lastSeen) update.route else base.route
+        return base.copy(
+            name = update.name.ifBlank { base.name },
+            lastSeen = maxOf(base.lastSeen, update.lastSeen),
+            route = bestRoute,
+            address = update.address.ifBlank { base.address },
+            port = if (update.port > 0) update.port else base.port,
+            publicKeyBase64 = update.publicKeyBase64.ifBlank { base.publicKeyBase64 },
+            isBlocked = isBlocked(base.id),
+            unreadCount = maxOf(base.unreadCount, update.unreadCount),
+            email = base.email.ifBlank { update.email },
+            username = base.username.ifBlank { update.username },
+            lastMessagePreview = update.lastMessagePreview.ifBlank { base.lastMessagePreview },
+            lastMessageTime = maxOf(base.lastMessageTime, update.lastMessageTime),
+            lastMessageOutgoing = if (update.lastMessageTime >= base.lastMessageTime && update.lastMessageTime > 0L)
+                update.lastMessageOutgoing else base.lastMessageOutgoing,
+            lastMessageDelivered = if (update.lastMessageTime >= base.lastMessageTime && update.lastMessageTime > 0L)
+                update.lastMessageDelivered else base.lastMessageDelivered,
+            isFavorite = base.isFavorite || update.isFavorite,
+            isGroup = base.isGroup || update.isGroup,
+            isAccepted = forceAccepted || base.isAccepted || update.isAccepted,
+            lanIp = nextLanIp,
+            meshEndpointId = nextMeshId,
+            avatarPath = update.avatarPath.ifBlank { base.avatarPath }
+        )
+    }
+
+    private fun saveKnownPeers(peers: List<Peer>) {
+        prefs.edit().putString(KEY_KNOWN_PEERS, serializePeerList(peers)).apply()
     }
 
     @Synchronized
@@ -291,6 +431,10 @@ class AppStore(context: Context) {
     fun getTotalUnread(): Int = getPeers().sumOf { if (it.isBlocked) 0 else it.unreadCount }
 
     private fun savePeers(peers: List<Peer>) {
+        prefs.edit().putString(KEY_PEERS, serializePeerList(peers)).apply()
+    }
+
+    private fun serializePeerList(peers: List<Peer>): String {
         val arr = JSONArray()
         peers.sortedByDescending { maxOf(it.lastMessageTime, it.lastSeen) }.forEach { p ->
             arr.put(JSONObject().apply {
@@ -310,9 +454,13 @@ class AppStore(context: Context) {
                 put("lastDeliv", p.lastMessageDelivered)
                 put("fav", p.isFavorite)
                 put("group", p.isGroup)
+                put("accepted", p.isAccepted)
+                put("lanIp", p.lanIp)
+                put("meshId", p.meshEndpointId)
+                put("avatarPath", p.avatarPath)
             })
         }
-        prefs.edit().putString(KEY_PEERS, arr.toString()).apply()
+        return arr.toString()
     }
 
     // --- Shared Session Key Derivation ---
@@ -422,6 +570,7 @@ class AppStore(context: Context) {
         private const val KEY_USER_EMAIL = "user_email"
         private const val KEY_USERNAME = "username"
         private const val KEY_ABOUT = "about_status"
+        private const val KEY_AVATAR_PATH = "profile_avatar_path"
         private const val KEY_CALL_LOGS = "call_logs"
         private const val KEY_SIGNED_IN = "is_signed_in"
         private const val KEY_PUBLIC_KEY = "ec_pub"
@@ -430,6 +579,8 @@ class AppStore(context: Context) {
         private const val KEY_FLOATING_HEAD = "floating_head"
         private const val KEY_BLOCKED = "blocked_peers"
         private const val KEY_PEERS = "known_peers"
+        private const val KEY_KNOWN_PEERS = "hidden_routing_peers"
+        private const val KEY_MIGRATED_V2 = "migrated_canonical_v2"
         private const val KEY_MSG_PREFIX = "msgs_"
         private const val MAX_MESSAGES_PER_PEER = 300
     }

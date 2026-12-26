@@ -90,6 +90,21 @@ class RelayService : Service() {
     private val _scanStatus = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val scanStatus: SharedFlow<String> = _scanStatus.asSharedFlow()
 
+    data class ActiveCallState(
+        val peerId: String,
+        val peerName: String,
+        val isVideo: Boolean,
+        val isIncoming: Boolean,
+        val connected: Boolean = false
+    )
+
+    private val _activeCall = kotlinx.coroutines.flow.MutableStateFlow<ActiveCallState?>(null)
+    val activeCall: StateFlow<ActiveCallState?> = _activeCall
+
+    fun setActiveCall(state: ActiveCallState?) {
+        _activeCall.value = state
+    }
+
     val activeRoute: StateFlow<RouteMode>
         get() = routingEngine.activeRoute
 
@@ -101,6 +116,7 @@ class RelayService : Service() {
     override fun onCreate() {
         super.onCreate()
         store = AppStore(this)
+        store.runStartupMigrationIfNeeded()
         networkMonitor = NetworkMonitor(this)
 
         onlineTransport = OnlineTransport(
@@ -135,6 +151,8 @@ class RelayService : Service() {
         routingEngine = AutoRoutingEngine(
             localDeviceId = store.deviceId,
             localDisplayName = { store.displayName },
+            localUsername = { store.username },
+            localEmail = { store.userEmail },
             localPublicKey = store.publicKeyBase64,
             networkMonitor = networkMonitor,
             onlineTransport = onlineTransport,
@@ -291,19 +309,40 @@ class RelayService : Service() {
     suspend fun sendCallSignal(peerId: String, signalJson: String): RouteMode =
         routingEngine.sendCallSignal(peerId, signalJson)
 
+    /**
+     * Reliable two-way call control (CALL_END / CALL_REJECT / CALL_ACCEPT) sent across
+     * ALL active transports with an immediate retry so the remote call UI never hangs.
+     */
+    suspend fun sendCallControlAllTransports(peerId: String, action: String, isVideo: Boolean = false) {
+        val json = org.json.JSONObject().apply {
+            put("action", action)
+            put("video", isVideo)
+            put("ts", System.currentTimeMillis())
+        }.toString()
+        routingEngine.sendCallControlAllTransports(peerId, json)
+        delay(350)
+        routingEngine.sendCallControlAllTransports(peerId, json)
+    }
+
     fun resolveLanAddress(peerId: String): String? =
         lanTransport.getPeerAddress(peerId)?.first
 
-    fun resolveCallTargetIp(peerId: String): String? =
-        lanTransport.getPeerAddress(peerId)?.first
+    fun resolveCallTargetIp(peerId: String): String? {
+        val peer = store.getPeer(peerId)
+        return lanTransport.getPeerAddress(peerId)?.first
+            ?: peer?.lanIp?.takeIf { it.contains('.') }
             ?: meshTransport.getPrimaryActiveHost()
-            ?: store.getPeer(peerId)?.address?.takeIf { it.contains('.') }
+            ?: peer?.address?.takeIf { it.contains('.') }
+    }
 
+    /**
+     * Passive discovery stores peers strictly in the hidden knownPeers routing cache.
+     * Already-accepted contacts get their live route/IP updated in-place without duplicating.
+     */
     private fun handleDiscoveredPeer(peer: Peer) {
         if (peer.id == store.deviceId) return
-        store.upsertPeer(peer)
+        store.upsertKnownPeerOnly(peer)
         _peerUpdates.tryEmit(peer)
-        // If we haven't exchanged public keys yet on LAN/Online, send quiet handshake
         if (peer.publicKeyBase64.isEmpty() && peer.route == RouteMode.LAN) {
             serviceScope.launch {
                 runCatching { routingEngine.sendHandshake(peer.id) }
@@ -312,15 +351,26 @@ class RelayService : Service() {
     }
 
     private fun handlePacketForMe(packet: HybridPacket, decryptedBytes: ByteArray, route: RouteMode) {
-        // Update peer record with latest public key / display name / route
+        val existing = store.getPeer(packet.senderId)
         val peer = Peer(
             id = packet.senderId,
-            name = packet.senderName.ifBlank { store.getPeer(packet.senderId)?.name ?: packet.senderId.take(8) },
+            name = packet.senderName.ifBlank { existing?.name ?: packet.senderId.take(8) },
+            username = packet.senderUsername.ifBlank { existing?.username.orEmpty() },
+            email = packet.senderEmail.ifBlank { existing?.email.orEmpty() },
             lastSeen = System.currentTimeMillis(),
             route = route,
-            publicKeyBase64 = packet.senderPublicKey
+            publicKeyBase64 = packet.senderPublicKey,
+            isAccepted = existing?.isAccepted == true ||
+                packet.type == PacketType.TEXT ||
+                packet.type == PacketType.IMAGE ||
+                packet.type == PacketType.VOICE ||
+                packet.type == PacketType.FILE
         )
-        store.upsertPeer(peer)
+        if (peer.isAccepted) {
+            store.upsertPeer(peer)
+        } else {
+            store.upsertKnownPeerOnly(peer)
+        }
         _peerUpdates.tryEmit(peer)
 
         when (packet.type) {
@@ -336,6 +386,12 @@ class RelayService : Service() {
 
             PacketType.CALL_SIGNAL -> {
                 val json = String(decryptedBytes, Charsets.UTF_8)
+                val action = runCatching { org.json.JSONObject(json).optString("action") }.getOrDefault("")
+                if (action == "hangup" || action == "reject" || action == "CALL_END" || action == "CALL_REJECT") {
+                    if (_activeCall.value?.peerId == packet.senderId) {
+                        _activeCall.value = null
+                    }
+                }
                 _callSignals.tryEmit(packet.senderId to json)
             }
 
