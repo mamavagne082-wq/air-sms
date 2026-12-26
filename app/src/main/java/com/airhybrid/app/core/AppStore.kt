@@ -573,6 +573,7 @@ class AppStore private constructor(context: Context) {
     private fun pickBestMessageVersion(a: ChatMessage, b: ChatMessage): ChatMessage {
         val statusRank = { s: MessageStatus ->
             when (s) {
+                MessageStatus.READ -> 3
                 MessageStatus.DELIVERED -> 2
                 MessageStatus.SENT -> 1
                 MessageStatus.PENDING -> 0
@@ -594,7 +595,7 @@ class AppStore private constructor(context: Context) {
             text = bestText,
             attachmentPath = b.attachmentPath.ifBlank { a.attachmentPath },
             attachmentName = b.attachmentName.ifBlank { a.attachmentName },
-            delivered = a.delivered || b.delivered || bestStatus == MessageStatus.DELIVERED,
+            delivered = a.delivered || b.delivered || bestStatus == MessageStatus.DELIVERED || bestStatus == MessageStatus.READ,
             deliveryStatus = bestStatus,
             edited = edited,
             deleted = deleted,
