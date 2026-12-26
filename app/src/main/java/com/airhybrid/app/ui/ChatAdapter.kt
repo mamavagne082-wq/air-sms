@@ -30,8 +30,11 @@ class ChatAdapter(
     private var playingMessageId: String? = null
 
     fun submitList(messages: List<ChatMessage>) {
+        val clean = messages
+            .distinctBy { it.id }
+            .sortedWith(compareBy({ it.timestamp }, { it.id }))
         items.clear()
-        items.addAll(messages)
+        items.addAll(clean)
         notifyDataSetChanged()
     }
 
@@ -42,7 +45,8 @@ class ChatAdapter(
             notifyItemChanged(idx)
         } else {
             items.add(message)
-            notifyItemInserted(items.size - 1)
+            items.sortWith(compareBy({ it.timestamp }, { it.id }))
+            notifyDataSetChanged()
         }
     }
 

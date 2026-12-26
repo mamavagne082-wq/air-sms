@@ -192,6 +192,9 @@ class MainActivity : AppCompatActivity() {
     private var currentTab = HomeTab.CHATS
     private var searchQuery = ""
     private var currentPeer: Peer? = null
+    private var currentConversationKey: String? = null
+    private var chatMessagesJob: Job? = null
+    private var peersFlowJob: Job? = null
     private var isRecordingVoice = false
     private var recordingTimerJob: Job? = null
     private var updateCheckDone = false
@@ -203,7 +206,7 @@ class MainActivity : AppCompatActivity() {
             val svc = (binder as? RelayService.LocalBinder)?.getService() ?: return
             relayService = svc
             serviceBound = true
-            svc.activeChatPeerId = currentPeer?.id
+            svc.activeChatPeerId = currentConversationKey
             bindServiceFlows(svc)
             refreshPeersList()
         }
@@ -310,7 +313,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        store = AppStore(this)
+        store = AppStore.getInstance(this)
         store.runStartupMigrationIfNeeded()
         ThemeManager.applyTheme(this, store.currentTheme)
         super.onCreate(savedInstanceState)
@@ -322,6 +325,7 @@ class MainActivity : AppCompatActivity() {
         setupAdapters()
         setupListeners()
         setupBackNavigation()
+        observeStorePeers()
 
         if (store.isSignedIn) {
             showHomeScreen()
@@ -335,19 +339,45 @@ class MainActivity : AppCompatActivity() {
         }
 
         updateStatusDots(RouteMode.MESH)
-
-        intent?.getStringExtra(EXTRA_OPEN_PEER_ID)?.let { peerId ->
-            if (store.isSignedIn) {
-                store.getPeer(peerId)?.let { openChat(it) }
-            }
-        }
+        handleOpenChatIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        intent.getStringExtra(EXTRA_OPEN_PEER_ID)?.let { peerId ->
-            if (store.isSignedIn) {
-                store.getPeer(peerId)?.let { openChat(it) }
+        setIntent(intent)
+        handleOpenChatIntent(intent)
+    }
+
+    private fun handleOpenChatIntent(intent: Intent?) {
+        val rawId = intent?.getStringExtra(EXTRA_OPEN_PEER_ID)?.takeIf { it.isNotBlank() } ?: return
+        intent.removeExtra(EXTRA_OPEN_PEER_ID)
+        if (!store.isSignedIn) return
+        val convKey = store.resolveConversationKey(rawId)
+        val peer = store.getPeerByAnyId(convKey) ?: store.getPeerByAnyId(rawId)
+        if (peer != null) {
+            openChat(peer)
+        } else {
+            openChat(Peer(id = rawId, name = rawId.take(16), isAccepted = true))
+        }
+    }
+
+    private fun observeStorePeers() {
+        peersFlowJob?.cancel()
+        peersFlowJob = lifecycleScope.launch {
+            store.peersFlow.collect {
+                if (store.isSignedIn) {
+                    refreshPeersList()
+                    val convKey = currentConversationKey
+                    if (convKey != null) {
+                        val refreshed = store.getPeerByAnyId(convKey)
+                        if (refreshed != null) {
+                            currentPeer = refreshed
+                            renderPeerAvatarInto(refreshed, tvChatAvatar, ivChatAvatar)
+                            tvChatPeerName.text = refreshed.displayTitle()
+                            tvBlockedBanner.visibility = if (store.isBlocked(convKey)) View.VISIBLE else View.GONE
+                        }
+                    }
+                }
             }
         }
     }
@@ -399,6 +429,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        chatMessagesJob?.cancel()
+        peersFlowJob?.cancel()
         resendTimerJob?.cancel()
         recordingTimerJob?.cancel()
         mediaEngine.release()
@@ -1152,43 +1184,6 @@ class MainActivity : AppCompatActivity() {
             svc.activeRoute.collect { mode -> updateStatusDots(mode) }
         }
         serviceCollectJobs += lifecycleScope.launch {
-            svc.peerUpdates.collect {
-                refreshPeersList()
-                val cp = currentPeer
-                if (cp != null) {
-                    val refreshed = store.getPeer(cp.id)
-                    if (refreshed != null) {
-                        currentPeer = refreshed
-                        renderPeerAvatarInto(refreshed, tvChatAvatar, ivChatAvatar)
-                        tvChatPeerName.text = refreshed.displayTitle()
-                    }
-                }
-            }
-        }
-        serviceCollectJobs += lifecycleScope.launch {
-            svc.messageUpdates.collect { peerId ->
-                if (currentPeer?.id == peerId) {
-                    chatAdapter.submitList(store.getMessages(peerId))
-                }
-            }
-        }
-        serviceCollectJobs += lifecycleScope.launch {
-            svc.incomingMessages.collect { msg ->
-                refreshPeersList()
-                if (currentPeer?.id == msg.peerId) {
-                    chatAdapter.addOrUpdate(msg)
-                    rvMessages.scrollToPosition((chatAdapter.itemCount - 1).coerceAtLeast(0))
-                }
-            }
-        }
-        serviceCollectJobs += lifecycleScope.launch {
-            svc.deliveryAcks.collect { (peerId, msgId) ->
-                if (currentPeer?.id == peerId) {
-                    chatAdapter.markDelivered(msgId)
-                }
-            }
-        }
-        serviceCollectJobs += lifecycleScope.launch {
             svc.callSignals.collect { (peerId, jsonStr) -> handleIncomingCallSignal(peerId, jsonStr) }
         }
         serviceCollectJobs += lifecycleScope.launch {
@@ -1266,21 +1261,43 @@ class MainActivity : AppCompatActivity() {
         if (peer.id.startsWith("p2p_") && peer.address.contains(":")) {
             relayService?.connectDirectPeer(peer.address)
         }
-        currentPeer = store.getPeer(peer.id) ?: peer
-        relayService?.activeChatPeerId = peer.id
-        store.clearUnread(peer.id)
+        val convKey = store.resolveConversationKey(
+            peer.username.ifBlank { peer.email.ifBlank { peer.id } }
+        )
+        val resolvedPeer = store.getPeerByAnyId(convKey) ?: store.getPeerByAnyId(peer.id) ?: peer
+        currentPeer = resolvedPeer
+        currentConversationKey = convKey
+        relayService?.activeChatPeerId = convKey
+        store.clearUnread(convKey)
 
-        val displayName = currentPeer!!.displayTitle()
-        renderPeerAvatarInto(currentPeer!!, tvChatAvatar, ivChatAvatar)
+        // Cancel Android notification for this unified conversation thread
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+        runCatching {
+            nm?.cancel(convKey.hashCode())
+            nm?.cancel(peer.id.hashCode())
+            nm?.cancel(resolvedPeer.id.hashCode())
+        }
+
+        val displayName = resolvedPeer.displayTitle()
+        renderPeerAvatarInto(resolvedPeer, tvChatAvatar, ivChatAvatar)
         tvChatPeerName.text = displayName
-        tvBlockedBanner.visibility = if (store.isBlocked(peer.id)) View.VISIBLE else View.GONE
+        tvBlockedBanner.visibility = if (store.isBlocked(convKey)) View.VISIBLE else View.GONE
 
-        val msgs = store.getMessages(peer.id)
-        chatAdapter.submitList(msgs)
-        if (msgs.isNotEmpty()) rvMessages.scrollToPosition(msgs.size - 1)
+        // Live reactive StateFlow subscription — guarantees identical real-time timeline from Home OR Notification
+        chatMessagesJob?.cancel()
+        var lastCount = -1
+        chatMessagesJob = lifecycleScope.launch {
+            store.messagesFlow(convKey).collect { msgs ->
+                chatAdapter.submitList(msgs)
+                if (msgs.isNotEmpty() && msgs.size != lastCount) {
+                    rvMessages.scrollToPosition(msgs.size - 1)
+                }
+                lastCount = msgs.size
+            }
+        }
 
         // Sync our current DP photo quietly so both sides always see profile photos
-        relayService?.syncMyAvatarToPeerAsync(peer.id)
+        relayService?.syncMyAvatarToPeerAsync(resolvedPeer.id)
 
         layoutPeersScreen.visibility = View.GONE
         layoutProfileScreen.visibility = View.GONE
@@ -1476,10 +1493,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun closeChat() {
+        chatMessagesJob?.cancel()
+        chatMessagesJob = null
         if (isRecordingVoice) cancelVoiceRecording()
         mediaEngine.stopPlayback()
         chatAdapter.setPlayingMessage(null)
         currentPeer = null
+        currentConversationKey = null
         relayService?.activeChatPeerId = null
         layoutChatScreen.visibility = View.GONE
         layoutPeersScreen.visibility = View.VISIBLE
@@ -1488,9 +1508,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun sendCurrentText() {
         val peer = currentPeer ?: return
+        val convKey = currentConversationKey ?: store.resolveConversationKey(peer.id)
         val text = etMessage.text?.toString()?.trim().orEmpty()
         if (text.isEmpty()) return
-        if (store.isBlocked(peer.id)) {
+        if (store.isBlocked(convKey)) {
             Toast.makeText(this, "Unblock user to send messages", Toast.LENGTH_SHORT).show()
             return
         }
@@ -1498,9 +1519,7 @@ class MainActivity : AppCompatActivity() {
         etMessage.setText("")
 
         lifecycleScope.launch {
-            val sent = svc.sendText(peer.id, text)
-            chatAdapter.addOrUpdate(sent)
-            rvMessages.scrollToPosition((chatAdapter.itemCount - 1).coerceAtLeast(0))
+            svc.sendText(convKey, text)
         }
     }
 
@@ -1537,18 +1556,17 @@ class MainActivity : AppCompatActivity() {
             val result = mediaEngine.stopVoiceNote() ?: return
             val (file, _) = result
             val svc = relayService ?: return
+            val convKey = currentConversationKey ?: store.resolveConversationKey(peer.id)
             lifecycleScope.launch {
                 val bytes = withContext(Dispatchers.IO) { file.readBytes() }
-                val msg = svc.sendAttachment(
-                    peerId = peer.id,
+                svc.sendAttachment(
+                    peerId = convKey,
                     rawBytes = bytes,
                     type = PacketType.VOICE,
                     mimeType = "audio/mp4",
                     fileName = file.name,
                     localPath = file.absolutePath
                 )
-                chatAdapter.addOrUpdate(msg)
-                rvMessages.scrollToPosition((chatAdapter.itemCount - 1).coerceAtLeast(0))
             }
         }
     }
@@ -1588,16 +1606,15 @@ class MainActivity : AppCompatActivity() {
             if (triple == null) return@launch
             val (file, type, meta) = triple
             val bytes = withContext(Dispatchers.IO) { file.readBytes() }
-            val msg = svc.sendAttachment(
-                peerId = peer.id,
+            val convKey = currentConversationKey ?: store.resolveConversationKey(peer.id)
+            svc.sendAttachment(
+                peerId = convKey,
                 rawBytes = bytes,
                 type = type,
                 mimeType = meta.second,
                 fileName = meta.first,
                 localPath = file.absolutePath
             )
-            chatAdapter.addOrUpdate(msg)
-            rvMessages.scrollToPosition((chatAdapter.itemCount - 1).coerceAtLeast(0))
         }
     }
 
@@ -2021,9 +2038,16 @@ class MainActivity : AppCompatActivity() {
                     val isEmail = Patterns.EMAIL_ADDRESS.matcher(raw).matches()
                     val isHandle = raw.startsWith("@")
                     val normalized = if (isEmail || isHandle) raw.lowercase().removePrefix("@") else raw
+                    val existing = store.getPeerByAnyId(normalized)
+                    if (existing != null) {
+                        val accepted = existing.copy(isAccepted = true, isGroup = isGroup || existing.isGroup)
+                        store.upsertPeer(accepted)
+                        refreshPeersList()
+                        if (!isGroup) openChat(accepted)
+                        return@setPositiveButton
+                    }
                     val id = if (isEmail || isHandle) {
-                        CryptoManager.sha256(normalized.toByteArray(Charsets.UTF_8))
-                            .take(8).joinToString("") { "%02x".format(it) }
+                        AppStore.hashHandle(normalized)
                     } else raw
                     if (id == store.deviceId) return@setPositiveButton
                     val name = e1.text?.toString()?.trim().orEmpty().ifEmpty {
@@ -2036,7 +2060,8 @@ class MainActivity : AppCompatActivity() {
                         lastSeen = System.currentTimeMillis(),
                         email = if (isEmail) raw.lowercase() else "",
                         username = if (isHandle) normalized else "",
-                        isGroup = isGroup
+                        isGroup = isGroup,
+                        isAccepted = true
                     )
                     store.upsertPeer(peer)
                     refreshPeersList()

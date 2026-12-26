@@ -39,6 +39,8 @@ class LanTransport(
     context: Context,
     private val localDeviceId: String,
     private val localDisplayName: () -> String,
+    private val localUsername: () -> String = { "" },
+    private val localEmail: () -> String = { "" },
     private val localPublicKey: String,
     private val onPeerDiscovered: (Peer) -> Unit,
     private val onPacketReceived: (HybridPacket) -> Unit
@@ -208,7 +210,9 @@ class LanTransport(
                         name = packet.senderName.ifBlank { packet.senderId.take(8) },
                         host = remoteIp,
                         port = TCP_PORT,
-                        publicKey = packet.senderPublicKey
+                        publicKey = packet.senderPublicKey,
+                        username = packet.senderUsername,
+                        email = packet.senderEmail
                     )
                 }
                 onPacketReceived(packet)
@@ -268,7 +272,9 @@ class LanTransport(
                         name = packet.senderName.ifBlank { packet.senderId.take(8) },
                         host = remoteIp,
                         port = TCP_PORT,
-                        publicKey = packet.senderPublicKey
+                        publicKey = packet.senderPublicKey,
+                        username = packet.senderUsername,
+                        email = packet.senderEmail
                     )
                 }
                 onPacketReceived(packet)
@@ -313,8 +319,10 @@ class LanTransport(
                 val host = dp.address?.hostAddress ?: continue
                 val port = obj.optInt("port", TCP_PORT)
                 val name = obj.optString("name", id.take(8))
+                val username = obj.optString("username", "")
+                val email = obj.optString("email", "")
                 val pubKey = obj.optString("pubKey", "")
-                recordPeer(id, name, host, port, pubKey)
+                recordPeer(id, name, host, port, pubKey, username, email)
             }
         } catch (_: Exception) {
             // Closed on stop or port blocked by OEM firewall
@@ -334,6 +342,8 @@ class LanTransport(
             put("proto", BEACON_PROTO)
             put("id", localDeviceId)
             put("name", localDisplayName())
+            put("username", localUsername())
+            put("email", localEmail())
             put("port", activePort)
             put("pubKey", localPublicKey)
         }.toString().toByteArray(Charsets.UTF_8)
@@ -377,6 +387,7 @@ class LanTransport(
             runCatching {
                 setAttribute("id", localDeviceId)
                 setAttribute("name", localDisplayName().take(20))
+                setAttribute("user", localUsername().take(20))
             }
         }
 
@@ -415,6 +426,7 @@ class LanTransport(
                     val host = info.host?.hostAddress ?: return
                     val idAttr = info.attributes?.get("id")?.let { String(it, Charsets.UTF_8) }
                     val nameAttr = info.attributes?.get("name")?.let { String(it, Charsets.UTF_8) }
+                    val userAttr = info.attributes?.get("user")?.let { String(it, Charsets.UTF_8) }
                     val id = idAttr?.takeIf { it.isNotBlank() } ?: return
                     if (id == localDeviceId) return
                     recordPeer(
@@ -422,7 +434,8 @@ class LanTransport(
                         name = nameAttr?.ifBlank { id.take(8) } ?: id.take(8),
                         host = host,
                         port = info.port,
-                        publicKey = ""
+                        publicKey = "",
+                        username = userAttr.orEmpty()
                     )
                 }
             })
@@ -437,17 +450,29 @@ class LanTransport(
         discoveryListener = null
     }
 
-    private fun recordPeer(id: String, name: String, host: String, port: Int, publicKey: String) {
+    private fun recordPeer(
+        id: String,
+        name: String,
+        host: String,
+        port: Int,
+        publicKey: String,
+        username: String = "",
+        email: String = ""
+    ) {
         val now = System.currentTimeMillis()
         val prev = peers[id]
         val mergedKey = publicKey.ifBlank { prev?.publicKey.orEmpty() }
+        val mergedUser = username.ifBlank { prev?.username.orEmpty() }
+        val mergedEmail = email.ifBlank { prev?.email.orEmpty() }
         val entry = LanPeerEntry(
             id = id,
             name = name.ifBlank { prev?.name ?: id.take(8) },
             host = host,
             port = if (port > 0) port else TCP_PORT,
             publicKey = mergedKey,
-            lastSeen = now
+            lastSeen = now,
+            username = mergedUser,
+            email = mergedEmail
         )
         peers[id] = entry
         onPeerDiscovered(
@@ -458,7 +483,10 @@ class LanTransport(
                 route = RouteMode.LAN,
                 address = entry.host,
                 port = entry.port,
-                publicKeyBase64 = entry.publicKey
+                publicKeyBase64 = entry.publicKey,
+                username = entry.username,
+                email = entry.email,
+                lanIp = entry.host
             )
         )
     }
@@ -491,7 +519,9 @@ class LanTransport(
         val host: String,
         val port: Int,
         val publicKey: String,
-        val lastSeen: Long
+        val lastSeen: Long,
+        val username: String = "",
+        val email: String = ""
     )
 
     companion object {
@@ -501,7 +531,7 @@ class LanTransport(
         const val TCP_PORT = 45455
         const val UDP_DATA_PORT = 45458
         private const val UDP_MAX_PAYLOAD_BYTES = 48 * 1024
-        private const val BEACON_INTERVAL_MS = 8000L
+        private const val BEACON_INTERVAL_MS = 3000L
         private const val PEER_TIMEOUT_MS = 30000L
         private const val CONNECT_TIMEOUT_MS = 3000
         private const val SOCKET_TIMEOUT_MS = 10000

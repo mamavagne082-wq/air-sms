@@ -43,8 +43,11 @@ class OnlineTransport(
     private val wsWriteLock = Any()
 
     private var connectionJob: Job? = null
+    private var pingJob: Job? = null
+    private var scopeRef: CoroutineScope? = null
 
     fun start(scope: CoroutineScope) {
+        scopeRef = scope
         if (!running.compareAndSet(false, true)) return
         connectionJob = scope.launch(Dispatchers.IO) {
             var backoffMs = INITIAL_BACKOFF_MS
@@ -60,10 +63,31 @@ class OnlineTransport(
                 backoffMs = (backoffMs * 2).coerceAtMost(MAX_BACKOFF_MS)
             }
         }
+        pingJob = scope.launch(Dispatchers.IO) {
+            while (isActive && running.get()) {
+                delay(PING_INTERVAL_MS)
+                if (wsConnected.get()) {
+                    sendControlFrame(OPCODE_PING, ByteArray(0))
+                }
+            }
+        }
+    }
+
+    fun triggerReconnect() {
+        if (!running.get() || wsConnected.get()) return
+        val scope = scopeRef ?: return
+        if (connectionJob?.isActive == true) {
+            connectionJob?.cancel()
+        }
+        connectionJob = scope.launch(Dispatchers.IO) {
+            runCatching { connectWebSocketAndRead() }
+        }
     }
 
     fun stop() {
         running.set(false)
+        pingJob?.cancel()
+        pingJob = null
         connectionJob?.cancel()
         connectionJob = null
         closeSocket()
@@ -77,6 +101,15 @@ class OnlineTransport(
             return@withContext true
         }
         sendHttpFallback(json)
+    }
+
+    fun sendViaWebSocketOnly(packet: HybridPacket): Boolean {
+        if (!wsConnected.get()) return false
+        return sendWebSocketText(packet.toJson())
+    }
+
+    suspend fun sendHttpFallbackOnly(packet: HybridPacket): Boolean = withContext(Dispatchers.IO) {
+        sendHttpFallback(packet.toJson())
     }
 
     private fun connectWebSocketAndRead() {
@@ -288,11 +321,12 @@ class OnlineTransport(
         // Lightweight relay signaling endpoint; seamlessly falls back to LAN/Mesh when unreachable.
         private const val DEFAULT_WS_ENDPOINT = "wss://relay.airhybrid.local/ws"
         private const val DEFAULT_HTTP_ENDPOINT = "https://relay.airhybrid.local/api"
-        private const val CONNECT_TIMEOUT_MS = 4000
-        private const val READ_TIMEOUT_MS = 60000
-        private const val HTTP_TIMEOUT_MS = 3500
-        private const val INITIAL_BACKOFF_MS = 3000L
-        private const val MAX_BACKOFF_MS = 60000L
+        private const val CONNECT_TIMEOUT_MS = 2500
+        private const val READ_TIMEOUT_MS = 45000
+        private const val HTTP_TIMEOUT_MS = 1800
+        private const val INITIAL_BACKOFF_MS = 1000L
+        private const val MAX_BACKOFF_MS = 30000L
+        private const val PING_INTERVAL_MS = 20000L
         private const val MAX_FRAME_BYTES = 16 * 1024 * 1024L // 16 MB
         private const val OPCODE_TEXT = 0x1
         private const val OPCODE_CLOSE = 0x8

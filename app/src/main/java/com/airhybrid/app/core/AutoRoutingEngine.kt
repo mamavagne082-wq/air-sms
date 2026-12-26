@@ -33,7 +33,7 @@ class AutoRoutingEngine(
     private val meshTransport: MeshTransport,
     private val dtnBuffer: DtnRelayBuffer,
     private val isPeerBlocked: (String) -> Boolean,
-    private val keyProvider: (String) -> ByteArray,
+    private val keyProvider: (String, String) -> ByteArray,
     private val onPacketForMe: (HybridPacket, ByteArray, RouteMode) -> Unit,
     private val onBlindRelayPacket: (HybridPacket) -> Unit
 ) {
@@ -182,7 +182,7 @@ class AutoRoutingEngine(
         senderId = localDeviceId,
         receiverId = receiverId,
         plainText = signalJson,
-        sharedKey = keyProvider(receiverId),
+        sharedKey = keyProvider(receiverId, ""),
         type = PacketType.CALL_SIGNAL
     )
 
@@ -190,7 +190,7 @@ class AutoRoutingEngine(
         receiverId: String,
         signalJson: String
     ) = withContext(Dispatchers.IO) {
-        val encrypted = CryptoManager.encrypt(signalJson, keyProvider(receiverId))
+        val encrypted = CryptoManager.encrypt(signalJson, keyProvider(receiverId, ""))
         val packet = HybridPacket(
             senderId = localDeviceId,
             receiverId = receiverId,
@@ -204,7 +204,7 @@ class AutoRoutingEngine(
         )
         markSeen(packet.messageId)
         if (networkMonitor.hasInternet()) {
-            runCatching { onlineTransport.send(packet) }
+            runCatching { onlineTransport.sendViaWebSocketOnly(packet) }
         }
         if (networkMonitor.isConnectedToWifiRouter()) {
             runCatching { lanTransport.send(packet) }
@@ -217,7 +217,7 @@ class AutoRoutingEngine(
         val packet = HybridPacket(
             senderId = localDeviceId,
             receiverId = receiverId,
-            encryptedPayload = CryptoManager.encrypt("HELLO", keyProvider(receiverId)),
+            encryptedPayload = CryptoManager.encrypt("HELLO", keyProvider(receiverId, "")),
             ttl = HybridPacket.MAX_TTL,
             type = PacketType.HANDSHAKE,
             senderName = localDisplayName(),
@@ -233,7 +233,7 @@ class AutoRoutingEngine(
             val packet = HybridPacket(
                 senderId = localDeviceId,
                 receiverId = receiverId,
-                encryptedPayload = CryptoManager.encrypt(ackMessageId, keyProvider(receiverId)),
+                encryptedPayload = CryptoManager.encrypt(ackMessageId, keyProvider(receiverId, "")),
                 ttl = HybridPacket.MAX_TTL,
                 type = PacketType.ACK,
                 senderName = localDisplayName(),
@@ -269,19 +269,17 @@ class AutoRoutingEngine(
             var sent = false
             var mode = RouteMode.MESH
 
-            // 1. Online Mode (highest priority)
-            if (networkMonitor.hasInternet()) {
-                val ok = runCatching { onlineTransport.send(packet) }.getOrDefault(false)
+            // 1. Sub-second Online WebSocket fast path (only when live WS is actually connected!)
+            if (networkMonitor.hasInternet() && onlineTransport.isConnected()) {
+                val ok = runCatching { onlineTransport.sendViaWebSocketOnly(packet) }.getOrDefault(false)
                 if (ok) {
                     sent = true
                     mode = RouteMode.ONLINE
                 }
             }
 
-            // 2. Local Router / Sub-line LAN Mode
-            if (!sent && networkMonitor.isConnectedToWifiRouter() &&
-                lanTransport.isPeerReachable(packet.receiverId)
-            ) {
+            // 2. Instant Local Router / Sub-line LAN UDP/TCP fast path (never stall behind dead HTTP!)
+            if (!sent && networkMonitor.isConnectedToWifiRouter()) {
                 val ok = runCatching { lanTransport.send(packet) }.getOrDefault(false)
                 if (ok) {
                     sent = true
@@ -303,6 +301,15 @@ class AutoRoutingEngine(
                 val ok = runCatching { meshTransport.broadcastEncryptedPacket(packet) }.getOrDefault(false)
                 sent = ok
                 mode = RouteMode.MESH
+            }
+
+            // 5. Short HTTP fallback only if no WebSocket/LAN/Nearby link delivered yet
+            if (!sent && networkMonitor.hasInternet()) {
+                val ok = runCatching { onlineTransport.sendHttpFallbackOnly(packet) }.getOrDefault(false)
+                if (ok) {
+                    sent = true
+                    mode = RouteMode.ONLINE
+                }
             }
 
             // Store compact SMS / ACK / Voice in DTN buffer for epidemic multi-hop forwarding
@@ -327,13 +334,21 @@ class AutoRoutingEngine(
             return
         }
 
+        val myUsernameNorm = localUsername().trim().lowercase().removePrefix("@").replace(Regex("[^a-z0-9._]"), "")
+        val myEmailNorm = localEmail().trim().lowercase()
+        val myUserHash = if (myUsernameNorm.isNotEmpty()) AppStore.hashHandle(myUsernameNorm) else ""
+        val myEmailHash = if (myEmailNorm.isNotEmpty()) AppStore.hashHandle(myEmailNorm) else ""
+        val recv = packet.receiverId.trim().lowercase().removePrefix("@")
+
         val isForMe = packet.receiverId == localDeviceId ||
-            packet.receiverId == HybridPacket.BROADCAST_RECEIVER
+            packet.receiverId == HybridPacket.BROADCAST_RECEIVER ||
+            (myUsernameNorm.isNotEmpty() && (recv == myUsernameNorm || recv == myUserHash)) ||
+            (myEmailNorm.isNotEmpty() && (recv == myEmailNorm || recv == myEmailHash))
 
         if (isForMe) {
             if (isPeerBlocked(packet.senderId)) return
             try {
-                val key = keyProvider(packet.senderId)
+                val key = keyProvider(packet.senderId, packet.senderPublicKey)
                 val decryptedBytes = when (packet.type) {
                     PacketType.IMAGE, PacketType.VOICE, PacketType.FILE, PacketType.AVATAR_SYNC ->
                         CryptoManager.decryptBytes(

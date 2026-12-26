@@ -145,15 +145,19 @@ data class Peer(
 ) {
     fun displayTitle(): String = nickname.ifBlank { name.ifBlank { username.ifBlank { id.take(8) } } }
 
-    fun canonicalKey(): String {
-        val u = username.trim().lowercase().removePrefix("@")
-        if (u.isNotEmpty()) return "u:$u"
+    fun canonicalConversationKey(): String {
+        val u = username.trim().lowercase().removePrefix("@").replace(Regex("[^a-z0-9._]"), "")
+        if (u.isNotEmpty()) return u
         val e = email.trim().lowercase()
-        if (e.isNotEmpty()) return "e:$e"
+        if (e.isNotEmpty()) return e
         val cleanName = name.trim().lowercase().replace(Regex("\\s+"), "")
-        if (cleanName.isNotEmpty() && !cleanName.startsWith("nearbydevice")) return "n:$cleanName"
-        return "id:${id.lowercase()}"
+        if (cleanName.isNotEmpty() && !cleanName.startsWith("nearbydevice") && !cleanName.startsWith("user")) {
+            return cleanName
+        }
+        return id.trim().lowercase().removePrefix("@")
     }
+
+    fun canonicalKey(): String = canonicalConversationKey()
 }
 
 data class CallLogEntry(
