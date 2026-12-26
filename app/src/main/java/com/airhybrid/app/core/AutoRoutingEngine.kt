@@ -68,9 +68,30 @@ class AutoRoutingEngine(
         type: PacketType = PacketType.TEXT,
         mimeType: String = "",
         fileName: String = ""
+    ): RouteMode = sendMessageWithId(
+        messageId = java.util.UUID.randomUUID().toString(),
+        senderId = senderId,
+        receiverId = receiverId,
+        plainText = plainText,
+        sharedKey = sharedKey,
+        type = type,
+        mimeType = mimeType,
+        fileName = fileName
+    )
+
+    suspend fun sendMessageWithId(
+        messageId: String,
+        senderId: String,
+        receiverId: String,
+        plainText: String,
+        sharedKey: ByteArray,
+        type: PacketType = PacketType.TEXT,
+        mimeType: String = "",
+        fileName: String = ""
     ): RouteMode = withContext(Dispatchers.IO) {
         val encrypted = CryptoManager.encrypt(plainText, sharedKey)
         val packet = HybridPacket(
+            messageId = messageId,
             senderId = senderId,
             receiverId = receiverId,
             encryptedPayload = encrypted,
@@ -239,7 +260,7 @@ class AutoRoutingEngine(
             try {
                 val key = keyProvider(packet.senderId)
                 val decryptedBytes = when (packet.type) {
-                    PacketType.IMAGE, PacketType.VOICE, PacketType.FILE ->
+                    PacketType.IMAGE, PacketType.VOICE, PacketType.FILE, PacketType.AVATAR_SYNC ->
                         CryptoManager.decryptBytes(
                             CryptoManager.decodeBase64(packet.encryptedPayload),
                             key

@@ -99,10 +99,11 @@ object AppUpdater {
         release: ReleaseInfo,
         onProgress: (percent: Int) -> Unit
     ): File? = withContext(Dispatchers.IO) {
-        val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-        // Clean old cached APKs
-        updatesDir.listFiles()?.forEach { runCatching { it.delete() } }
-        val targetFile = File(updatesDir, release.apkFileName.ifBlank { "airhybrid-update.apk" })
+        val dlDir = context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS)
+            ?: File(context.cacheDir, "updates")
+        dlDir.mkdirs()
+        val targetFile = File(dlDir, "am-air-sms-update.apk")
+        if (targetFile.exists()) runCatching { targetFile.delete() }
 
         var conn: HttpURLConnection? = null
         try {

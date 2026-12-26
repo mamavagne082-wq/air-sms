@@ -87,6 +87,9 @@ class RelayService : Service() {
     private val _deliveryAcks = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 32)
     val deliveryAcks: SharedFlow<Pair<String, String>> = _deliveryAcks.asSharedFlow()
 
+    private val _messageUpdates = MutableSharedFlow<String>(extraBufferCapacity = 32)
+    val messageUpdates: SharedFlow<String> = _messageUpdates.asSharedFlow()
+
     private val _scanStatus = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val scanStatus: SharedFlow<String> = _scanStatus.asSharedFlow()
 
@@ -250,7 +253,9 @@ class RelayService : Service() {
     }
 
     suspend fun sendText(peerId: String, text: String): ChatMessage {
-        val route = routingEngine.sendMessage(
+        val messageId = java.util.UUID.randomUUID().toString()
+        val route = routingEngine.sendMessageWithId(
+            messageId = messageId,
             senderId = store.deviceId,
             receiverId = peerId,
             plainText = text,
@@ -258,7 +263,7 @@ class RelayService : Service() {
             type = PacketType.TEXT
         )
         val message = ChatMessage(
-            id = java.util.UUID.randomUUID().toString(),
+            id = messageId,
             peerId = peerId,
             senderId = store.deviceId,
             isOutgoing = true,
@@ -270,6 +275,55 @@ class RelayService : Service() {
         )
         store.appendMessage(message)
         return message
+    }
+
+    suspend fun sendMessageEdit(peerId: String, messageId: String, newText: String) {
+        val json = org.json.JSONObject().apply {
+            put("msgId", messageId)
+            put("newText", newText)
+        }.toString()
+        routingEngine.sendMessage(
+            senderId = store.deviceId,
+            receiverId = peerId,
+            plainText = json,
+            sharedKey = store.deriveSessionKey(peerId),
+            type = PacketType.MESSAGE_EDIT
+        )
+    }
+
+    suspend fun sendMessageDelete(peerId: String, messageId: String) {
+        val json = org.json.JSONObject().apply {
+            put("msgId", messageId)
+        }.toString()
+        routingEngine.sendMessage(
+            senderId = store.deviceId,
+            receiverId = peerId,
+            plainText = json,
+            sharedKey = store.deriveSessionKey(peerId),
+            type = PacketType.MESSAGE_DELETE
+        )
+    }
+
+    fun syncMyAvatarToPeerAsync(peerId: String) {
+        serviceScope.launch {
+            runCatching {
+                val file = store.getProfileAvatarFile()
+                val bytes = if (file.exists() && file.length() in 1..250_000) file.readBytes() else ByteArray(0)
+                routingEngine.sendBinaryPayload(
+                    senderId = store.deviceId,
+                    receiverId = peerId,
+                    rawBytes = bytes,
+                    sharedKey = store.deriveSessionKey(peerId),
+                    type = PacketType.AVATAR_SYNC,
+                    mimeType = "image/jpeg",
+                    fileName = if (bytes.isEmpty()) "REMOVE" else "avatar.jpg"
+                )
+            }
+        }
+    }
+
+    fun syncMyAvatarToAllPeersAsync() {
+        store.getPeers().forEach { peer -> syncMyAvatarToPeerAsync(peer.id) }
     }
 
     suspend fun sendAttachment(
@@ -375,7 +429,36 @@ class RelayService : Service() {
 
         when (packet.type) {
             PacketType.HANDSHAKE -> {
-                // Public key already captured via upsertPeer above
+                // Public key already captured; quietly send our avatar DP so both sides see photos
+                syncMyAvatarToPeerAsync(packet.senderId)
+            }
+
+            PacketType.AVATAR_SYNC -> {
+                if (packet.fileName == "REMOVE" || decryptedBytes.isEmpty()) {
+                    store.deletePeerAvatar(packet.senderId)
+                    store.setPeerAvatarPath(packet.senderId, "")
+                } else {
+                    val saved = store.savePeerAvatar(packet.senderId, decryptedBytes)
+                    store.setPeerAvatarPath(packet.senderId, saved.absolutePath)
+                }
+                _peerUpdates.tryEmit(peer)
+            }
+
+            PacketType.MESSAGE_EDIT -> {
+                val obj = runCatching { org.json.JSONObject(String(decryptedBytes, Charsets.UTF_8)) }.getOrNull()
+                val msgId = obj?.optString("msgId").orEmpty()
+                val newText = obj?.optString("newText").orEmpty()
+                if (msgId.isNotEmpty() && store.editMessage(packet.senderId, msgId, newText)) {
+                    _messageUpdates.tryEmit(packet.senderId)
+                }
+            }
+
+            PacketType.MESSAGE_DELETE -> {
+                val obj = runCatching { org.json.JSONObject(String(decryptedBytes, Charsets.UTF_8)) }.getOrNull()
+                val msgId = obj?.optString("msgId").orEmpty()
+                if (msgId.isNotEmpty() && store.markMessageDeletedForEveryone(packet.senderId, msgId, byMe = false)) {
+                    _messageUpdates.tryEmit(packet.senderId)
+                }
             }
 
             PacketType.ACK -> {

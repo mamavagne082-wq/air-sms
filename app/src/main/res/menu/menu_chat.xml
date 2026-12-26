@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@+id/action_view_contact" android:title="View contact" />
     <item android:id="@+id/action_toggle_favorite" android:title="Add to Favorites" />
     <item android:id="@+id/action_screen_share" android:title="@string/menu_screen_share" />
     <item android:id="@+id/action_toggle_block" android:title="@string/menu_block_user" />

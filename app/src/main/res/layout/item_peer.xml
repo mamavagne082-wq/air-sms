@@ -13,16 +13,31 @@
         android:layout_width="54dp"
         android:layout_height="54dp">
 
-        <TextView
-            android:id="@+id/tvPeerAvatar"
+        <androidx.cardview.widget.CardView
             android:layout_width="50dp"
             android:layout_height="50dp"
             android:layout_gravity="center"
-            android:background="@drawable/bg_avatar_circle"
-            android:gravity="center"
-            android:textColor="@color/white"
-            android:textSize="19sp"
-            android:textStyle="bold" />
+            app:cardBackgroundColor="@color/wa_dark_accent"
+            app:cardCornerRadius="25dp"
+            app:cardElevation="0dp">
+
+            <TextView
+                android:id="@+id/tvPeerAvatar"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:gravity="center"
+                android:textColor="@color/white"
+                android:textSize="19sp"
+                android:textStyle="bold" />
+
+            <ImageView
+                android:id="@+id/ivPeerAvatar"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:contentDescription="Avatar"
+                android:scaleType="centerCrop"
+                android:visibility="gone" />
+        </androidx.cardview.widget.CardView>
 
         <!-- Subtle network status dot (Green = Online, Blue = LAN, Orange = Offline Mesh) -->
         <View

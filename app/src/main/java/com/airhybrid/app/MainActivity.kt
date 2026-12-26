@@ -142,6 +142,7 @@ class MainActivity : AppCompatActivity() {
     // Chat views
     private lateinit var rvMessages: RecyclerView
     private lateinit var tvChatAvatar: TextView
+    private lateinit var ivChatAvatar: android.widget.ImageView
     private lateinit var tvChatPeerName: TextView
     private lateinit var tvChatSubtitle: TextView
     private lateinit var viewChatStatusDot: View
@@ -151,6 +152,19 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnSend: ImageButton
     private lateinit var layoutRecordingBar: View
     private lateinit var tvRecordingTimer: TextView
+
+    // Contact Info Screen views
+    private lateinit var layoutContactInfoScreen: View
+    private lateinit var tvContactInfoAvatar: TextView
+    private lateinit var ivContactInfoAvatar: android.widget.ImageView
+    private lateinit var viewContactInfoDot: View
+    private lateinit var tvContactInfoName: TextView
+    private lateinit var tvContactInfoHandle: TextView
+    private lateinit var tvContactInfoRoute: TextView
+    private lateinit var tvInfoNicknameSub: TextView
+    private lateinit var tvInfoMediaSub: TextView
+    private lateinit var tvInfoBlockLabel: TextView
+    private lateinit var tvSettingUpdatesSub: TextView
 
     // Profile views
     private lateinit var tvProfileStatusBubble: TextView
@@ -441,6 +455,7 @@ class MainActivity : AppCompatActivity() {
 
         rvMessages = findViewById(R.id.rvMessages)
         tvChatAvatar = findViewById(R.id.tvChatAvatar)
+        ivChatAvatar = findViewById(R.id.ivChatAvatar)
         tvChatPeerName = findViewById(R.id.tvChatPeerName)
         tvChatSubtitle = findViewById(R.id.tvChatSubtitle)
         viewChatStatusDot = findViewById(R.id.viewChatStatusDot)
@@ -450,6 +465,18 @@ class MainActivity : AppCompatActivity() {
         btnSend = findViewById(R.id.btnSend)
         layoutRecordingBar = findViewById(R.id.layoutRecordingBar)
         tvRecordingTimer = findViewById(R.id.tvRecordingTimer)
+
+        layoutContactInfoScreen = findViewById(R.id.layoutContactInfoScreen)
+        tvContactInfoAvatar = findViewById(R.id.tvContactInfoAvatar)
+        ivContactInfoAvatar = findViewById(R.id.ivContactInfoAvatar)
+        viewContactInfoDot = findViewById(R.id.viewContactInfoDot)
+        tvContactInfoName = findViewById(R.id.tvContactInfoName)
+        tvContactInfoHandle = findViewById(R.id.tvContactInfoHandle)
+        tvContactInfoRoute = findViewById(R.id.tvContactInfoRoute)
+        tvInfoNicknameSub = findViewById(R.id.tvInfoNicknameSub)
+        tvInfoMediaSub = findViewById(R.id.tvInfoMediaSub)
+        tvInfoBlockLabel = findViewById(R.id.tvInfoBlockLabel)
+        tvSettingUpdatesSub = findViewById(R.id.tvSettingUpdatesSub)
 
         tvProfileStatusBubble = findViewById(R.id.tvProfileStatusBubble)
         tvProfileAvatar = findViewById(R.id.tvProfileAvatar)
@@ -490,7 +517,7 @@ class MainActivity : AppCompatActivity() {
 
         chatAdapter = ChatAdapter(
             onAttachmentClick = { msg -> handleAttachmentClick(msg) },
-            onImageLongClick = { msg -> showImageSaveMenu(msg) }
+            onMessageLongClick = { msg -> showMessageActionsMenu(msg) }
         )
         val lm = LinearLayoutManager(this).apply { stackFromEnd = true }
         rvMessages.layoutManager = lm
@@ -544,6 +571,46 @@ class MainActivity : AppCompatActivity() {
 
         // --- Chat Screen ---
         findViewById<View>(R.id.btnChatBack).setOnClickListener { closeChat() }
+        findViewById<View>(R.id.rowChatHeaderProfile).setOnClickListener { openContactInfoScreen() }
+        tvBlockedBanner.setOnClickListener { toggleBlockCurrentPeer() }
+
+        // --- Contact Info Screen ---
+        findViewById<View>(R.id.btnContactInfoBack).setOnClickListener { closeContactInfoScreen() }
+        findViewById<View>(R.id.btnInfoAudioCall).setOnClickListener {
+            currentPeer?.let { startLocalCall(it, isVideo = false) }
+        }
+        findViewById<View>(R.id.btnInfoVideoCall).setOnClickListener {
+            currentPeer?.let { startLocalCall(it, isVideo = true) }
+        }
+        findViewById<View>(R.id.btnInfoSearchChat).setOnClickListener {
+            closeContactInfoScreen()
+            closeChat()
+            etSearchChats.requestFocus()
+        }
+        findViewById<View>(R.id.rowInfoNickname).setOnClickListener { showSetNicknameDialog() }
+        findViewById<View>(R.id.rowInfoMedia).setOnClickListener { showMediaSummaryDialog() }
+        findViewById<View>(R.id.rowInfoBlock).setOnClickListener { toggleBlockCurrentPeer() }
+        findViewById<View>(R.id.rowInfoClearChat).setOnClickListener {
+            val peer = currentPeer ?: return@setOnClickListener
+            store.clearChat(peer.id)
+            chatAdapter.submitList(emptyList())
+            openContactInfoScreen()
+            Toast.makeText(this, "Chat cleared", Toast.LENGTH_SHORT).show()
+        }
+        findViewById<View>(R.id.rowInfoDeleteChat).setOnClickListener {
+            val peer = currentPeer ?: return@setOnClickListener
+            AlertDialog.Builder(this)
+                .setTitle("Delete chat?")
+                .setMessage("Remove ${peer.displayTitle()} and all message history?")
+                .setPositiveButton("Delete") { _, _ ->
+                    store.removeContact(peer.id)
+                    closeContactInfoScreen()
+                    closeChat()
+                    refreshPeersList()
+                }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+        }
         findViewById<View>(R.id.btnAudioCall).setOnClickListener {
             currentPeer?.let { startLocalCall(it, isVideo = false) }
         }
@@ -618,6 +685,9 @@ class MainActivity : AppCompatActivity() {
                 .setPositiveButton("OK", null)
                 .show()
         }
+        findViewById<View>(R.id.rowSettingUpdates).setOnClickListener {
+            checkForAppUpdateManually()
+        }
     }
 
     private fun setupBackNavigation() {
@@ -634,6 +704,7 @@ class MainActivity : AppCompatActivity() {
                             finish()
                         }
                     }
+                    layoutContactInfoScreen.visibility == View.VISIBLE -> closeContactInfoScreen()
                     layoutProfileScreen.visibility == View.VISIBLE -> closeProfileScreen()
                     layoutChatScreen.visibility == View.VISIBLE -> closeChat()
                     currentTab != HomeTab.CHATS -> selectTab(HomeTab.CHATS)
@@ -1026,7 +1097,25 @@ class MainActivity : AppCompatActivity() {
             svc.activeRoute.collect { mode -> updateStatusDots(mode) }
         }
         serviceCollectJobs += lifecycleScope.launch {
-            svc.peerUpdates.collect { refreshPeersList() }
+            svc.peerUpdates.collect {
+                refreshPeersList()
+                val cp = currentPeer
+                if (cp != null) {
+                    val refreshed = store.getPeer(cp.id)
+                    if (refreshed != null) {
+                        currentPeer = refreshed
+                        renderPeerAvatarInto(refreshed, tvChatAvatar, ivChatAvatar)
+                        tvChatPeerName.text = refreshed.displayTitle()
+                    }
+                }
+            }
+        }
+        serviceCollectJobs += lifecycleScope.launch {
+            svc.messageUpdates.collect { peerId ->
+                if (currentPeer?.id == peerId) {
+                    chatAdapter.submitList(store.getMessages(peerId))
+                }
+            }
         }
         serviceCollectJobs += lifecycleScope.launch {
             svc.incomingMessages.collect { msg ->
@@ -1126,8 +1215,8 @@ class MainActivity : AppCompatActivity() {
         relayService?.activeChatPeerId = peer.id
         store.clearUnread(peer.id)
 
-        val displayName = currentPeer!!.name.ifBlank { currentPeer!!.username.ifBlank { currentPeer!!.id.take(8) } }
-        tvChatAvatar.text = displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+        val displayName = currentPeer!!.displayTitle()
+        renderPeerAvatarInto(currentPeer!!, tvChatAvatar, ivChatAvatar)
         tvChatPeerName.text = displayName
         tvBlockedBanner.visibility = if (store.isBlocked(peer.id)) View.VISIBLE else View.GONE
 
@@ -1135,10 +1224,200 @@ class MainActivity : AppCompatActivity() {
         chatAdapter.submitList(msgs)
         if (msgs.isNotEmpty()) rvMessages.scrollToPosition(msgs.size - 1)
 
+        // Sync our current DP photo quietly so both sides always see profile photos
+        relayService?.syncMyAvatarToPeerAsync(peer.id)
+
         layoutPeersScreen.visibility = View.GONE
         layoutProfileScreen.visibility = View.GONE
+        layoutContactInfoScreen.visibility = View.GONE
         layoutChatScreen.visibility = View.VISIBLE
         refreshPeersList()
+    }
+
+    private fun renderPeerAvatarInto(peer: Peer, fallback: TextView, imageView: android.widget.ImageView) {
+        val label = peer.displayTitle()
+        fallback.text = label.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+        val file = peer.avatarPath.takeIf { it.isNotBlank() }?.let { File(it) }
+        if (file != null && file.exists() && file.length() > 0L) {
+            val bmp = runCatching { android.graphics.BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+            if (bmp != null) {
+                imageView.setImageBitmap(bmp)
+                imageView.visibility = View.VISIBLE
+                fallback.visibility = View.GONE
+                return
+            }
+        }
+        imageView.visibility = View.GONE
+        fallback.visibility = View.VISIBLE
+    }
+
+    private fun openContactInfoScreen() {
+        val peer = currentPeer?.let { store.getPeer(it.id) ?: it } ?: return
+        currentPeer = peer
+        renderPeerAvatarInto(peer, tvContactInfoAvatar, ivContactInfoAvatar)
+        val dotColor = if (store.isBlocked(peer.id)) R.color.status_danger else ThemeManager.routeColorRes(peer.route)
+        viewContactInfoDot.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, dotColor))
+
+        tvContactInfoName.text = peer.displayTitle()
+        val handleParts = buildList {
+            if (peer.username.isNotBlank()) add("@${peer.username}")
+            if (peer.email.isNotBlank()) add(peer.email)
+            if (isEmpty()) add("ID: ${peer.id}")
+        }
+        tvContactInfoHandle.text = handleParts.joinToString(" • ")
+        tvContactInfoRoute.text = when (peer.route) {
+            RouteMode.ONLINE -> "🟢 Online (Internet)"
+            RouteMode.LAN -> "🔵 Local Router / LAN"
+            RouteMode.MESH -> "🟠 Offline E2EE Mesh"
+        }
+        tvInfoNicknameSub.text = peer.nickname.ifBlank { "Tap to set local nickname" }
+        val photoCount = store.getMessages(peer.id).count { it.type == PacketType.IMAGE && !it.deleted }
+        tvInfoMediaSub.text = "$photoCount photo${if (photoCount == 1) "" else "s"}"
+        tvInfoBlockLabel.text = if (store.isBlocked(peer.id)) "Unblock contact" else "Block contact"
+
+        layoutChatScreen.visibility = View.GONE
+        layoutContactInfoScreen.visibility = View.VISIBLE
+    }
+
+    private fun closeContactInfoScreen() {
+        layoutContactInfoScreen.visibility = View.GONE
+        layoutChatScreen.visibility = View.VISIBLE
+        currentPeer?.let {
+            val refreshed = store.getPeer(it.id) ?: it
+            currentPeer = refreshed
+            tvChatPeerName.text = refreshed.displayTitle()
+            tvBlockedBanner.visibility = if (store.isBlocked(refreshed.id)) View.VISIBLE else View.GONE
+        }
+    }
+
+    private fun showSetNicknameDialog() {
+        val peer = currentPeer ?: return
+        val input = EditText(this).apply {
+            hint = "Nickname (leave empty to reset)"
+            setText(peer.nickname)
+            setPadding(48, 32, 48, 16)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Set nickname for ${peer.name}")
+            .setView(input)
+            .setPositiveButton(R.string.save) { _, _ ->
+                store.setPeerNickname(peer.id, input.text?.toString().orEmpty())
+                openContactInfoScreen()
+                refreshPeersList()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun showMediaSummaryDialog() {
+        val peer = currentPeer ?: return
+        val photos = store.getMessages(peer.id).filter { it.type == PacketType.IMAGE && !it.deleted }
+        if (photos.isEmpty()) {
+            Toast.makeText(this, "No photos shared in this chat yet", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val names = photos.map { it.attachmentName.ifBlank { "Photo" } }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Shared photos (${photos.size})")
+            .setItems(names) { _, which ->
+                val m = photos[which]
+                if (m.attachmentPath.isNotBlank()) {
+                    PhotoViewerActivity.start(this, m.attachmentPath, m.attachmentName.ifBlank { "Photo" })
+                }
+            }
+            .show()
+    }
+
+    private fun toggleBlockCurrentPeer() {
+        val peer = currentPeer ?: return
+        val nextBlocked = !store.isBlocked(peer.id)
+        store.setBlocked(peer.id, nextBlocked)
+        tvBlockedBanner.visibility = if (nextBlocked) View.VISIBLE else View.GONE
+        tvInfoBlockLabel.text = if (nextBlocked) "Unblock contact" else "Block contact"
+        refreshPeersList()
+        Toast.makeText(
+            this,
+            if (nextBlocked) "Contact blocked" else "Contact unblocked",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun showMessageActionsMenu(msg: ChatMessage) {
+        if (msg.deleted) return
+        val options = mutableListOf<String>()
+        if (msg.type == PacketType.TEXT && msg.text.isNotBlank()) options.add("Copy")
+        if (msg.isOutgoing && msg.type == PacketType.TEXT) options.add("Edit")
+        if (msg.type == PacketType.IMAGE && msg.attachmentPath.isNotBlank()) options.add("Save to Gallery")
+        options.add("Delete for me")
+        if (msg.isOutgoing) options.add("Delete for everyone")
+
+        AlertDialog.Builder(this)
+            .setItems(options.toTypedArray()) { _, which ->
+                when (options[which]) {
+                    "Copy" -> {
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("Message", msg.text))
+                        Toast.makeText(this, "Copied", Toast.LENGTH_SHORT).show()
+                    }
+                    "Edit" -> showEditMessageDialog(msg)
+                    "Save to Gallery" -> saveImageExplicitly(msg)
+                    "Delete for me" -> {
+                        store.deleteMessageForMe(msg.peerId, msg.id)
+                        chatAdapter.submitList(store.getMessages(msg.peerId))
+                    }
+                    "Delete for everyone" -> {
+                        store.markMessageDeletedForEveryone(msg.peerId, msg.id, byMe = true)
+                        chatAdapter.submitList(store.getMessages(msg.peerId))
+                        lifecycleScope.launch {
+                            relayService?.sendMessageDelete(msg.peerId, msg.id)
+                        }
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun showEditMessageDialog(msg: ChatMessage) {
+        val input = EditText(this).apply {
+            setText(msg.text)
+            setSelection(msg.text.length)
+            setPadding(48, 32, 48, 16)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Edit message")
+            .setView(input)
+            .setPositiveButton(R.string.save) { _, _ ->
+                val newText = input.text?.toString()?.trim().orEmpty()
+                if (newText.isNotEmpty() && newText != msg.text) {
+                    store.editMessage(msg.peerId, msg.id, newText)
+                    chatAdapter.submitList(store.getMessages(msg.peerId))
+                    lifecycleScope.launch {
+                        relayService?.sendMessageEdit(msg.peerId, msg.id, newText)
+                    }
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun saveImageExplicitly(msg: ChatMessage) {
+        val file = File(msg.attachmentPath)
+        if (!file.exists()) return
+        val name = msg.attachmentName.ifBlank { "photo_${msg.timestamp}.jpg" }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingSaveImage = file to name
+            legacySavePermLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else {
+            val ok = MediaSaveHelper.saveImageToGallery(this, file, name)
+            Toast.makeText(
+                this,
+                if (ok) "Saved to Gallery" else "Failed to save image",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
     }
 
     private fun closeChat() {
@@ -1426,6 +1705,7 @@ class MainActivity : AppCompatActivity() {
                     2 -> {
                         store.clearProfileAvatar()
                         renderProfileAvatar()
+                        relayService?.syncMyAvatarToAllPeersAsync()
                         Toast.makeText(this, "Profile photo removed", Toast.LENGTH_SHORT).show()
                     }
                 }
@@ -1465,6 +1745,7 @@ class MainActivity : AppCompatActivity() {
             }
             if (ok) {
                 renderProfileAvatar()
+                relayService?.syncMyAvatarToAllPeersAsync()
                 Toast.makeText(this@MainActivity, "Profile photo updated", Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(this@MainActivity, "Failed to update photo", Toast.LENGTH_SHORT).show()
@@ -1594,6 +1875,10 @@ class MainActivity : AppCompatActivity() {
 
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
+                R.id.action_view_contact -> {
+                    openContactInfoScreen()
+                    true
+                }
                 R.id.action_toggle_favorite -> {
                     store.toggleFavorite(peer.id)
                     currentPeer = store.getPeer(peer.id)
@@ -1708,6 +1993,27 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ==================== PERMISSIONS, BATTERY & AUTO-UPDATER ====================
+
+    private fun checkForAppUpdateManually() {
+        val currentVersion = runCatching {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0.0"
+        }.getOrDefault("1.0.0")
+        tvSettingUpdatesSub.text = "Checking for updates…"
+
+        lifecycleScope.launch {
+            val release = AppUpdater.checkForUpdate(currentVersion)
+            tvSettingUpdatesSub.text = "Current version: v$currentVersion"
+            if (release != null) {
+                showUpdateAvailableDialog(release)
+            } else {
+                Toast.makeText(
+                    this@MainActivity,
+                    "You're on the latest version (v$currentVersion)",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
 
     private fun checkForAppUpdateSilently() {
         if (updateCheckDone) return

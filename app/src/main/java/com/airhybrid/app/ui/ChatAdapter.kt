@@ -20,7 +20,7 @@ import java.util.Locale
 
 class ChatAdapter(
     private val onAttachmentClick: (ChatMessage) -> Unit,
-    private val onImageLongClick: (ChatMessage) -> Unit = {}
+    private val onMessageLongClick: (ChatMessage) -> Unit = {}
 ) : RecyclerView.Adapter<ChatAdapter.MessageViewHolder>() {
 
     private val items = mutableListOf<ChatMessage>()
@@ -98,9 +98,10 @@ class ChatAdapter(
                 tvDateChip.visibility = View.GONE
             }
 
-            tvTime.text = timeFormat.format(Date(msg.timestamp))
+            val timeLabel = timeFormat.format(Date(msg.timestamp))
+            tvTime.text = if (msg.edited && !msg.deleted) "edited • $timeLabel" else timeLabel
             if (ivDelivered != null) {
-                if (msg.isOutgoing) {
+                if (msg.isOutgoing && !msg.deleted) {
                     ivDelivered.visibility = View.VISIBLE
                     val tintColor = if (msg.delivered) R.color.wa_blue_tick else R.color.wa_text_secondary
                     ivDelivered.imageTintList =
@@ -113,7 +114,20 @@ class ChatAdapter(
             ivImage.visibility = View.GONE
             layoutChip.visibility = View.GONE
             tvText.visibility = View.GONE
+            tvText.alpha = if (msg.deleted) 0.65f else 1.0f
+            tvText.setTypeface(null, if (msg.deleted) android.graphics.Typeface.ITALIC else android.graphics.Typeface.NORMAL)
             itemView.setOnClickListener(null)
+            val longClickListener = View.OnLongClickListener {
+                onMessageLongClick(msg)
+                true
+            }
+            itemView.setOnLongClickListener(longClickListener)
+
+            if (msg.deleted) {
+                tvText.visibility = View.VISIBLE
+                tvText.text = msg.text.ifBlank { "This message was deleted" }
+                return
+            }
 
             when (msg.type) {
                 PacketType.IMAGE -> {
@@ -122,10 +136,7 @@ class ChatAdapter(
                         ivImage.visibility = View.VISIBLE
                         ivImage.setImageBitmap(bmp)
                         ivImage.setOnClickListener { onAttachmentClick(msg) }
-                        ivImage.setOnLongClickListener {
-                            onImageLongClick(msg)
-                            true
-                        }
+                        ivImage.setOnLongClickListener(longClickListener)
                     } else {
                         layoutChip.visibility = View.VISIBLE
                         ivIcon.setImageResource(R.drawable.ic_file)

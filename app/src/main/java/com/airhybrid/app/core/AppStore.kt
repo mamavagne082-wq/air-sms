@@ -66,6 +66,18 @@ class AppStore(context: Context) {
 
     fun getProfileAvatarFile(): File = File(appContext.filesDir, "profile_avatar.jpg")
 
+    fun savePeerAvatar(peerId: String, jpegBytes: ByteArray): File {
+        val dir = File(appContext.filesDir, "avatars").apply { mkdirs() }
+        val file = File(dir, "${peerId.replace(Regex("[^a-zA-Z0-9._-]"), "_")}.jpg")
+        file.writeBytes(jpegBytes)
+        return file
+    }
+
+    fun deletePeerAvatar(peerId: String) {
+        val file = File(File(appContext.filesDir, "avatars"), "${peerId.replace(Regex("[^a-zA-Z0-9._-]"), "_")}.jpg")
+        runCatching { file.delete() }
+    }
+
     fun clearProfileAvatar() {
         runCatching { getProfileAvatarFile().delete() }
         profileAvatarPath = ""
@@ -251,7 +263,8 @@ class AppStore(context: Context) {
                             isAccepted = obj.optBoolean("accepted", prefKey == KEY_PEERS),
                             lanIp = obj.optString("lanIp", ""),
                             meshEndpointId = obj.optString("meshId", ""),
-                            avatarPath = obj.optString("avatarPath", "")
+                            avatarPath = obj.optString("avatarPath", ""),
+                            nickname = obj.optString("nickname", "")
                         )
                     )
                 }
@@ -344,8 +357,73 @@ class AppStore(context: Context) {
             isAccepted = forceAccepted || base.isAccepted || update.isAccepted,
             lanIp = nextLanIp,
             meshEndpointId = nextMeshId,
-            avatarPath = update.avatarPath.ifBlank { base.avatarPath }
+            avatarPath = update.avatarPath.ifBlank { base.avatarPath },
+            nickname = update.nickname.ifBlank { base.nickname }
         )
+    }
+
+    @Synchronized
+    fun setPeerNickname(peerId: String, nickname: String) {
+        val clean = nickname.trim().take(32)
+        val peers = readPeerArray(KEY_PEERS).map {
+            if (it.id == peerId) it.copy(nickname = clean) else it
+        }
+        savePeers(peers)
+    }
+
+    @Synchronized
+    fun setPeerAvatarPath(peerId: String, avatarPath: String) {
+        val peers = readPeerArray(KEY_PEERS).map {
+            if (it.id == peerId) it.copy(avatarPath = avatarPath) else it
+        }
+        savePeers(peers)
+    }
+
+    @Synchronized
+    fun removeContact(peerId: String) {
+        clearChat(peerId)
+        val remaining = readPeerArray(KEY_PEERS).filterNot { it.id == peerId }
+        savePeers(remaining)
+    }
+
+    @Synchronized
+    fun editMessage(peerId: String, messageId: String, newText: String): Boolean {
+        var found = false
+        val updated = getMessages(peerId).map {
+            if (it.id == messageId && !it.deleted) {
+                found = true
+                it.copy(text = newText, edited = true)
+            } else it
+        }
+        if (found) saveMessages(peerId, updated)
+        return found
+    }
+
+    @Synchronized
+    fun deleteMessageForMe(peerId: String, messageId: String) {
+        val remaining = getMessages(peerId).filterNot { it.id == messageId }
+        saveMessages(peerId, remaining)
+    }
+
+    @Synchronized
+    fun markMessageDeletedForEveryone(peerId: String, messageId: String, byMe: Boolean): Boolean {
+        var found = false
+        val placeholder = if (byMe) "You deleted this message" else "This message was deleted"
+        val updated = getMessages(peerId).map {
+            if (it.id == messageId) {
+                found = true
+                it.copy(
+                    type = PacketType.TEXT,
+                    text = placeholder,
+                    attachmentPath = "",
+                    attachmentName = "",
+                    deleted = true,
+                    edited = false
+                )
+            } else it
+        }
+        if (found) saveMessages(peerId, updated)
+        return found
     }
 
     private fun saveKnownPeers(peers: List<Peer>) {
@@ -458,6 +536,7 @@ class AppStore(context: Context) {
                 put("lanIp", p.lanIp)
                 put("meshId", p.meshEndpointId)
                 put("avatarPath", p.avatarPath)
+                put("nickname", p.nickname)
             })
         }
         return arr.toString()

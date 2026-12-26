@@ -16,7 +16,10 @@ enum class PacketType {
     FILE,
     CALL_SIGNAL,
     ACK,
-    HANDSHAKE
+    HANDSHAKE,
+    AVATAR_SYNC,
+    MESSAGE_EDIT,
+    MESSAGE_DELETE
 }
 
 enum class AppTheme(val id: String, val label: String) {
@@ -128,8 +131,10 @@ data class Peer(
     val isAccepted: Boolean = false,
     val lanIp: String = "",
     val meshEndpointId: String = "",
-    val avatarPath: String = ""
+    val avatarPath: String = "",
+    val nickname: String = ""
 ) {
+    fun displayTitle(): String = nickname.ifBlank { name.ifBlank { username.ifBlank { id.take(8) } } }
     /**
      * Canonical unique identity key: lowercase @username > verified email > normalized name > device id.
      */
@@ -166,7 +171,9 @@ data class ChatMessage(
     val mimeType: String = "",
     val timestamp: Long = System.currentTimeMillis(),
     val routeMode: RouteMode = RouteMode.MESH,
-    val delivered: Boolean = false
+    val delivered: Boolean = false,
+    val edited: Boolean = false,
+    val deleted: Boolean = false
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -181,6 +188,8 @@ data class ChatMessage(
         put("timestamp", timestamp)
         put("routeMode", routeMode.name)
         put("delivered", delivered)
+        put("edited", edited)
+        put("deleted", deleted)
     }
 
     companion object {
@@ -198,7 +207,9 @@ data class ChatMessage(
                     mimeType = obj.optString("mimeType", ""),
                     timestamp = obj.optLong("timestamp", System.currentTimeMillis()),
                     routeMode = runCatching { RouteMode.valueOf(obj.getString("routeMode")) }.getOrDefault(RouteMode.MESH),
-                    delivered = obj.optBoolean("delivered", false)
+                    delivered = obj.optBoolean("delivered", false),
+                    edited = obj.optBoolean("edited", false),
+                    deleted = obj.optBoolean("deleted", false)
                 )
             } catch (_: Exception) {
                 null

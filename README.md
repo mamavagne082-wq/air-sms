@@ -34,7 +34,7 @@
 
 ## 📥 ডাউনলোড (APK)
 
-👉 **[ডাউনলোড করুন: AM Air sms Latest APK (v1.0.6)](https://github.com/mamavagne082-wq/air-sms/releases/latest)**
+👉 **[ডাউনলোড করুন: AM Air sms Latest APK (v1.0.7)](https://github.com/mamavagne082-wq/air-sms/releases/latest)**
 
 ---
 
