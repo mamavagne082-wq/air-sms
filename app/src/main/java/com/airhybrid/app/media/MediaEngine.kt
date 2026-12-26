@@ -106,6 +106,31 @@ class MediaEngine(private val context: Context) {
         runCatching { file?.delete() }
     }
 
+    private var currentPlaybackSpeed: Float = 1.0f
+
+    fun getPlaybackSpeed(): Float = currentPlaybackSpeed
+
+    fun cyclePlaybackSpeed(): Float {
+        currentPlaybackSpeed = when (currentPlaybackSpeed) {
+            1.0f -> 1.5f
+            1.5f -> 2.0f
+            else -> 1.0f
+        }
+        applyPlaybackSpeed(currentPlaybackSpeed)
+        return currentPlaybackSpeed
+    }
+
+    private fun applyPlaybackSpeed(speed: Float) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            runCatching {
+                val player = mediaPlayer ?: return
+                val params = player.playbackParams
+                params.speed = speed
+                player.playbackParams = params
+            }
+        }
+    }
+
     fun togglePlayVoiceNote(filePath: String, onCompleted: () -> Unit): Boolean {
         if (playingPath == filePath && mediaPlayer?.isPlaying == true) {
             stopPlayback()
@@ -124,6 +149,7 @@ class MediaEngine(private val context: Context) {
             }
             mediaPlayer = player
             playingPath = filePath
+            applyPlaybackSpeed(currentPlaybackSpeed)
             true
         } catch (_: Exception) {
             stopPlayback()

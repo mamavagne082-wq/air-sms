@@ -74,6 +74,121 @@ class AppStore private constructor(context: Context) {
             prefs.edit().putString(KEY_ABOUT, value.trim().take(60).ifEmpty { "Available" }).apply()
         }
 
+    var emojiStatus: String
+        get() = prefs.getString(KEY_EMOJI_STATUS, "🟢").orEmpty()
+        set(value) {
+            prefs.edit().putString(KEY_EMOJI_STATUS, value.take(4)).apply()
+        }
+
+    var accentBubbleHex: String
+        get() = prefs.getString(KEY_ACCENT_HEX, "").orEmpty()
+        set(value) {
+            prefs.edit().putString(KEY_ACCENT_HEX, value.trim()).apply()
+        }
+
+    var chatWallpaperId: String
+        get() = prefs.getString(KEY_WALLPAPER_ID, "doodle").orEmpty()
+        set(value) {
+            prefs.edit().putString(KEY_WALLPAPER_ID, value.trim()).apply()
+        }
+
+    var customWallpaperPath: String
+        get() = prefs.getString(KEY_WALLPAPER_PATH, "").orEmpty()
+        set(value) {
+            prefs.edit().putString(KEY_WALLPAPER_PATH, value.trim()).apply()
+        }
+
+    // --- Saved Messages (Telegram-style self-chat stored privately on-device) ---
+
+    fun getOrCreateSavedMessagesPeer(): Peer {
+        val existing = getPeerByAnyId(SAVED_MESSAGES_KEY)
+        if (existing != null) return existing
+        val selfPeer = Peer(
+            id = SAVED_MESSAGES_KEY,
+            name = "Saved Messages",
+            username = SAVED_MESSAGES_KEY,
+            lastSeen = System.currentTimeMillis(),
+            route = RouteMode.ONLINE,
+            isFavorite = true,
+            isAccepted = true,
+            emojiStatus = "🔖"
+        )
+        upsertPeer(selfPeer)
+        return selfPeer
+    }
+
+    // --- 24h Messenger-Style Notes (Online only) ---
+
+    @Synchronized
+    fun getActiveNotes(): List<NoteEntry> {
+        val raw = prefs.getString(KEY_NOTES, null) ?: return emptyList()
+        val list = runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    NoteEntry.fromJson(arr.getJSONObject(i))?.let { if (!it.isExpired()) add(it) }
+                }
+            }
+        }.getOrDefault(emptyList())
+        return list.sortedByDescending { it.createdAt }
+    }
+
+    @Synchronized
+    fun upsertNote(note: NoteEntry) {
+        val list = getActiveNotes().filterNot { it.peerKey == note.peerKey }.toMutableList()
+        list.add(0, note)
+        saveNotes(list)
+    }
+
+    @Synchronized
+    fun deleteMyNote() {
+        val remaining = getActiveNotes().filterNot { it.isMine }
+        saveNotes(remaining)
+    }
+
+    private fun saveNotes(list: List<NoteEntry>) {
+        val arr = JSONArray()
+        list.take(50).forEach { arr.put(it.toJson()) }
+        prefs.edit().putString(KEY_NOTES, arr.toString()).apply()
+        sharedNotesFlow.value = list
+    }
+
+    // --- 24h WhatsApp/Telegram-Style Stories (Online only) ---
+
+    @Synchronized
+    fun getActiveStories(): List<StoryEntry> {
+        val raw = prefs.getString(KEY_STORIES, null) ?: return emptyList()
+        val list = runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    StoryEntry.fromJson(arr.getJSONObject(i))?.let { if (!it.isExpired()) add(it) }
+                }
+            }
+        }.getOrDefault(emptyList())
+        return list.sortedByDescending { it.createdAt }
+    }
+
+    @Synchronized
+    fun upsertStory(story: StoryEntry) {
+        val list = getActiveStories().filterNot { it.id == story.id }.toMutableList()
+        list.add(0, story)
+        saveStories(list)
+    }
+
+    @Synchronized
+    fun deleteStory(storyId: String) {
+        val remaining = getActiveStories().filterNot { it.id == storyId }
+        saveStories(remaining)
+    }
+
+    private fun saveStories(list: List<StoryEntry>) {
+        val arr = JSONArray()
+        list.take(50).forEach { arr.put(it.toJson()) }
+        prefs.edit().putString(KEY_STORIES, arr.toString()).apply()
+        sharedStoriesFlow.value = list
+    }
+
     var profileAvatarPath: String
         get() = prefs.getString(KEY_AVATAR_PATH, "").orEmpty()
         set(value) {
@@ -146,6 +261,8 @@ class AppStore private constructor(context: Context) {
     val peersFlow: StateFlow<List<Peer>> = sharedPeersFlow.asStateFlow()
     val incomingRequestsFlow: StateFlow<List<FriendRequestEntry>> = sharedIncomingReqFlow.asStateFlow()
     val outgoingRequestsFlow: StateFlow<List<FriendRequestEntry>> = sharedOutgoingReqFlow.asStateFlow()
+    val notesFlow: StateFlow<List<NoteEntry>> = sharedNotesFlow.asStateFlow()
+    val storiesFlow: StateFlow<List<StoryEntry>> = sharedStoriesFlow.asStateFlow()
 
     fun messagesFlow(peerIdOrKey: String): StateFlow<List<ChatMessage>> {
         val convKey = resolveConversationKey(peerIdOrKey)
@@ -509,6 +626,8 @@ class AppStore private constructor(context: Context) {
     private fun hydrateRequestFlows() {
         sharedIncomingReqFlow.value = readRequestArray(KEY_INCOMING_REQUESTS)
         sharedOutgoingReqFlow.value = readRequestArray(KEY_OUTGOING_REQUESTS)
+        sharedNotesFlow.value = getActiveNotes()
+        sharedStoriesFlow.value = getActiveStories()
     }
 
     @Synchronized
@@ -640,7 +759,10 @@ class AppStore private constructor(context: Context) {
                         lanIp = obj.optString("lanIp", ""),
                         meshEndpointId = obj.optString("meshId", ""),
                         avatarPath = obj.optString("avatarPath", ""),
-                        nickname = obj.optString("nickname", "")
+                        nickname = obj.optString("nickname", ""),
+                        emojiStatus = obj.optString("emojiStatus", ""),
+                        accentHex = obj.optString("accentHex", ""),
+                        bio = obj.optString("bio", "")
                     )
                     val convKey = p.canonicalConversationKey()
                     add(p.copy(isBlocked = blocked.contains(id) || blocked.contains(convKey)))
@@ -765,7 +887,10 @@ class AppStore private constructor(context: Context) {
             lanIp = nextLanIp,
             meshEndpointId = nextMeshId,
             avatarPath = update.avatarPath.ifBlank { base.avatarPath },
-            nickname = update.nickname.ifBlank { base.nickname }
+            nickname = update.nickname.ifBlank { base.nickname },
+            emojiStatus = update.emojiStatus.ifBlank { base.emojiStatus },
+            accentHex = update.accentHex.ifBlank { base.accentHex },
+            bio = update.bio.ifBlank { base.bio }
         )
     }
 
@@ -991,6 +1116,9 @@ class AppStore private constructor(context: Context) {
                 put("meshId", p.meshEndpointId)
                 put("avatarPath", p.avatarPath)
                 put("nickname", p.nickname)
+                put("emojiStatus", p.emojiStatus)
+                put("accentHex", p.accentHex)
+                put("bio", p.bio)
             })
         }
         return arr.toString()
@@ -1084,7 +1212,9 @@ class AppStore private constructor(context: Context) {
         val convKey = resolveConversationKey(peerIdOrKey)
         var changed = false
         val updated = readMessagesDirect(convKey).map {
-            if (it.id == messageId && (!it.delivered || it.deliveryStatus != MessageStatus.DELIVERED)) {
+            if (it.id == messageId && it.deliveryStatus != MessageStatus.READ &&
+                (!it.delivered || it.deliveryStatus != MessageStatus.DELIVERED)
+            ) {
                 changed = true
                 it.copy(delivered = true, deliveryStatus = MessageStatus.DELIVERED)
             } else it
@@ -1096,18 +1226,88 @@ class AppStore private constructor(context: Context) {
     }
 
     @Synchronized
+    fun markOutgoingMessagesRead(peerIdOrKey: String) {
+        val convKey = resolveConversationKey(peerIdOrKey)
+        var changed = false
+        val updated = readMessagesDirect(convKey).map {
+            if (it.isOutgoing && !it.deleted && it.deliveryStatus != MessageStatus.READ) {
+                changed = true
+                it.copy(delivered = true, deliveryStatus = MessageStatus.READ)
+            } else it
+        }
+        if (changed) {
+            saveMessages(convKey, updated)
+            refreshPeerPreviewFromMessages(convKey, updated)
+        }
+    }
+
+    @Synchronized
+    fun setMessageReaction(peerIdOrKey: String, messageId: String, emoji: String): Boolean {
+        val convKey = resolveConversationKey(peerIdOrKey)
+        var changed = false
+        val updated = readMessagesDirect(convKey).map {
+            if (it.id == messageId && !it.deleted) {
+                changed = true
+                it.copy(reaction = emoji.take(8))
+            } else it
+        }
+        if (changed) saveMessages(convKey, updated)
+        return changed
+    }
+
+    @Synchronized
+    fun togglePinMessage(peerIdOrKey: String, messageId: String): ChatMessage? {
+        val convKey = resolveConversationKey(peerIdOrKey)
+        val current = readMessagesDirect(convKey)
+        val target = current.firstOrNull { it.id == messageId && !it.deleted } ?: return null
+        val nextPinState = !target.isPinned
+        val updated = current.map {
+            when {
+                it.id == messageId -> it.copy(isPinned = nextPinState)
+                nextPinState && it.isPinned -> it.copy(isPinned = false)
+                else -> it
+            }
+        }
+        saveMessages(convKey, updated)
+        return if (nextPinState) target.copy(isPinned = true) else null
+    }
+
+    @Synchronized
+    fun getPinnedMessage(peerIdOrKey: String): ChatMessage? {
+        val convKey = resolveConversationKey(peerIdOrKey)
+        return readMessagesDirect(convKey).lastOrNull { it.isPinned && !it.deleted }
+    }
+
+    @Synchronized
+    fun setMessageTranscript(peerIdOrKey: String, messageId: String, transcript: String) {
+        val convKey = resolveConversationKey(peerIdOrKey)
+        val updated = readMessagesDirect(convKey).map {
+            if (it.id == messageId) it.copy(transcript = transcript.trim()) else it
+        }
+        saveMessages(convKey, updated)
+    }
+
+    @Synchronized
     fun updateMessageStatus(peerIdOrKey: String, messageId: String, status: MessageStatus, routeMode: RouteMode? = null) {
         val convKey = resolveConversationKey(peerIdOrKey)
         var changed = false
         val updated = readMessagesDirect(convKey).map {
             if (it.id == messageId) {
-                val nextStatus = if (it.deliveryStatus == MessageStatus.DELIVERED) MessageStatus.DELIVERED else status
+                val rank = { s: MessageStatus ->
+                    when (s) {
+                        MessageStatus.READ -> 3
+                        MessageStatus.DELIVERED -> 2
+                        MessageStatus.SENT -> 1
+                        MessageStatus.PENDING -> 0
+                    }
+                }
+                val nextStatus = if (rank(it.deliveryStatus) > rank(status)) it.deliveryStatus else status
                 val nextRoute = routeMode ?: it.routeMode
                 if (nextStatus != it.deliveryStatus || nextRoute != it.routeMode) {
                     changed = true
                 }
                 it.copy(
-                    delivered = nextStatus == MessageStatus.DELIVERED,
+                    delivered = nextStatus == MessageStatus.DELIVERED || nextStatus == MessageStatus.READ,
                     deliveryStatus = nextStatus,
                     routeMode = nextRoute
                 )
@@ -1212,6 +1412,16 @@ class AppStore private constructor(context: Context) {
 
         private const val KEY_INCOMING_REQUESTS = "incoming_friend_requests"
         private const val KEY_OUTGOING_REQUESTS = "outgoing_friend_requests"
+        private const val KEY_EMOJI_STATUS = "emoji_status"
+        private const val KEY_ACCENT_HEX = "accent_bubble_hex"
+        private const val KEY_WALLPAPER_ID = "chat_wallpaper_id"
+        private const val KEY_WALLPAPER_PATH = "custom_wallpaper_path"
+        private const val KEY_NOTES = "notes_24h"
+        private const val KEY_STORIES = "stories_24h"
+        const val SAVED_MESSAGES_KEY = "saved_messages"
+
+        private val sharedNotesFlow = MutableStateFlow<List<NoteEntry>>(emptyList())
+        private val sharedStoriesFlow = MutableStateFlow<List<StoryEntry>>(emptyList())
 
         fun getInstance(context: Context): AppStore {
             return instance ?: synchronized(this) {

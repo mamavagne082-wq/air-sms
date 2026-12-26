@@ -331,7 +331,8 @@ class AutoRoutingEngine(
                 }
             }
 
-            // Store compact SMS / ACK / Voice in DTN buffer for epidemic multi-hop forwarding
+            // Store compact SMS / ACK / Voice in DTN buffer for epidemic multi-hop forwarding.
+            // STRICT RULE: Never store Notes, Stories, Typing, Reactions, or Read Receipts in DTN!
             if (packet.type == PacketType.TEXT ||
                 packet.type == PacketType.ACK ||
                 packet.type == PacketType.FILE_CHUNK
@@ -342,6 +343,69 @@ class AutoRoutingEngine(
             _activeRoute.value = computeBestRoute()
             DispatchResult(mode, sent)
         }
+
+    /**
+     * Online-only lightweight dispatch for 24h Notes & Stories.
+     * STRICT RULE: NEVER broadcasts over Nearby P2P_CLUSTER, Wi-Fi Direct, or DTN relayBuffer.
+     */
+    suspend fun sendOnlineOnlyControl(
+        receiverId: String,
+        type: PacketType,
+        plainText: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!networkMonitor.hasInternet()) return@withContext false
+        val encrypted = CryptoManager.encrypt(plainText, keyProvider(receiverId, ""))
+        val packet = HybridPacket(
+            senderId = localDeviceId,
+            receiverId = receiverId,
+            encryptedPayload = encrypted,
+            ttl = 1,
+            type = type,
+            senderName = localDisplayName(),
+            senderUsername = localUsername(),
+            senderEmail = localEmail(),
+            senderUserId = localUserId(),
+            senderPublicKey = localPublicKey
+        )
+        markSeen(packet.messageId)
+        onlineTransport.sendViaWebSocketOnly(packet) || onlineTransport.sendHttpFallbackOnly(packet)
+    }
+
+    /**
+     * Direct ephemeral control event (TYPING / READ_RECEIPT / MSG_REACTION / PIN_MESSAGE).
+     * Never persisted into DTN relayBuffer so offline multi-hop stays ultra-fast.
+     */
+    suspend fun sendDirectEphemeralControl(
+        receiverId: String,
+        type: PacketType,
+        plainText: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        val encrypted = CryptoManager.encrypt(plainText, keyProvider(receiverId, ""))
+        val packet = HybridPacket(
+            senderId = localDeviceId,
+            receiverId = receiverId,
+            encryptedPayload = encrypted,
+            ttl = 2,
+            type = type,
+            senderName = localDisplayName(),
+            senderUsername = localUsername(),
+            senderEmail = localEmail(),
+            senderUserId = localUserId(),
+            senderPublicKey = localPublicKey
+        )
+        markSeen(packet.messageId)
+        var sent = false
+        if (networkMonitor.hasInternet() && onlineTransport.isConnected()) {
+            sent = runCatching { onlineTransport.sendViaWebSocketOnly(packet) }.getOrDefault(false)
+        }
+        if (!sent && networkMonitor.isConnectedToWifiRouter() && lanTransport.isPeerReachable(receiverId)) {
+            sent = runCatching { lanTransport.send(packet) }.getOrDefault(false)
+        }
+        if (!sent && nearbyMeshTransport.hasConnectedPeers()) {
+            sent = runCatching { nearbyMeshTransport.sendPacket(packet) }.getOrDefault(false)
+        }
+        sent
+    }
 
     fun onIncomingPacket(packet: HybridPacket, sourceRoute: RouteMode) {
         if (!markSeen(packet.messageId)) return
@@ -389,7 +453,14 @@ class AutoRoutingEngine(
                 onBlindRelayPacket(packet.nextHop())
             }
         } else {
-            // BLIND RELAY: store encrypted packet in hidden DTN buffer (48h) & forward if ttl > 0
+            // BLIND RELAY: Never buffer Notes/Stories/Typing/Ephemeral events on relay phones!
+            if (packet.type == PacketType.NOTE_SYNC ||
+                packet.type == PacketType.STORY_SYNC ||
+                packet.type == PacketType.TYPING ||
+                packet.type == PacketType.READ_RECEIPT
+            ) {
+                return
+            }
             val next = packet.nextHop()
             dtnBuffer.put(next)
             if (packet.ttl > 1) {

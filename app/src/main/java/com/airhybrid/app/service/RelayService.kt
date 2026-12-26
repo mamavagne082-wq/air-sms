@@ -135,6 +135,27 @@ class RelayService : Service() {
     private val _activeCall = kotlinx.coroutines.flow.MutableStateFlow<ActiveCallState?>(null)
     val activeCall: StateFlow<ActiveCallState?> = _activeCall
 
+    private val _typingPeers = kotlinx.coroutines.flow.MutableStateFlow<Map<String, Boolean>>(emptyMap())
+    val typingPeers: StateFlow<Map<String, Boolean>> = _typingPeers
+    private val typingTimeoutJobs = ConcurrentHashMap<String, Job>()
+
+    private fun setPeerTyping(convKey: String, typing: Boolean) {
+        typingTimeoutJobs.remove(convKey)?.cancel()
+        val next = _typingPeers.value.toMutableMap()
+        if (typing) {
+            next[convKey] = true
+            typingTimeoutJobs[convKey] = serviceScope.launch {
+                delay(4000L)
+                val cleaned = _typingPeers.value.toMutableMap()
+                cleaned.remove(convKey)
+                _typingPeers.value = cleaned
+            }
+        } else {
+            next.remove(convKey)
+        }
+        _typingPeers.value = next
+    }
+
     fun setActiveCall(state: ActiveCallState?) {
         _activeCall.value = state
     }
@@ -451,9 +472,14 @@ class RelayService : Service() {
         meshTransport.connectToPeerAddress(address)
     }
 
-    suspend fun sendText(peerIdOrKey: String, text: String): ChatMessage {
+    suspend fun sendText(
+        peerIdOrKey: String,
+        text: String,
+        replyToMsgId: String = "",
+        replyToPreview: String = ""
+    ): ChatMessage {
         val convKey = store.resolveConversationKey(peerIdOrKey)
-        val targetWireId = store.getPeerByAnyId(convKey)?.id ?: peerIdOrKey
+        val isSaved = convKey == AppStore.SAVED_MESSAGES_KEY
         val messageId = java.util.UUID.randomUUID().toString()
         val initialMessage = ChatMessage(
             id = messageId,
@@ -463,13 +489,16 @@ class RelayService : Service() {
             type = PacketType.TEXT,
             text = text,
             timestamp = System.currentTimeMillis(),
-            routeMode = routingEngine.activeRoute.value,
-            delivered = false,
-            deliveryStatus = MessageStatus.PENDING
+            routeMode = if (isSaved) RouteMode.ONLINE else routingEngine.activeRoute.value,
+            delivered = isSaved,
+            deliveryStatus = if (isSaved) MessageStatus.READ else MessageStatus.PENDING,
+            replyToMsgId = replyToMsgId,
+            replyToPreview = replyToPreview
         )
-        // Persist & emit to UI StateFlow immediately (<5ms feedback)
         store.appendMessage(initialMessage)
+        if (isSaved) return initialMessage
 
+        val targetWireId = store.getPeerByAnyId(convKey)?.id ?: peerIdOrKey
         val result = routingEngine.sendMessageWithResult(
             messageId = messageId,
             senderId = store.deviceId,
@@ -483,6 +512,72 @@ class RelayService : Service() {
             store.updateMessageStatus(convKey, messageId, finalStatus, result.route)
         }
         return initialMessage.copy(routeMode = result.route, deliveryStatus = finalStatus)
+    }
+
+    fun sendReadReceiptAsync(peerIdOrKey: String) {
+        val convKey = store.resolveConversationKey(peerIdOrKey)
+        if (convKey == AppStore.SAVED_MESSAGES_KEY) return
+        val targetWireId = store.getPeerByAnyId(convKey)?.id ?: peerIdOrKey
+        serviceScope.launch {
+            val payload = org.json.JSONObject().apply { put("convKey", convKey); put("ts", System.currentTimeMillis()) }.toString()
+            routingEngine.sendDirectEphemeralControl(targetWireId, PacketType.READ_RECEIPT, payload)
+        }
+    }
+
+    fun sendTypingAsync(peerIdOrKey: String, isTyping: Boolean) {
+        val convKey = store.resolveConversationKey(peerIdOrKey)
+        if (convKey == AppStore.SAVED_MESSAGES_KEY) return
+        val targetWireId = store.getPeerByAnyId(convKey)?.id ?: peerIdOrKey
+        serviceScope.launch {
+            val payload = org.json.JSONObject().apply { put("typing", isTyping) }.toString()
+            routingEngine.sendDirectEphemeralControl(targetWireId, PacketType.TYPING, payload)
+        }
+    }
+
+    fun sendReactionAsync(peerIdOrKey: String, messageId: String, emoji: String) {
+        val convKey = store.resolveConversationKey(peerIdOrKey)
+        if (convKey == AppStore.SAVED_MESSAGES_KEY) return
+        val targetWireId = store.getPeerByAnyId(convKey)?.id ?: peerIdOrKey
+        serviceScope.launch {
+            val payload = org.json.JSONObject().apply {
+                put("msgId", messageId)
+                put("emoji", emoji)
+            }.toString()
+            routingEngine.sendDirectEphemeralControl(targetWireId, PacketType.MSG_REACTION, payload)
+        }
+    }
+
+    fun sendPinMessageAsync(peerIdOrKey: String, messageId: String, pinned: Boolean) {
+        val convKey = store.resolveConversationKey(peerIdOrKey)
+        if (convKey == AppStore.SAVED_MESSAGES_KEY) return
+        val targetWireId = store.getPeerByAnyId(convKey)?.id ?: peerIdOrKey
+        serviceScope.launch {
+            val payload = org.json.JSONObject().apply {
+                put("msgId", messageId)
+                put("pinned", pinned)
+            }.toString()
+            routingEngine.sendDirectEphemeralControl(targetWireId, PacketType.PIN_MESSAGE, payload)
+        }
+    }
+
+    suspend fun broadcastNoteOnlineOnly(note: com.airhybrid.app.core.NoteEntry): Boolean {
+        if (!networkMonitor.hasInternet()) return false
+        val json = note.toJson().toString()
+        var sentAny = false
+        store.getPeers().filter { it.id != AppStore.SAVED_MESSAGES_KEY }.forEach { peer ->
+            if (routingEngine.sendOnlineOnlyControl(peer.id, PacketType.NOTE_SYNC, json)) sentAny = true
+        }
+        return sentAny
+    }
+
+    suspend fun broadcastStoryOnlineOnly(story: com.airhybrid.app.core.StoryEntry): Boolean {
+        if (!networkMonitor.hasInternet()) return false
+        val json = story.toJson().toString()
+        var sentAny = false
+        store.getPeers().filter { it.id != AppStore.SAVED_MESSAGES_KEY }.forEach { peer ->
+            if (routingEngine.sendOnlineOnlyControl(peer.id, PacketType.STORY_SYNC, json)) sentAny = true
+        }
+        return sentAny
     }
 
     suspend fun sendMessageEdit(peerIdOrKey: String, messageId: String, newText: String) {
@@ -912,6 +1007,48 @@ class RelayService : Service() {
             PacketType.FRIEND_REJECT -> {
                 store.removeOutgoingRequest(convKey)
                 store.removeIncomingRequest(convKey)
+            }
+
+            PacketType.READ_RECEIPT -> {
+                store.markOutgoingMessagesRead(convKey)
+            }
+
+            PacketType.TYPING -> {
+                val obj = runCatching { org.json.JSONObject(String(decryptedBytes, Charsets.UTF_8)) }.getOrNull()
+                setPeerTyping(convKey, obj?.optBoolean("typing", false) == true)
+            }
+
+            PacketType.MSG_REACTION -> {
+                val obj = runCatching { org.json.JSONObject(String(decryptedBytes, Charsets.UTF_8)) }.getOrNull()
+                val msgId = obj?.optString("msgId").orEmpty()
+                val emoji = obj?.optString("emoji").orEmpty()
+                if (msgId.isNotEmpty()) {
+                    store.setMessageReaction(convKey, msgId, emoji)
+                }
+            }
+
+            PacketType.PIN_MESSAGE -> {
+                val obj = runCatching { org.json.JSONObject(String(decryptedBytes, Charsets.UTF_8)) }.getOrNull()
+                val msgId = obj?.optString("msgId").orEmpty()
+                if (msgId.isNotEmpty()) {
+                    store.togglePinMessage(convKey, msgId)
+                }
+            }
+
+            PacketType.NOTE_SYNC -> {
+                val obj = runCatching { org.json.JSONObject(String(decryptedBytes, Charsets.UTF_8)) }.getOrNull()
+                val note = obj?.let { com.airhybrid.app.core.NoteEntry.fromJson(it) }
+                if (note != null && !note.isExpired()) {
+                    store.upsertNote(note.copy(peerKey = convKey, isMine = false, avatarPath = peer.avatarPath))
+                }
+            }
+
+            PacketType.STORY_SYNC -> {
+                val obj = runCatching { org.json.JSONObject(String(decryptedBytes, Charsets.UTF_8)) }.getOrNull()
+                val story = obj?.let { com.airhybrid.app.core.StoryEntry.fromJson(it) }
+                if (story != null && !story.isExpired()) {
+                    store.upsertStory(story.copy(peerKey = convKey, isMine = false))
+                }
             }
 
             PacketType.CALL_SIGNAL -> {

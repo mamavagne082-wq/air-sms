@@ -11,8 +11,8 @@ android {
         applicationId = "com.airhybrid.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 230
-        versionName = "2.3.0"
+        versionCode = 240
+        versionName = "2.4.0"
 
         vectorDrawables {
             useSupportLibrary = true

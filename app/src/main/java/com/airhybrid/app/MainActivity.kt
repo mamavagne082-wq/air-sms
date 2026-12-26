@@ -27,6 +27,7 @@ import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.util.Patterns
+import android.view.HapticFeedbackConstants
 import android.view.LayoutInflater
 import android.view.View
 import android.widget.EditText
@@ -42,6 +43,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.airhybrid.app.core.AppStore
@@ -51,17 +53,20 @@ import com.airhybrid.app.core.CallLogEntry
 import com.airhybrid.app.core.ChatMessage
 import com.airhybrid.app.core.CryptoManager
 import com.airhybrid.app.core.MediaSaveHelper
+import com.airhybrid.app.core.NoteEntry
 import com.airhybrid.app.core.OtpAuthManager
 import com.airhybrid.app.core.PacketType
 import com.airhybrid.app.core.Peer
 import com.airhybrid.app.core.QrHelper
 import com.airhybrid.app.core.ReleaseInfo
 import com.airhybrid.app.core.RouteMode
+import com.airhybrid.app.core.StoryEntry
 import com.airhybrid.app.core.UpdateCheckResult
 import com.airhybrid.app.media.MediaEngine
 import com.airhybrid.app.service.RelayService
 import com.airhybrid.app.ui.ChatAdapter
 import com.airhybrid.app.ui.FriendRequestAdapter
+import com.airhybrid.app.ui.NoteAdapter
 import com.airhybrid.app.ui.PeerAdapter
 import com.airhybrid.app.ui.ThemeManager
 import kotlinx.coroutines.Dispatchers
@@ -78,7 +83,7 @@ import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
-    private enum class ChatFilter { ALL, UNREAD, FAVORITES, GROUPS }
+    private enum class ChatFilter { ALL, UNREAD, ONLINE, MESH, FAVORITES, GROUPS }
     private enum class HomeTab { CHATS, UPDATES, REQUESTS, CALLS }
 
     private lateinit var store: AppStore
@@ -146,14 +151,32 @@ class MainActivity : AppCompatActivity() {
     private var updateCheckInFlight = false
     private lateinit var chipAll: TextView
     private lateinit var chipUnread: TextView
+    private lateinit var chipOnline: TextView
+    private lateinit var chipMesh: TextView
     private lateinit var chipFavorites: TextView
     private lateinit var chipGroups: TextView
+    private lateinit var rvNotesStrip: RecyclerView
+    private lateinit var noteAdapter: NoteAdapter
+    private lateinit var tvStoriesList: TextView
     private lateinit var tvCallLogsContent: TextView
     private lateinit var tvMyStatusAvatar: TextView
     private lateinit var tvMyStatusText: TextView
 
     // Chat views
     private lateinit var rvMessages: RecyclerView
+    private lateinit var layoutPinnedBanner: View
+    private lateinit var tvPinnedText: TextView
+    private lateinit var layoutQuickWave: View
+    private lateinit var layoutTypingIndicator: View
+    private lateinit var tvTypingDot1: TextView
+    private lateinit var tvTypingDot2: TextView
+    private lateinit var tvTypingDot3: TextView
+    private lateinit var layoutReplyBar: View
+    private lateinit var tvReplyBarText: TextView
+    private var pendingReplyMsg: ChatMessage? = null
+    private var typingDotJob: Job? = null
+    private var lastTypingSentMs = 0L
+    private var pendingTranscribeMsg: ChatMessage? = null
     private lateinit var tvChatAvatar: TextView
     private lateinit var ivChatAvatar: android.widget.ImageView
     private lateinit var tvChatPeerName: TextView
@@ -209,9 +232,49 @@ class MainActivity : AppCompatActivity() {
     private var peersFlowJob: Job? = null
     private var isRecordingVoice = false
     private var recordingTimerJob: Job? = null
-    private var updateCheckDone = false
     private var radioPromptedOnce = false
     private var pendingUpdateApk: File? = null
+
+    private val storyViewerLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val peerKey = result.data?.getStringExtra(StoryViewerActivity.EXTRA_REPLY_PEER_KEY).orEmpty()
+            val text = result.data?.getStringExtra(StoryViewerActivity.EXTRA_REPLY_TEXT).orEmpty()
+            if (peerKey.isNotBlank() && text.isNotBlank()) {
+                val svc = relayService
+                if (svc != null) {
+                    lifecycleScope.launch { svc.sendText(peerKey, text) }
+                }
+            }
+        }
+    }
+
+    private val storyPhotoLauncher = registerForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) postPhotoStoryFromUri(uri)
+    }
+
+    private val customWallpaperLauncher = registerForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) saveCustomWallpaperFromUri(uri)
+    }
+
+    private val transcribeLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val msg = pendingTranscribeMsg
+        pendingTranscribeMsg = null
+        if (result.resultCode == Activity.RESULT_OK && msg != null) {
+            val matches = result.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)
+            val text = matches?.firstOrNull().orEmpty()
+            if (text.isNotBlank()) {
+                store.setMessageTranscript(msg.peerId, msg.id, "“$text”")
+            }
+        }
+    }
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
@@ -421,6 +484,40 @@ class MainActivity : AppCompatActivity() {
                 layoutSentRequestsSection.visibility = if (list.isEmpty()) View.GONE else View.VISIBLE
             }
         }
+        lifecycleScope.launch {
+            store.notesFlow.collect { renderNotesStrip(it) }
+        }
+        lifecycleScope.launch {
+            store.storiesFlow.collect { renderStoriesList(it) }
+        }
+    }
+
+    private fun renderNotesStrip(notes: List<NoteEntry>) {
+        val myNote = notes.firstOrNull { it.isMine }
+        val others = notes.filterNot { it.isMine }
+        noteAdapter.submit(
+            myName = store.displayName,
+            myEmojiStatus = store.emojiStatus,
+            myAvatar = store.profileAvatarPath,
+            myNote = myNote,
+            otherNotes = others
+        )
+    }
+
+    private fun renderStoriesList(stories: List<StoryEntry>) {
+        if (stories.isEmpty()) {
+            tvStoriesList.text = "No stories yet. Share a 24h photo or text story while online."
+            return
+        }
+        tvStoriesList.text = stories.joinToString("\n\n") { s ->
+            val who = if (s.isMine) "My Story" else s.authorName
+            val kind = if (s.imagePath.isNotBlank()) "📷 Photo" else "✍ Text"
+            "•  $who  —  $kind\n    ${s.text.take(40).ifBlank { "Tap to view" }}"
+        }
+        tvStoriesList.setOnClickListener {
+            val first = stories.firstOrNull() ?: return@setOnClickListener
+            storyViewerLauncher.launch(StoryViewerActivity.createIntent(this, first.id))
+        }
     }
 
     override fun onStart() {
@@ -528,13 +625,26 @@ class MainActivity : AppCompatActivity() {
 
         chipAll = findViewById(R.id.chipAll)
         chipUnread = findViewById(R.id.chipUnread)
+        chipOnline = findViewById(R.id.chipOnline)
+        chipMesh = findViewById(R.id.chipMesh)
         chipFavorites = findViewById(R.id.chipFavorites)
         chipGroups = findViewById(R.id.chipGroups)
+        rvNotesStrip = findViewById(R.id.rvNotesStrip)
+        tvStoriesList = findViewById(R.id.tvStoriesList)
         tvCallLogsContent = findViewById(R.id.tvCallLogsContent)
         tvMyStatusAvatar = findViewById(R.id.tvMyStatusAvatar)
         tvMyStatusText = findViewById(R.id.tvMyStatusText)
 
         rvMessages = findViewById(R.id.rvMessages)
+        layoutPinnedBanner = findViewById(R.id.layoutPinnedBanner)
+        tvPinnedText = findViewById(R.id.tvPinnedText)
+        layoutQuickWave = findViewById(R.id.layoutQuickWave)
+        layoutTypingIndicator = findViewById(R.id.layoutTypingIndicator)
+        tvTypingDot1 = findViewById(R.id.tvTypingDot1)
+        tvTypingDot2 = findViewById(R.id.tvTypingDot2)
+        tvTypingDot3 = findViewById(R.id.tvTypingDot3)
+        layoutReplyBar = findViewById(R.id.layoutReplyBar)
+        tvReplyBarText = findViewById(R.id.tvReplyBarText)
         tvChatAvatar = findViewById(R.id.tvChatAvatar)
         ivChatAvatar = findViewById(R.id.ivChatAvatar)
         tvChatPeerName = findViewById(R.id.tvChatPeerName)
@@ -645,11 +755,51 @@ class MainActivity : AppCompatActivity() {
 
         chatAdapter = ChatAdapter(
             onAttachmentClick = { msg -> handleAttachmentClick(msg) },
-            onMessageLongClick = { msg -> showMessageActionsMenu(msg) }
+            onMessageLongClick = { msg ->
+                rvMessages.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                showMessageActionsMenu(msg)
+            },
+            onVoiceSpeedClick = { mediaEngine.cyclePlaybackSpeed() },
+            onTranscribeClick = { msg -> startVoiceTranscription(msg) }
         )
+        if (store.accentBubbleHex.isNotBlank()) {
+            chatAdapter.setBubbleAccentColor(store.accentBubbleHex)
+        }
         val lm = LinearLayoutManager(this).apply { stackFromEnd = true }
         rvMessages.layoutManager = lm
         rvMessages.adapter = chatAdapter
+
+        // Telegram-style Swipe-to-Reply with haptic tick
+        ItemTouchHelper(object : ItemTouchHelper.SimpleCallback(0, ItemTouchHelper.RIGHT) {
+            override fun onMove(rv: RecyclerView, vh: RecyclerView.ViewHolder, target: RecyclerView.ViewHolder) = false
+            override fun onSwiped(vh: RecyclerView.ViewHolder, direction: Int) {
+                val pos = vh.adapterPosition
+                val msg = chatAdapter.getItemAt(pos)
+                chatAdapter.notifyItemChanged(pos)
+                if (msg != null && !msg.deleted) {
+                    rvMessages.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    startReplyingTo(msg)
+                }
+            }
+        }).attachToRecyclerView(rvMessages)
+
+        noteAdapter = NoteAdapter(
+            onMyNoteClick = { showMyNoteDialog() },
+            onPeerNoteClick = { note ->
+                AlertDialog.Builder(this)
+                    .setTitle("${note.authorName}'s Note")
+                    .setMessage(note.text)
+                    .setPositiveButton("Message") { _, _ ->
+                        store.getPeerByAnyId(note.peerKey)?.let { openChat(it) }
+                    }
+                    .setNegativeButton("Close", null)
+                    .show()
+            }
+        )
+        rvNotesStrip.layoutManager = LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
+        rvNotesStrip.adapter = noteAdapter
+        renderNotesStrip(store.getActiveNotes())
+        renderStoriesList(store.getActiveStories())
     }
 
     private fun setupListeners() {
@@ -687,9 +837,35 @@ class MainActivity : AppCompatActivity() {
         // --- Filter Chips ---
         chipAll.setOnClickListener { selectFilter(ChatFilter.ALL) }
         chipUnread.setOnClickListener { selectFilter(ChatFilter.UNREAD) }
+        chipOnline.setOnClickListener { selectFilter(ChatFilter.ONLINE) }
+        chipMesh.setOnClickListener { selectFilter(ChatFilter.MESH) }
         chipFavorites.setOnClickListener { selectFilter(ChatFilter.FAVORITES) }
         chipGroups.setOnClickListener { selectFilter(ChatFilter.GROUPS) }
         findViewById<View>(R.id.chipAdd).setOnClickListener { showAddContactDialog(isGroup = false) }
+        findViewById<View>(R.id.btnPostTextStory).setOnClickListener { showPostTextStoryDialog() }
+        findViewById<View>(R.id.btnPostPhotoStory).setOnClickListener {
+            if (!isCurrentlyOnline()) {
+                showOfflineNotesStoriesToast()
+            } else {
+                storyPhotoLauncher.launch(
+                    androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            }
+        }
+        findViewById<View>(R.id.btnCancelReply).setOnClickListener { clearReplyBar() }
+        findViewById<View>(R.id.btnUnpinBanner).setOnClickListener {
+            val convKey = currentConversationKey ?: return@setOnClickListener
+            val pinned = store.getPinnedMessage(convKey) ?: return@setOnClickListener
+            store.togglePinMessage(convKey, pinned.id)
+            relayService?.sendPinMessageAsync(convKey, pinned.id, false)
+            refreshPinnedBanner(convKey)
+        }
+        layoutQuickWave.setOnClickListener {
+            val convKey = currentConversationKey ?: return@setOnClickListener
+            layoutQuickWave.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            val svc = relayService ?: return@setOnClickListener
+            lifecycleScope.launch { svc.sendText(convKey, "👋") }
+        }
 
         // --- 4 Bottom Navigation Tabs ---
         findViewById<View>(R.id.navChats).setOnClickListener { selectTab(HomeTab.CHATS) }
@@ -759,6 +935,17 @@ class MainActivity : AppCompatActivity() {
                 val hasText = !s.isNullOrBlank()
                 btnSend.visibility = if (hasText && !isRecordingVoice) View.VISIBLE else View.GONE
                 btnVoice.visibility = if (hasText && !isRecordingVoice) View.GONE else View.VISIBLE
+                val convKey = currentConversationKey
+                if (convKey != null && convKey != AppStore.SAVED_MESSAGES_KEY) {
+                    val now = System.currentTimeMillis()
+                    if (hasText && now - lastTypingSentMs > 2200L) {
+                        lastTypingSentMs = now
+                        relayService?.sendTypingAsync(convKey, true)
+                    } else if (!hasText && lastTypingSentMs > 0L) {
+                        lastTypingSentMs = 0L
+                        relayService?.sendTypingAsync(convKey, false)
+                    }
+                }
             }
             override fun afterTextChanged(s: Editable?) {}
         })
@@ -1020,6 +1207,8 @@ class MainActivity : AppCompatActivity() {
         val chips = listOf(
             chipAll to ChatFilter.ALL,
             chipUnread to ChatFilter.UNREAD,
+            chipOnline to ChatFilter.ONLINE,
+            chipMesh to ChatFilter.MESH,
             chipFavorites to ChatFilter.FAVORITES,
             chipGroups to ChatFilter.GROUPS
         )
@@ -1052,6 +1241,10 @@ class MainActivity : AppCompatActivity() {
         popup.menuInflater.inflate(R.menu.menu_home, popup.menu)
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
+                R.id.home_saved_messages -> {
+                    openChat(store.getOrCreateSavedMessagesPeer())
+                    true
+                }
                 R.id.home_new_group -> { showAddContactDialog(isGroup = true); true }
                 R.id.home_broadcast -> {
                     Toast.makeText(this, "Messages auto-relay over the mesh when offline", Toast.LENGTH_SHORT).show()
@@ -1064,8 +1257,8 @@ class MainActivity : AppCompatActivity() {
                     refreshPeersList()
                     true
                 }
-                R.id.home_events -> {
-                    Toast.makeText(this, "No upcoming events", Toast.LENGTH_SHORT).show()
+                R.id.home_appearance -> {
+                    showChatAppearanceDialog()
                     true
                 }
                 R.id.home_settings -> { openProfileScreen(); true }
@@ -1081,7 +1274,12 @@ class MainActivity : AppCompatActivity() {
         tvProfileStatusBubble.text = store.aboutStatus
         renderProfileAvatar()
         tvProfileName.text = store.displayName
-        tvProfileUsername.text = "@${store.username}  •  ID: ${store.userId}"
+        tvProfileUsername.text = "${store.emojiStatus} @${store.username}  •  ID: ${store.userId}"
+        tvProfileUsername.setOnClickListener {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("AM Air sms ID", "@${store.username} | ID: ${store.userId}"))
+            Toast.makeText(this, "Copied @${store.username} & ID: ${store.userId}", Toast.LENGTH_SHORT).show()
+        }
         val mode = relayService?.activeRoute?.value ?: RouteMode.MESH
         val modeText = when (mode) {
             RouteMode.ONLINE -> "🟢 Online (Internet)"
@@ -1130,17 +1328,29 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showEditStatusDialog() {
+        val emojis = arrayOf("🟢", "🎧", "🎮", "💤", "🔥", "⭐", "💼", "✈️")
         val input = EditText(this).apply {
             setText(store.aboutStatus)
+            hint = "Short bio / status"
             setPadding(48, 32, 48, 16)
         }
         AlertDialog.Builder(this)
-            .setTitle("Update status")
+            .setTitle("Update status & emoji")
             .setView(input)
             .setPositiveButton(R.string.save) { _, _ ->
                 store.aboutStatus = input.text?.toString().orEmpty()
-                tvProfileStatusBubble.text = store.aboutStatus
-                tvMyStatusText.text = store.aboutStatus
+                tvProfileStatusBubble.text = "${store.emojiStatus} ${store.aboutStatus}"
+                tvMyStatusText.text = "${store.emojiStatus} ${store.aboutStatus}"
+            }
+            .setNeutralButton("Emoji") { _, _ ->
+                AlertDialog.Builder(this)
+                    .setTitle("Pick status emoji")
+                    .setItems(emojis) { _, idx ->
+                        store.emojiStatus = emojis[idx]
+                        tvProfileStatusBubble.text = "${store.emojiStatus} ${store.aboutStatus}"
+                        renderNotesStrip(store.getActiveNotes())
+                    }
+                    .show()
             }
             .setNegativeButton(R.string.cancel, null)
             .show()
@@ -1297,6 +1507,13 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        serviceCollectJobs += lifecycleScope.launch {
+            svc.typingPeers.collect { map ->
+                val convKey = currentConversationKey
+                val isTyping = convKey != null && map[convKey] == true
+                updateTypingIndicator(isTyping)
+            }
+        }
     }
 
     private fun cancelServiceFlows() {
@@ -1329,6 +1546,8 @@ class MainActivity : AppCompatActivity() {
         val byFilter = when (currentFilter) {
             ChatFilter.ALL -> allPeers
             ChatFilter.UNREAD -> allPeers.filter { it.unreadCount > 0 && !it.isBlocked }
+            ChatFilter.ONLINE -> allPeers.filter { it.route == RouteMode.ONLINE }
+            ChatFilter.MESH -> allPeers.filter { it.route == RouteMode.MESH || it.route == RouteMode.LAN }
             ChatFilter.FAVORITES -> allPeers.filter { it.isFavorite }
             ChatFilter.GROUPS -> allPeers.filter { it.isGroup }
         }
@@ -1385,13 +1604,23 @@ class MainActivity : AppCompatActivity() {
         tvBlockedBanner.visibility = if (store.isBlocked(convKey)) View.VISIBLE else View.GONE
 
         // Live reactive StateFlow subscription — guarantees identical real-time timeline from Home OR Notification
+        clearReplyBar()
+        refreshPinnedBanner(convKey)
+        applySavedChatWallpaper()
+        relayService?.sendReadReceiptAsync(convKey)
+
         chatMessagesJob?.cancel()
         var lastCount = -1
         chatMessagesJob = lifecycleScope.launch {
             store.messagesFlow(convKey).collect { msgs ->
                 chatAdapter.submitList(msgs)
+                layoutQuickWave.visibility = if (msgs.isEmpty() && convKey != AppStore.SAVED_MESSAGES_KEY) View.VISIBLE else View.GONE
+                refreshPinnedBanner(convKey)
                 if (msgs.isNotEmpty() && msgs.size != lastCount) {
                     rvMessages.scrollToPosition(msgs.size - 1)
+                    if (lastCount >= 0 && !msgs.last().isOutgoing) {
+                        relayService?.sendReadReceiptAsync(convKey)
+                    }
                 }
                 lastCount = msgs.size
             }
@@ -1517,16 +1746,53 @@ class MainActivity : AppCompatActivity() {
 
     private fun showMessageActionsMenu(msg: ChatMessage) {
         if (msg.deleted) return
-        val options = mutableListOf<String>()
+        val quickEmojis = arrayOf("❤️", "👍", "😂", "😮", "😢", "🙏", "+ More")
+        val options = mutableListOf("Reply", if (msg.isPinned) "Unpin" else "Pin")
         if (msg.type == PacketType.TEXT && msg.text.isNotBlank()) options.add("Copy")
         if (msg.isOutgoing && msg.type == PacketType.TEXT) options.add("Edit")
         if (msg.type == PacketType.IMAGE && msg.attachmentPath.isNotBlank()) options.add("Save to Gallery")
         options.add("Delete for me")
         if (msg.isOutgoing) options.add("Delete for everyone")
 
-        AlertDialog.Builder(this)
+        val container = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(24, 20, 24, 4)
+        }
+        val reactionRow = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER
+            setPadding(0, 0, 0, 14)
+        }
+        var dialogRef: AlertDialog? = null
+        quickEmojis.forEach { em ->
+            val tv = TextView(this).apply {
+                text = em
+                textSize = if (em.startsWith("+")) 12f else 21f
+                setPadding(12, 8, 12, 8)
+                setOnClickListener {
+                    performHapticClockTick(this)
+                    dialogRef?.dismiss()
+                    if (em.startsWith("+")) {
+                        showCustomEmojiReactionDialog(msg)
+                    } else {
+                        applyReaction(msg, em)
+                    }
+                }
+            }
+            reactionRow.addView(tv)
+        }
+        container.addView(reactionRow)
+
+        dialogRef = AlertDialog.Builder(this)
+            .setCustomTitle(container)
             .setItems(options.toTypedArray()) { _, which ->
                 when (options[which]) {
+                    "Reply" -> startReplyingTo(msg)
+                    "Pin", "Unpin" -> {
+                        val pinned = store.togglePinMessage(msg.peerId, msg.id)
+                        relayService?.sendPinMessageAsync(msg.peerId, msg.id, pinned != null)
+                        refreshPinnedBanner(msg.peerId)
+                    }
                     "Copy" -> {
                         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         cm.setPrimaryClip(ClipData.newPlainText("Message", msg.text))
@@ -1548,6 +1814,264 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             .show()
+    }
+
+    private fun showCustomEmojiReactionDialog(msg: ChatMessage) {
+        val extra = arrayOf("🔥", "🎉", "💯", "😍", "👏", "🤝", "🚀", "😎", "🥳", "💪", "✨", "🤩")
+        AlertDialog.Builder(this)
+            .setTitle("Pick reaction")
+            .setItems(extra) { _, idx -> applyReaction(msg, extra[idx]) }
+            .show()
+    }
+
+    private fun applyReaction(msg: ChatMessage, emoji: String) {
+        val next = if (msg.reaction == emoji) "" else emoji
+        store.setMessageReaction(msg.peerId, msg.id, next)
+        relayService?.sendReactionAsync(msg.peerId, msg.id, next)
+    }
+
+    private fun startReplyingTo(msg: ChatMessage) {
+        pendingReplyMsg = msg
+        val preview = when (msg.type) {
+            PacketType.VOICE -> "Voice note"
+            PacketType.IMAGE -> "Photo"
+            PacketType.FILE -> msg.attachmentName.ifBlank { "File" }
+            else -> msg.text.take(60)
+        }
+        tvReplyBarText.text = "Replying: $preview"
+        layoutReplyBar.visibility = View.VISIBLE
+        etMessage.requestFocus()
+    }
+
+    private fun clearReplyBar() {
+        pendingReplyMsg = null
+        layoutReplyBar.visibility = View.GONE
+    }
+
+    private fun refreshPinnedBanner(convKey: String) {
+        val pinned = store.getPinnedMessage(convKey)
+        if (pinned != null) {
+            layoutPinnedBanner.visibility = View.VISIBLE
+            tvPinnedText.text = when (pinned.type) {
+                PacketType.IMAGE -> "Pinned Photo"
+                PacketType.VOICE -> "Pinned Voice note"
+                else -> pinned.text.take(70)
+            }
+        } else {
+            layoutPinnedBanner.visibility = View.GONE
+        }
+    }
+
+    private fun updateTypingIndicator(isTyping: Boolean) {
+        typingDotJob?.cancel()
+        if (!isTyping) {
+            layoutTypingIndicator.visibility = View.GONE
+            return
+        }
+        layoutTypingIndicator.visibility = View.VISIBLE
+        typingDotJob = lifecycleScope.launch {
+            val dots = listOf(tvTypingDot1, tvTypingDot2, tvTypingDot3)
+            var step = 0
+            while (isActive) {
+                dots.forEachIndexed { idx, tv ->
+                    tv.alpha = if (idx == step % 3) 1.0f else 0.35f
+                }
+                step++
+                delay(280)
+            }
+        }
+    }
+
+    private fun performHapticClockTick(view: View) {
+        runCatching { view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
+    }
+
+    private fun startVoiceTranscription(msg: ChatMessage) {
+        pendingTranscribeMsg = msg
+        val intent = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Speak or verify voice transcript")
+        }
+        runCatching {
+            transcribeLauncher.launch(intent)
+        }.onFailure {
+            pendingTranscribeMsg = null
+            Toast.makeText(this, "On-device speech recognizer unavailable on this phone", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun isCurrentlyOnline(): Boolean =
+        relayService?.networkMonitor?.hasInternet() == true
+
+    private fun showOfflineNotesStoriesToast() {
+        Toast.makeText(
+            this,
+            "Online connection required for Notes & Stories. Offline mode is for messaging only.",
+            Toast.LENGTH_LONG
+        ).show()
+    }
+
+    private fun showMyNoteDialog() {
+        if (!isCurrentlyOnline()) {
+            showOfflineNotesStoriesToast()
+            return
+        }
+        val input = EditText(this).apply {
+            hint = "Share a thought (max 60 chars, 24h)"
+            filters = arrayOf(android.text.InputFilter.LengthFilter(60))
+            setPadding(48, 32, 48, 16)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Your 24h Note")
+            .setView(input)
+            .setPositiveButton("Post") { _, _ ->
+                val text = input.text?.toString()?.trim().orEmpty()
+                if (text.isNotEmpty()) {
+                    val note = NoteEntry(
+                        id = java.util.UUID.randomUUID().toString(),
+                        peerKey = store.username,
+                        authorName = store.displayName,
+                        authorUsername = store.username,
+                        emojiStatus = store.emojiStatus,
+                        text = text,
+                        avatarPath = store.profileAvatarPath,
+                        isMine = true
+                    )
+                    store.upsertNote(note)
+                    lifecycleScope.launch { relayService?.broadcastNoteOnlineOnly(note) }
+                    Toast.makeText(this, "Note posted (24h)", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNeutralButton("Delete") { _, _ -> store.deleteMyNote() }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun showPostTextStoryDialog() {
+        if (!isCurrentlyOnline()) {
+            showOfflineNotesStoriesToast()
+            return
+        }
+        val colors = arrayOf("#103529", "#1D4ED8", "#7E22CE", "#BE123C")
+        val input = EditText(this).apply {
+            hint = "Write your 24h story text…"
+            setPadding(48, 32, 48, 16)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("New Text Story (24h)")
+            .setView(input)
+            .setPositiveButton("Post") { _, _ ->
+                val text = input.text?.toString()?.trim().orEmpty()
+                if (text.isNotEmpty()) {
+                    val story = StoryEntry(
+                        id = java.util.UUID.randomUUID().toString(),
+                        peerKey = store.username,
+                        authorName = store.displayName,
+                        authorUsername = store.username,
+                        text = text,
+                        bgColorHex = colors.random(),
+                        isMine = true
+                    )
+                    store.upsertStory(story)
+                    lifecycleScope.launch { relayService?.broadcastStoryOnlineOnly(story) }
+                    Toast.makeText(this, "Story posted (24h)", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun postPhotoStoryFromUri(uri: Uri) {
+        lifecycleScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
+                    val compressed = MediaSaveHelper.compressImageForOffline(bytes, 1080, 72)
+                    store.saveOwnMediaFile("story_${System.currentTimeMillis()}.jpg", compressed)
+                }.getOrNull()
+            }
+            if (saved != null) {
+                val story = StoryEntry(
+                    id = java.util.UUID.randomUUID().toString(),
+                    peerKey = store.username,
+                    authorName = store.displayName,
+                    authorUsername = store.username,
+                    text = "",
+                    imagePath = saved.absolutePath,
+                    isMine = true
+                )
+                store.upsertStory(story)
+                relayService?.broadcastStoryOnlineOnly(story)
+                Toast.makeText(this@MainActivity, "Photo story posted (24h)", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun showChatAppearanceDialog() {
+        val options = arrayOf(
+            "Accent: Emerald Green (WhatsApp)",
+            "Accent: Electric Indigo (Messenger)",
+            "Accent: Sky Cyan (Telegram)",
+            "Accent: Midnight Gold",
+            "Wallpaper: Classic Doodle",
+            "Wallpaper: Deep Slate",
+            "Wallpaper: Pure AMOLED Black",
+            "Wallpaper: Choose from Gallery"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Chat Appearance")
+            .setItems(options) { _, idx ->
+                when (idx) {
+                    0 -> { store.accentBubbleHex = "#005C4B"; chatAdapter.setBubbleAccentColor("#005C4B") }
+                    1 -> { store.accentBubbleHex = "#4F46E5"; chatAdapter.setBubbleAccentColor("#4F46E5") }
+                    2 -> { store.accentBubbleHex = "#0284C7"; chatAdapter.setBubbleAccentColor("#0284C7") }
+                    3 -> { store.accentBubbleHex = "#92400E"; chatAdapter.setBubbleAccentColor("#92400E") }
+                    4 -> { store.chatWallpaperId = "doodle"; store.customWallpaperPath = ""; applySavedChatWallpaper() }
+                    5 -> { store.chatWallpaperId = "slate"; store.customWallpaperPath = ""; applySavedChatWallpaper() }
+                    6 -> { store.chatWallpaperId = "amoled"; store.customWallpaperPath = ""; applySavedChatWallpaper() }
+                    7 -> customWallpaperLauncher.launch(
+                        androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                }
+            }
+            .show()
+    }
+
+    private fun saveCustomWallpaperFromUri(uri: Uri) {
+        lifecycleScope.launch {
+            val path = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching ""
+                    val file = store.saveOwnMediaFile("chat_wall.jpg", bytes)
+                    file.absolutePath
+                }.getOrDefault("")
+            }
+            if (path.isNotBlank()) {
+                store.chatWallpaperId = "custom"
+                store.customWallpaperPath = path
+                applySavedChatWallpaper()
+                Toast.makeText(this@MainActivity, "Wallpaper updated", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun applySavedChatWallpaper() {
+        when (store.chatWallpaperId) {
+            "slate" -> rvMessages.setBackgroundColor(android.graphics.Color.parseColor("#0F172A"))
+            "amoled" -> rvMessages.setBackgroundColor(android.graphics.Color.BLACK)
+            "custom" -> {
+                val f = store.customWallpaperPath.takeIf { it.isNotBlank() }?.let { File(it) }
+                if (f != null && f.exists()) {
+                    val bmp = runCatching { android.graphics.BitmapFactory.decodeFile(f.absolutePath) }.getOrNull()
+                    if (bmp != null) {
+                        rvMessages.background = android.graphics.drawable.BitmapDrawable(resources, bmp)
+                        return
+                    }
+                }
+                rvMessages.setBackgroundResource(R.drawable.bg_chat_wallpaper)
+            }
+            else -> rvMessages.setBackgroundResource(R.drawable.bg_chat_wallpaper)
+        }
     }
 
     private fun showEditMessageDialog(msg: ChatMessage) {
@@ -1617,10 +2141,22 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val svc = relayService ?: return
+        val reply = pendingReplyMsg
+        val replyId = reply?.id.orEmpty()
+        val replyPrev = if (reply != null) {
+            when (reply.type) {
+                PacketType.IMAGE -> "Photo"
+                PacketType.VOICE -> "Voice note"
+                else -> reply.text.take(60)
+            }
+        } else ""
         etMessage.setText("")
+        clearReplyBar()
+        lastTypingSentMs = 0L
+        svc.sendTypingAsync(convKey, false)
 
         lifecycleScope.launch {
-            svc.sendText(convKey, text)
+            svc.sendText(convKey, text, replyId, replyPrev)
         }
     }
 
@@ -1799,9 +2335,6 @@ class MainActivity : AppCompatActivity() {
     private fun handleIncomingCallSignal(peerId: String, jsonStr: String) {
         val obj = runCatching { JSONObject(jsonStr) }.getOrNull() ?: return
         val action = obj.optString("action")
-        val isVideo = obj.optBoolean("video", false)
-        val peer = store.getPeer(peerId) ?: Peer(id = peerId, name = peerId.take(8))
-
         if (action == "hangup" || action == "reject" || action == "CALL_END" || action == "CALL_REJECT") {
             if (incomingCallPeerId == peerId) {
                 incomingCallDialog?.dismiss()

@@ -12,7 +12,8 @@ enum class RouteMode {
 enum class MessageStatus {
     PENDING,
     SENT,
-    DELIVERED
+    DELIVERED,
+    READ
 }
 
 enum class PacketType {
@@ -31,18 +32,110 @@ enum class PacketType {
     CHUNK_NACK,
     FRIEND_REQUEST,
     FRIEND_ACCEPT,
-    FRIEND_REJECT
+    FRIEND_REJECT,
+    READ_RECEIPT,
+    TYPING,
+    MSG_REACTION,
+    PIN_MESSAGE,
+    NOTE_SYNC,
+    STORY_SYNC
 }
 
 enum class AppTheme(val id: String, val label: String) {
-    MIDNIGHT("midnight", "Midnight"),
-    OBSIDIAN("obsidian", "Obsidian"),
-    ARCTIC("arctic", "Arctic"),
-    OCEAN("ocean", "Ocean");
+    MIDNIGHT("midnight", "Midnight (WhatsApp)"),
+    OBSIDIAN("obsidian", "Obsidian AMOLED"),
+    ARCTIC("arctic", "Arctic Light"),
+    OCEAN("ocean", "Ocean (Telegram)");
 
     companion object {
         fun fromId(id: String?): AppTheme =
             values().firstOrNull { it.id == id } ?: MIDNIGHT
+    }
+}
+
+data class NoteEntry(
+    val id: String,
+    val peerKey: String,
+    val authorName: String,
+    val authorUsername: String = "",
+    val emojiStatus: String = "",
+    val text: String,
+    val createdAt: Long = System.currentTimeMillis(),
+    val avatarPath: String = "",
+    val isMine: Boolean = false
+) {
+    fun isExpired(): Boolean = System.currentTimeMillis() - createdAt > EXPIRY_MS
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("peerKey", peerKey)
+        put("authorName", authorName)
+        put("authorUsername", authorUsername)
+        put("emojiStatus", emojiStatus)
+        put("text", text)
+        put("createdAt", createdAt)
+        put("avatarPath", avatarPath)
+        put("isMine", isMine)
+    }
+
+    companion object {
+        const val EXPIRY_MS = 24L * 60L * 60L * 1000L
+        fun fromJson(o: JSONObject): NoteEntry? = runCatching {
+            NoteEntry(
+                id = o.getString("id"),
+                peerKey = o.getString("peerKey"),
+                authorName = o.optString("authorName", "User"),
+                authorUsername = o.optString("authorUsername", ""),
+                emojiStatus = o.optString("emojiStatus", ""),
+                text = o.optString("text", ""),
+                createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                avatarPath = o.optString("avatarPath", ""),
+                isMine = o.optBoolean("isMine", false)
+            )
+        }.getOrNull()
+    }
+}
+
+data class StoryEntry(
+    val id: String,
+    val peerKey: String,
+    val authorName: String,
+    val authorUsername: String = "",
+    val text: String = "",
+    val bgColorHex: String = "#103529",
+    val imagePath: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+    val isMine: Boolean = false
+) {
+    fun isExpired(): Boolean = System.currentTimeMillis() - createdAt > EXPIRY_MS
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("peerKey", peerKey)
+        put("authorName", authorName)
+        put("authorUsername", authorUsername)
+        put("text", text)
+        put("bgColorHex", bgColorHex)
+        put("imagePath", imagePath)
+        put("createdAt", createdAt)
+        put("isMine", isMine)
+    }
+
+    companion object {
+        const val EXPIRY_MS = 24L * 60L * 60L * 1000L
+        fun fromJson(o: JSONObject): StoryEntry? = runCatching {
+            StoryEntry(
+                id = o.getString("id"),
+                peerKey = o.getString("peerKey"),
+                authorName = o.optString("authorName", "User"),
+                authorUsername = o.optString("authorUsername", ""),
+                text = o.optString("text", ""),
+                bgColorHex = o.optString("bgColorHex", "#103529"),
+                imagePath = o.optString("imagePath", ""),
+                createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                isMine = o.optBoolean("isMine", false)
+            )
+        }.getOrNull()
     }
 }
 
@@ -148,7 +241,10 @@ data class Peer(
     val lanIp: String = "",
     val meshEndpointId: String = "",
     val avatarPath: String = "",
-    val nickname: String = ""
+    val nickname: String = "",
+    val emojiStatus: String = "",
+    val accentHex: String = "",
+    val bio: String = ""
 ) {
     fun displayTitle(): String = nickname.ifBlank { name.ifBlank { username.ifBlank { id.take(8) } } }
 
@@ -236,7 +332,12 @@ data class ChatMessage(
     val delivered: Boolean = false,
     val edited: Boolean = false,
     val deleted: Boolean = false,
-    val deliveryStatus: MessageStatus = if (delivered) MessageStatus.DELIVERED else MessageStatus.SENT
+    val deliveryStatus: MessageStatus = if (delivered) MessageStatus.DELIVERED else MessageStatus.SENT,
+    val reaction: String = "",
+    val replyToMsgId: String = "",
+    val replyToPreview: String = "",
+    val isPinned: Boolean = false,
+    val transcript: String = ""
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -254,6 +355,11 @@ data class ChatMessage(
         put("edited", edited)
         put("deleted", deleted)
         put("status", deliveryStatus.name)
+        if (reaction.isNotEmpty()) put("reaction", reaction)
+        if (replyToMsgId.isNotEmpty()) put("replyToMsgId", replyToMsgId)
+        if (replyToPreview.isNotEmpty()) put("replyToPreview", replyToPreview)
+        if (isPinned) put("pinned", true)
+        if (transcript.isNotEmpty()) put("transcript", transcript)
     }
 
     companion object {
@@ -275,10 +381,15 @@ data class ChatMessage(
                     mimeType = obj.optString("mimeType", ""),
                     timestamp = obj.optLong("timestamp", System.currentTimeMillis()),
                     routeMode = runCatching { RouteMode.valueOf(obj.optString("routeMode")) }.getOrDefault(RouteMode.MESH),
-                    delivered = deliveredVal || statusVal == MessageStatus.DELIVERED,
+                    delivered = deliveredVal || statusVal == MessageStatus.DELIVERED || statusVal == MessageStatus.READ,
                     edited = obj.optBoolean("edited", false),
                     deleted = obj.optBoolean("deleted", false),
-                    deliveryStatus = statusVal
+                    deliveryStatus = statusVal,
+                    reaction = obj.optString("reaction", ""),
+                    replyToMsgId = obj.optString("replyToMsgId", ""),
+                    replyToPreview = obj.optString("replyToPreview", ""),
+                    isPinned = obj.optBoolean("pinned", false),
+                    transcript = obj.optString("transcript", "")
                 )
             } catch (_: Exception) {
                 null
