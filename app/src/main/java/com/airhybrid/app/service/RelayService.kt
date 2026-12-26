@@ -198,6 +198,17 @@ class RelayService : Service() {
             }
         }
 
+        // Periodically auto-discover nearby LAN/Mesh peers (zero manual "Find" click needed!)
+        serviceScope.launch {
+            while (true) {
+                delay(AUTO_DISCOVERY_INTERVAL_MS)
+                runCatching {
+                    lanTransport.triggerDiscovery()
+                    meshTransport.triggerManualDiscovery()
+                }
+            }
+        }
+
         // Periodically expire ephemeral blind relay entries and seen caches
         serviceScope.launch {
             while (true) {
@@ -282,6 +293,11 @@ class RelayService : Service() {
 
     fun resolveLanAddress(peerId: String): String? =
         lanTransport.getPeerAddress(peerId)?.first
+
+    fun resolveCallTargetIp(peerId: String): String? =
+        lanTransport.getPeerAddress(peerId)?.first
+            ?: meshTransport.getPrimaryActiveHost()
+            ?: store.getPeer(peerId)?.address?.takeIf { it.contains('.') }
 
     private fun handleDiscoveredPeer(peer: Peer) {
         if (peer.id == store.deviceId) return
@@ -514,6 +530,7 @@ class RelayService : Service() {
         private const val CHANNEL_MESSAGES = "airhybrid_messages"
         private const val NOTIF_ID_RELAY = 1001
         private const val CLEANUP_INTERVAL_MS = 30_000L
+        private const val AUTO_DISCOVERY_INTERVAL_MS = 20_000L
         private const val RELAY_EXPIRY_MS = 5 * 60 * 1000L
         private const val MAX_RELAY_CACHE = 150
 

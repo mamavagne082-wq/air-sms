@@ -12,7 +12,7 @@
     <string name="auth_name_hint">Display name</string>
     <string name="sign_out">Sign out</string>
     <string name="empty_peers_title">No chats yet</string>
-    <string name="empty_peers_subtitle">Tap Find to discover nearby contacts or add one by ID.</string>
+    <string name="empty_peers_subtitle">Nearby devices are discovered automatically, or add a contact by ID/Gmail.</string>
     <string name="relay_running_text">Active in background</string>
     <string name="channel_relay_name">Background service</string>
     <string name="channel_relay_desc">Keeps AirHybrid ready for seamless delivery</string>

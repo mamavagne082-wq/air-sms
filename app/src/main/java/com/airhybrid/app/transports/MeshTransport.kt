@@ -122,6 +122,18 @@ class MeshTransport(
                 WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION -> {
                     requestConnectionInfo()
                 }
+
+                BluetoothAdapter.ACTION_STATE_CHANGED -> {
+                    val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
+                    if (state == BluetoothAdapter.STATE_ON) {
+                        startBleMesh()
+                    }
+                }
+
+                android.location.LocationManager.PROVIDERS_CHANGED_ACTION -> {
+                    discoverWifiDirectPeers()
+                    restartBleScan()
+                }
             }
         }
     }
@@ -160,12 +172,23 @@ class MeshTransport(
     }
 
     /**
-     * Triggered cleanly by the UI's simple "Find" button for offline direct pairing.
+     * Auto-discovery refresh called periodically by RelayService and after permissions/radios turn on.
      */
     fun triggerManualDiscovery() {
         discoverWifiDirectPeers()
-        restartBleScan()
-        onP2pStatusChanged("Scanning nearby devices…")
+        if (gattServer == null || advertiseCallback == null) {
+            startBleMesh()
+        } else {
+            restartBleScan()
+        }
+    }
+
+    fun getPrimaryActiveHost(): String? {
+        val now = System.currentTimeMillis()
+        return connectedHosts.entries
+            .filter { now - it.value < HOST_STALE_MS }
+            .maxByOrNull { it.value }
+            ?.key
     }
 
     @SuppressLint("MissingPermission")
@@ -271,6 +294,8 @@ class MeshTransport(
             addAction(WifiP2pManager.WIFI_P2P_STATE_CHANGED_ACTION)
             addAction(WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION)
             addAction(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION)
+            addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+            addAction(android.location.LocationManager.PROVIDERS_CHANGED_ACTION)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             appContext.registerReceiver(p2pReceiver, filter, Context.RECEIVER_NOT_EXPORTED)

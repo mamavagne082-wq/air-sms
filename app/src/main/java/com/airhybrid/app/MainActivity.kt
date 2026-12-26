@@ -4,6 +4,8 @@ import android.Manifest
 import android.accounts.AccountManager
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
@@ -12,7 +14,9 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.location.LocationManager
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
@@ -109,6 +113,7 @@ class MainActivity : AppCompatActivity() {
     private var activeCallDialog: AlertDialog? = null
     private var activeCallPeerId: String? = null
     private var updateCheckDone = false
+    private var radioPromptedOnce = false
     private var pendingUpdateApk: File? = null
 
     private val serviceConnection = object : ServiceConnection {
@@ -148,10 +153,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val bluetoothEnableLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        relayService?.triggerFindNearby()
+    }
+
     private val permissionsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
         relayService?.triggerFindNearby()
+        ensureOfflineRadiosEnabled(promptLocation = true)
     }
 
     private val filePickerLauncher = registerForActivityResult(
@@ -189,6 +201,7 @@ class MainActivity : AppCompatActivity() {
         if (store.isSignedIn) {
             showHomeScreen()
             requestRuntimePermissions()
+            ensureOfflineRadiosEnabled(promptLocation = false)
             checkBatteryOptimization()
             startRelayAnchor()
             checkForAppUpdateSilently()
@@ -224,6 +237,9 @@ class MainActivity : AppCompatActivity() {
         if (apk != null && apk.exists() && AppUpdater.canInstallPackages(this)) {
             pendingUpdateApk = null
             AppUpdater.launchApkInstaller(this, apk)
+        }
+        if (store.isSignedIn) {
+            relayService?.triggerFindNearby()
         }
     }
 
@@ -309,18 +325,6 @@ class MainActivity : AppCompatActivity() {
         })
         btnClearSearch.setOnClickListener {
             etSearchChats.setText("")
-        }
-
-        findViewById<View>(R.id.btnFindPeers).setOnClickListener {
-            tvScanStatus.visibility = View.VISIBLE
-            tvScanStatus.text = "Scanning…"
-            relayService?.triggerFindNearby()
-            lifecycleScope.launch {
-                delay(4000)
-                if (tvScanStatus.text == "Scanning…") {
-                    tvScanStatus.visibility = View.GONE
-                }
-            }
         }
 
         findViewById<View>(R.id.btnChatBack).setOnClickListener { closeChat() }
@@ -486,6 +490,7 @@ class MainActivity : AppCompatActivity() {
         store.signInWithGmail(email, name)
         showHomeScreen()
         requestRuntimePermissions()
+        ensureOfflineRadiosEnabled(promptLocation = true)
         checkBatteryOptimization()
         startRelayAnchor()
         checkForAppUpdateSilently()
@@ -786,15 +791,15 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        lifecycleScope.launch {
-            val signal = JSONObject().apply {
-                put("action", "invite")
-                put("video", isVideo)
-            }.toString()
-            relayService?.sendCallSignal(peer.id, signal)
+        // For offline mesh calls, check Wi-Fi / Bluetooth / Location before hanging on "Calling…"
+        val hasInternet = relayService?.networkMonitor?.hasInternet() == true
+        if (!hasInternet && !areOfflineRadiosReady()) {
+            showOfflineRadioPromptDialog(peer, isVideo)
+            return
         }
 
-        showCallDialog(peer, isVideo, incoming = false)
+        // Launch full-screen WhatsApp/Messenger-style CallActivity immediately (no manual Find needed!)
+        CallActivity.start(this, peer.id, peer.name, isVideo = isVideo, isIncoming = false)
     }
 
     private fun handleIncomingCallSignal(peerId: String, jsonStr: String) {
@@ -815,7 +820,7 @@ class MainActivity : AppCompatActivity() {
                                 JSONObject().put("action", "accept").toString()
                             )
                         }
-                        showCallDialog(peer, isVideo, incoming = true)
+                        CallActivity.start(this, peer.id, peer.name, isVideo = isVideo, isIncoming = true)
                     }
                     .setNegativeButton("Decline") { _, _ ->
                         lifecycleScope.launch {
@@ -838,63 +843,93 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showCallDialog(peer: Peer, isVideo: Boolean, incoming: Boolean) {
-        activeCallDialog?.dismiss()
-        activeCallPeerId = peer.id
+    private fun areOfflineRadiosReady(): Boolean {
+        val btAdapter = (getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+        val btOn = btAdapter == null || btAdapter.isEnabled
+        val wifiMgr = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        val wifiOn = wifiMgr == null || wifiMgr.isWifiEnabled
+        val locMgr = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        val locOn = locMgr == null ||
+            locMgr.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
+            locMgr.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+        return btOn && wifiOn && locOn
+    }
 
-        val view = LayoutInflater.from(this).inflate(R.layout.dialog_call, null)
-        val tvName = view.findViewById<TextView>(R.id.tvCallPeerName)
-        val tvState = view.findViewById<TextView>(R.id.tvCallState)
-        val surface = view.findViewById<SurfaceView>(R.id.surfaceCallVideo)
-        val btnMute = view.findViewById<ImageButton>(R.id.btnCallMute)
-        val btnSpeaker = view.findViewById<ImageButton>(R.id.btnCallSpeaker)
-        val btnShare = view.findViewById<ImageButton>(R.id.btnCallShare)
-        val btnEnd = view.findViewById<ImageButton>(R.id.btnCallEnd)
+    @SuppressLint("MissingPermission")
+    private fun ensureOfflineRadiosEnabled(promptLocation: Boolean) {
+        if (radioPromptedOnce && !promptLocation) return
+        radioPromptedOnce = true
 
-        tvName.text = peer.name
-        tvState.setText(if (incoming) R.string.call_active else R.string.call_connecting)
-        surface.visibility = if (isVideo) View.VISIBLE else View.GONE
-
-        var speakerOn = isVideo
-        val remoteIp = relayService?.resolveLanAddress(peer.id) ?: peer.address.takeIf { it.contains('.') }
-        mediaEngine.startAudioCall(lifecycleScope, remoteIp, speakerOn)
-
-        val dialog = AlertDialog.Builder(this)
-            .setView(view)
-            .setCancelable(false)
-            .create()
-
-        btnMute.setOnClickListener {
-            val next = !mediaEngine.isMuted()
-            mediaEngine.setMuted(next)
-            btnMute.setImageResource(if (next) R.drawable.ic_mic_off else R.drawable.ic_mic)
-        }
-
-        btnSpeaker.setOnClickListener {
-            speakerOn = !speakerOn
-            mediaEngine.setSpeaker(speakerOn)
-            btnSpeaker.alpha = if (speakerOn) 1.0f else 0.55f
-        }
-
-        btnShare.setOnClickListener {
-            requestScreenShare()
-        }
-
-        btnEnd.setOnClickListener {
-            mediaEngine.endCall()
-            lifecycleScope.launch {
-                relayService?.sendCallSignal(
-                    peer.id,
-                    JSONObject().put("action", "hangup").toString()
-                )
+        // 1. One-tap Bluetooth enable dialog (Android 10+ compliant)
+        val btAdapter = (getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+        if (btAdapter != null && !btAdapter.isEnabled) {
+            val canConnectBt = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) ==
+                PackageManager.PERMISSION_GRANTED
+            if (canConnectBt) {
+                runCatching {
+                    bluetoothEnableLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                }
+                return
             }
-            dialog.dismiss()
-            activeCallDialog = null
-            activeCallPeerId = null
         }
 
-        activeCallDialog = dialog
-        dialog.show()
+        // 2. Inline Wi-Fi Settings Panel (no internet/MB needed — required for Wi-Fi Direct!)
+        val wifiMgr = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        if (wifiMgr != null && !wifiMgr.isWifiEnabled) {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                Intent(Settings.Panel.ACTION_WIFI)
+            } else {
+                Intent(Settings.ACTION_WIFI_SETTINGS)
+            }
+            runCatching { startActivity(intent) }
+            return
+        }
+
+        // 3. Location/GPS prompt (required by Android for Wi-Fi Direct / BLE discovery)
+        if (promptLocation) {
+            val locMgr = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+            val locOn = locMgr != null && (
+                locMgr.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
+                    locMgr.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+                )
+            if (!locOn) {
+                AlertDialog.Builder(this)
+                    .setTitle("Enable Location")
+                    .setMessage("Android requires Location (GPS) to auto-discover nearby offline devices. No mobile data is needed.")
+                    .setPositiveButton("Turn on") { _, _ ->
+                        runCatching { startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
+                    }
+                    .setNegativeButton("Later", null)
+                    .show()
+            }
+        }
+    }
+
+    private fun showOfflineRadioPromptDialog(peer: Peer, isVideo: Boolean) {
+        val btAdapter = (getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+        val wifiMgr = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        val locMgr = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        val missing = buildList {
+            if (wifiMgr != null && !wifiMgr.isWifiEnabled) add("Wi-Fi (no internet needed)")
+            if (btAdapter != null && !btAdapter.isEnabled) add("Bluetooth")
+            if (locMgr != null &&
+                !locMgr.isProviderEnabled(LocationManager.GPS_PROVIDER) &&
+                !locMgr.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+            ) add("Location (GPS)")
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Offline call setup")
+            .setMessage("To connect offline without mobile data, turn on:\n• ${missing.joinToString("\n• ")}")
+            .setPositiveButton("Turn on") { _, _ ->
+                radioPromptedOnce = false
+                ensureOfflineRadiosEnabled(promptLocation = true)
+            }
+            .setNeutralButton("Call anyway") { _, _ ->
+                CallActivity.start(this, peer.id, peer.name, isVideo = isVideo, isIncoming = false)
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
     }
 
     private fun requestScreenShare() {
