@@ -3,7 +3,6 @@ package com.airhybrid.app.core
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -27,7 +26,7 @@ data class OtpResult(
 object OtpAuthManager {
 
     const val OTP_SCRIPT_URL =
-        "https://script.google.com/macros/s/AKfycbyCqHg7d6iE6yd8QkiuQ2z0ueXnWAGfN5YG1Q7_VwSjbB89y0TdjoPIqFuBUsaGCI70/exec"
+        "https://script.google.com/macros/s/AKfycbyGoTTfQTyX999_8Mbz3XCr4hKOilepzuo_wNIdk9nz1-j3T2LNiqqFYP_YnOhLLqVs/exec"
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 15_000
 
@@ -66,19 +65,21 @@ object OtpAuthManager {
     private fun postToAppsScript(payload: JSONObject): OtpResult {
         var conn: HttpURLConnection? = null
         return try {
+            val bodyBytes = payload.toString().toByteArray(Charsets.UTF_8)
             conn = (URL(OTP_SCRIPT_URL).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 instanceFollowRedirects = false // Apps Script POST redirects to GET on googleusercontent
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
                 doOutput = true
+                setFixedLengthStreamingMode(bodyBytes.size)
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 setRequestProperty("Accept", "application/json")
             }
 
-            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
-                writer.write(payload.toString())
-                writer.flush()
+            conn.outputStream.use { out ->
+                out.write(bodyBytes)
+                out.flush()
             }
 
             var code = conn.responseCode
@@ -107,7 +108,15 @@ object OtpAuthManager {
                 return OtpResult(false, "Server error ($code). Please try again.")
             }
 
-            val json = JSONObject(responseBody)
+            val trimmed = responseBody.trimStart()
+            if (!trimmed.startsWith("{")) {
+                return OtpResult(
+                    false,
+                    "OTP server did not return JSON. Please verify the Apps Script deployment."
+                )
+            }
+
+            val json = JSONObject(trimmed)
             val ok = json.optBoolean("success", false)
             val msg = json.optString("message", if (ok) "Done" else "Verification failed")
             OtpResult(ok, msg)
