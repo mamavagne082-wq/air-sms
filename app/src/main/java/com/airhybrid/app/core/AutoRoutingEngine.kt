@@ -463,7 +463,8 @@ class AutoRoutingEngine(
                 packet.type == PacketType.COMMUNITY_MSG ||
                 packet.type == PacketType.COMMUNITY_POLL ||
                 packet.type == PacketType.COMMUNITY_POLL_VOTE ||
-                packet.type == PacketType.COMMUNITY_VOICE_SIGNAL
+                packet.type == PacketType.COMMUNITY_VOICE_SIGNAL ||
+                packet.type == PacketType.COMMUNITY_ADMIN_ACTION
             ) {
                 return
             }

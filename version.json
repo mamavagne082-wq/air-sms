@@ -1,0 +1,7 @@
+{
+  "versionCode": 270,
+  "versionName": "2.7.0",
+  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v2.7.0/app-arm64-v8a-release.apk",
+  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v2.7.0/app-armeabi-v7a-release.apk",
+  "changelog": "Rate-limit-free version.json auto-updater (fixes HTTP 403) + permanent OWNER/ADMIN role & in-app Admin Controls for AM Air Community + Photo/Voice support in Announcements."
+}

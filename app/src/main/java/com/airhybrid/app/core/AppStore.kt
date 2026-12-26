@@ -275,6 +275,56 @@ class AppStore private constructor(context: Context) {
 
     // --- Opt-In Global Community ("AM Air Community" — strictly Online-only) ---
 
+    /**
+     * Permanent Owner/Admin identity check (strictly local/auth-side).
+     * NEVER expose or broadcast OWNER_EMAIL anywhere in peer UI or outgoing packets.
+     */
+    fun isOwnerAccount(
+        userId: String = this.userId,
+        username: String = this.username,
+        email: String = this.userEmail
+    ): Boolean {
+        val cleanUid = userId.trim()
+        val cleanUser = username.trim().removePrefix("@")
+        val cleanEmail = email.trim()
+        return cleanUid == OWNER_USER_ID ||
+            cleanUser.equals(OWNER_USERNAME, ignoreCase = true) ||
+            cleanEmail.equals(OWNER_EMAIL, ignoreCase = true)
+    }
+
+    /** Privacy-safe owner check for incoming network packets (NO email comparison). */
+    fun isOwnerAccountPublic(userId: String, username: String): Boolean {
+        return userId.trim() == OWNER_USER_ID ||
+            username.trim().removePrefix("@").equals(OWNER_USERNAME, ignoreCase = true)
+    }
+
+    val isOwner: Boolean
+        get() = isOwnerAccount()
+
+    val isAdmin: Boolean
+        get() = isOwner || prefs.getBoolean(KEY_COMMUNITY_ADMIN, false)
+
+    val isModerator: Boolean
+        get() = isAdmin || isCommunityModerator(username, userId)
+
+    val myCommunityRole: String
+        get() = when {
+            isOwner -> "OWNER"
+            isAdmin -> "ADMIN"
+            isCommunityModerator(username, userId) -> "MOD"
+            else -> ""
+        }
+
+    fun resolveCommunityRole(userId: String, username: String, claimedRole: String = ""): String {
+        if (isOwnerAccountPublic(userId, username)) return "OWNER"
+        if (claimedRole.equals("OWNER", ignoreCase = true)) {
+            return if (isOwnerAccountPublic(userId, username)) "OWNER" else ""
+        }
+        if (claimedRole.equals("ADMIN", ignoreCase = true)) return "ADMIN"
+        if (isCommunityModerator(username, userId) || claimedRole.equals("MOD", ignoreCase = true)) return "MOD"
+        return ""
+    }
+
     var isCommunityMember: Boolean
         get() = prefs.getBoolean(KEY_COMMUNITY_MEMBER, false)
         set(value) {
@@ -295,9 +345,9 @@ class AppStore private constructor(context: Context) {
         }
 
     var isCommunityAdmin: Boolean
-        get() = prefs.getBoolean(KEY_COMMUNITY_ADMIN, false)
+        get() = isAdmin
         set(value) {
-            prefs.edit().putBoolean(KEY_COMMUNITY_ADMIN, value).apply()
+            prefs.edit().putBoolean(KEY_COMMUNITY_ADMIN, value || isOwner).apply()
         }
 
     var communitySlowModeSec: Int
@@ -306,11 +356,88 @@ class AppStore private constructor(context: Context) {
             prefs.edit().putInt(KEY_COMMUNITY_SLOW_MODE, value.coerceAtLeast(0)).apply()
         }
 
+    /** Retention in hours: 24 (24 hours), 168 (7 days), or 0 (Off / never auto-delete). */
     var communityRetentionHours: Int
-        get() = prefs.getInt(KEY_COMMUNITY_RETENTION_H, 168) // 7 days default
+        get() = prefs.getInt(KEY_COMMUNITY_RETENTION_H, 168)
         set(value) {
-            prefs.edit().putInt(KEY_COMMUNITY_RETENTION_H, value.coerceAtLeast(24)).apply()
+            prefs.edit().putInt(KEY_COMMUNITY_RETENTION_H, value.coerceAtLeast(0)).apply()
         }
+
+    var lastUpdateCheckAtMs: Long
+        get() = prefs.getLong(KEY_LAST_UPDATE_CHECK_MS, 0L)
+        set(value) {
+            prefs.edit().putLong(KEY_LAST_UPDATE_CHECK_MS, value.coerceAtLeast(0L)).apply()
+        }
+
+    fun getCommunityModerators(): Set<String> =
+        prefs.getStringSet(KEY_COMMUNITY_MODS, emptySet()).orEmpty().map { normalizeModKey(it) }.filter { it.isNotEmpty() }.toSet()
+
+    fun addCommunityModerator(identifier: String) {
+        val key = normalizeModKey(identifier)
+        if (key.isEmpty()) return
+        val next = getCommunityModerators().toMutableSet().apply { add(key) }
+        prefs.edit().putStringSet(KEY_COMMUNITY_MODS, next).apply()
+    }
+
+    fun removeCommunityModerator(identifier: String) {
+        val key = normalizeModKey(identifier)
+        val next = getCommunityModerators().toMutableSet().apply { remove(key) }
+        prefs.edit().putStringSet(KEY_COMMUNITY_MODS, next).apply()
+    }
+
+    fun isCommunityModerator(username: String, userId: String = ""): Boolean {
+        val mods = getCommunityModerators()
+        val u = normalizeModKey(username)
+        val id = normalizeModKey(userId)
+        return (u.isNotEmpty() && mods.contains(u)) || (id.isNotEmpty() && mods.contains(id))
+    }
+
+    fun getCommunityMutedUsers(): Set<String> =
+        prefs.getStringSet(KEY_COMMUNITY_MUTED_USERS, emptySet()).orEmpty().map { normalizeModKey(it) }.filter { it.isNotEmpty() }.toSet()
+
+    fun muteCommunityUser(identifier: String) {
+        val key = normalizeModKey(identifier)
+        if (key.isEmpty() || isOwnerAccountPublic(key, key)) return
+        val next = getCommunityMutedUsers().toMutableSet().apply { add(key) }
+        prefs.edit().putStringSet(KEY_COMMUNITY_MUTED_USERS, next).apply()
+    }
+
+    fun unmuteCommunityUser(identifier: String) {
+        val key = normalizeModKey(identifier)
+        val next = getCommunityMutedUsers().toMutableSet().apply { remove(key) }
+        prefs.edit().putStringSet(KEY_COMMUNITY_MUTED_USERS, next).apply()
+    }
+
+    fun isCommunityUserMuted(username: String, userId: String = ""): Boolean {
+        if (isOwnerAccountPublic(userId, username)) return false
+        val set = getCommunityMutedUsers()
+        return set.contains(normalizeModKey(username)) || (userId.isNotBlank() && set.contains(normalizeModKey(userId)))
+    }
+
+    fun getCommunityBannedUsers(): Set<String> =
+        prefs.getStringSet(KEY_COMMUNITY_BANNED_USERS, emptySet()).orEmpty().map { normalizeModKey(it) }.filter { it.isNotEmpty() }.toSet()
+
+    fun banCommunityUser(identifier: String) {
+        val key = normalizeModKey(identifier)
+        if (key.isEmpty() || isOwnerAccountPublic(key, key)) return
+        val next = getCommunityBannedUsers().toMutableSet().apply { add(key) }
+        prefs.edit().putStringSet(KEY_COMMUNITY_BANNED_USERS, next).apply()
+    }
+
+    fun unbanCommunityUser(identifier: String) {
+        val key = normalizeModKey(identifier)
+        val next = getCommunityBannedUsers().toMutableSet().apply { remove(key) }
+        prefs.edit().putStringSet(KEY_COMMUNITY_BANNED_USERS, next).apply()
+    }
+
+    fun isCommunityUserBanned(username: String, userId: String = ""): Boolean {
+        if (isOwnerAccountPublic(userId, username)) return false
+        val set = getCommunityBannedUsers()
+        return set.contains(normalizeModKey(username)) || (userId.isNotBlank() && set.contains(normalizeModKey(userId)))
+    }
+
+    private fun normalizeModKey(raw: String): String =
+        raw.trim().lowercase().removePrefix("@")
 
     val communityMemberFlow: StateFlow<Boolean> = sharedCommunityMemberFlow.asStateFlow()
     val communityMessagesFlow: StateFlow<List<CommunityMessage>> = sharedCommunityMsgsFlow.asStateFlow()
@@ -318,13 +445,14 @@ class AppStore private constructor(context: Context) {
     @Synchronized
     fun getCommunityMessages(): List<CommunityMessage> {
         val raw = prefs.getString(KEY_COMMUNITY_MSGS, null) ?: return emptyList()
-        val cutoff = System.currentTimeMillis() - (communityRetentionHours * 3600_000L)
+        val retH = communityRetentionHours
+        val cutoff = if (retH <= 0) 0L else System.currentTimeMillis() - (retH * 3600_000L)
         return runCatching {
             val arr = JSONArray(raw)
             buildList {
                 for (i in 0 until arr.length()) {
                     CommunityMessage.fromJson(arr.getJSONObject(i))?.let {
-                        if (it.timestamp >= cutoff) add(it)
+                        if (cutoff == 0L || it.timestamp >= cutoff) add(it)
                     }
                 }
             }.distinctBy { it.id }.sortedBy { it.timestamp }
@@ -432,11 +560,13 @@ class AppStore private constructor(context: Context) {
         val cleanUser = customUsername.trim().lowercase().removePrefix("@")
             .replace(Regex("[^a-z0-9._]"), "")
             .ifEmpty { cleanEmail.substringBefore("@").replace(Regex("[^a-z0-9._]"), "").ifEmpty { defaultUsername() } }
+        val isOwnerMatch = isOwnerAccount(userId = userId, username = cleanUser, email = cleanEmail)
         prefs.edit()
             .putString(KEY_USER_EMAIL, cleanEmail)
             .putString(KEY_DISPLAY_NAME, cleanName)
             .putString(KEY_USERNAME, cleanUser)
             .putBoolean(KEY_SIGNED_IN, true)
+            .putBoolean(KEY_COMMUNITY_ADMIN, isOwnerMatch || prefs.getBoolean(KEY_COMMUNITY_ADMIN, false))
             .apply()
     }
 
@@ -1661,10 +1791,17 @@ class AppStore private constructor(context: Context) {
         private const val KEY_COMMUNITY_ALIAS = "community_alias"
         private const val KEY_COMMUNITY_MUTED = "community_muted"
         private const val KEY_COMMUNITY_ADMIN = "community_is_admin"
+        private const val KEY_COMMUNITY_MODS = "community_moderators"
+        private const val KEY_COMMUNITY_MUTED_USERS = "community_muted_users"
+        private const val KEY_COMMUNITY_BANNED_USERS = "community_banned_users"
         private const val KEY_COMMUNITY_SLOW_MODE = "community_slow_mode_sec"
         private const val KEY_COMMUNITY_RETENTION_H = "community_retention_h"
         private const val KEY_COMMUNITY_MSGS = "community_global_msgs"
+        private const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_at_ms"
         const val SAVED_MESSAGES_KEY = "saved_messages"
+        const val OWNER_USER_ID = "985487"
+        const val OWNER_USERNAME = "alaminislam3829"
+        private const val OWNER_EMAIL = "alaminislam3829@gmail.com"
 
         private val sharedNotesFlow = MutableStateFlow<List<NoteEntry>>(emptyList())
         private val sharedStoriesFlow = MutableStateFlow<List<StoryEntry>>(emptyList())

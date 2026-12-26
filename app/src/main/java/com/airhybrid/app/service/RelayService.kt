@@ -620,6 +620,22 @@ class RelayService : Service() {
         return sentAny
     }
 
+    suspend fun broadcastCommunityAdminActionOnlineOnly(action: String, target: String, value: String = ""): Boolean {
+        if (!networkMonitor.hasInternet() || !store.isModerator) return false
+        val json = org.json.JSONObject().apply {
+            put("action", action)
+            put("target", target.trim().lowercase().removePrefix("@"))
+            put("value", value)
+            put("actorUsername", store.username)
+            put("actorUserId", store.userId)
+        }.toString()
+        var sentAny = false
+        store.getPeers().filter { it.id != AppStore.SAVED_MESSAGES_KEY }.forEach { peer ->
+            if (routingEngine.sendOnlineOnlyControl(peer.id, PacketType.COMMUNITY_ADMIN_ACTION, json)) sentAny = true
+        }
+        return sentAny
+    }
+
     suspend fun sendMessageEdit(peerIdOrKey: String, messageId: String, newText: String) {
         val convKey = store.resolveConversationKey(peerIdOrKey)
         val targetWireId = store.getPeerByAnyId(convKey)?.id ?: peerIdOrKey
@@ -1223,18 +1239,51 @@ class RelayService : Service() {
                 // Strict Opt-In: if NOT joined, drop silently with ZERO storage or notification
                 if (!store.isCommunityMember) return
                 val obj = runCatching { org.json.JSONObject(String(decryptedBytes, Charsets.UTF_8)) }.getOrNull() ?: return
-                val cm = com.airhybrid.app.core.CommunityMessage.fromJson(obj) ?: return
-                store.addCommunityMessage(cm.copy(isMine = false))
+                val raw = com.airhybrid.app.core.CommunityMessage.fromJson(obj) ?: return
+                // Enforce banned/muted sender filtering (owner can never be banned/muted)
+                if (store.isCommunityUserBanned(raw.senderUsername, raw.senderUserId)) return
+                if (store.isCommunityUserMuted(raw.senderUsername, raw.senderUserId)) return
+                val verifiedRole = store.resolveCommunityRole(raw.senderUserId, raw.senderUsername, raw.senderRole)
+                // Enforce Announcements posting strictly for OWNER / ADMIN / MOD
+                if (raw.roomId == com.airhybrid.app.core.CommunitySubRoom.ANNOUNCEMENTS.id && verifiedRole.isBlank()) {
+                    return
+                }
+                val cm = raw.copy(isMine = false, senderRole = verifiedRole)
+                store.addCommunityMessage(cm)
                 val myMention = "@${store.username}".lowercase()
                 val myAlias = store.communityAlias.takeIf { it.isNotBlank() }?.let { "@$it".lowercase() }
                 val isMentioned = cm.text.lowercase().contains(myMention) ||
                     (myAlias != null && cm.text.lowercase().contains(myAlias))
                 if (isMentioned || !store.isCommunityMuted) {
+                    val roleTag = if (verifiedRole == "OWNER") " [OWNER/ADMIN]" else if (verifiedRole == "MOD") " [MOD]" else ""
                     showIncomingMessageNotification(
                         com.airhybrid.app.core.CommunityMessage.GROUP_ID,
                         if (isMentioned) "Mentioned in AM Air Community" else "AM Air Community",
-                        "${cm.senderAlias}: ${cm.text.take(60)}"
+                        "${cm.senderAlias}$roleTag: ${cm.text.take(60)}"
                     )
+                }
+            }
+
+            PacketType.COMMUNITY_ADMIN_ACTION -> {
+                val obj = runCatching { org.json.JSONObject(String(decryptedBytes, Charsets.UTF_8)) }.getOrNull() ?: return
+                val actorUser = obj.optString("actorUsername")
+                val actorUid = obj.optString("actorUserId")
+                val isActorOwner = store.isOwnerAccountPublic(actorUid, actorUser)
+                val isActorMod = isActorOwner || store.isCommunityModerator(actorUser, actorUid)
+                if (!isActorMod) return
+                val action = obj.optString("action")
+                val target = obj.optString("target")
+                val value = obj.optString("value")
+                when (action) {
+                    "DELETE_MSG" -> if (target.isNotBlank()) store.deleteCommunityMessage(target)
+                    "SET_MOD" -> if (isActorOwner && target.isNotBlank()) store.addCommunityModerator(target)
+                    "REMOVE_MOD" -> if (isActorOwner && target.isNotBlank()) store.removeCommunityModerator(target)
+                    "MUTE_USER" -> if (isActorOwner && target.isNotBlank()) store.muteCommunityUser(target)
+                    "UNMUTE_USER" -> if (isActorOwner && target.isNotBlank()) store.unmuteCommunityUser(target)
+                    "BAN_USER" -> if (isActorOwner && target.isNotBlank()) store.banCommunityUser(target)
+                    "UNBAN_USER" -> if (isActorOwner && target.isNotBlank()) store.unbanCommunityUser(target)
+                    "SLOW_MODE" -> if (isActorOwner) value.toIntOrNull()?.let { store.communitySlowModeSec = it }
+                    "RETENTION" -> if (isActorOwner) value.toIntOrNull()?.let { store.communityRetentionHours = it }
                 }
             }
 

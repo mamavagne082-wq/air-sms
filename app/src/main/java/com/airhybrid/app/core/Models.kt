@@ -46,7 +46,8 @@ enum class PacketType {
     COMMUNITY_MSG,
     COMMUNITY_POLL,
     COMMUNITY_POLL_VOTE,
-    COMMUNITY_VOICE_SIGNAL
+    COMMUNITY_VOICE_SIGNAL,
+    COMMUNITY_ADMIN_ACTION
 }
 
 enum class AppTheme(val id: String, val label: String) {
@@ -185,7 +186,7 @@ data class CommunityMessage(
     val senderAlias: String,
     val senderUsername: String,
     val senderUserId: String = "",
-    val senderRole: String = "", // "ADMIN", "MOD", or ""
+    val senderRole: String = "", // "OWNER", "ADMIN", "MOD", or ""
     val text: String,
     val timestamp: Long = System.currentTimeMillis(),
     val isMine: Boolean = false,
@@ -194,7 +195,9 @@ data class CommunityMessage(
     val isPoll: Boolean = false,
     val pollOptions: List<String> = emptyList(),
     val pollVotes: Map<String, Int> = emptyMap(), // voter canonicalPeerKey -> optionIndex
-    val deleted: Boolean = false
+    val deleted: Boolean = false,
+    val mediaType: String = "", // "", "PHOTO", or "VOICE"
+    val mediaCaption: String = ""
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -210,6 +213,8 @@ data class CommunityMessage(
         put("isMine", isMine)
         if (reaction.isNotEmpty()) put("reaction", reaction)
         if (replyPreview.isNotEmpty()) put("replyPreview", replyPreview)
+        if (mediaType.isNotEmpty()) put("mediaType", mediaType)
+        if (mediaCaption.isNotEmpty()) put("mediaCaption", mediaCaption)
         if (isPoll) {
             put("isPoll", true)
             put("pollOptions", org.json.JSONArray(pollOptions))
@@ -248,7 +253,9 @@ data class CommunityMessage(
                 isPoll = o.optBoolean("isPoll", false),
                 pollOptions = opts,
                 pollVotes = votes,
-                deleted = o.optBoolean("deleted", false)
+                deleted = o.optBoolean("deleted", false),
+                mediaType = o.optString("mediaType", ""),
+                mediaCaption = o.optString("mediaCaption", "")
             )
         }.getOrNull()
     }

@@ -1437,8 +1437,13 @@ class MainActivity : AppCompatActivity() {
         tvProfileStatusBubble.text = "${store.emojiStatus} ${store.aboutStatus}"
         tvProfileBioBody.text = store.aboutStatus.ifBlank { "Tap to write your bio…" }
         renderProfileAvatar()
-        tvProfileName.text = store.displayName
-        tvProfileUsername.text = "${store.emojiStatus} @${store.username}  •  ID: ${store.userId}"
+        tvProfileName.text = if (store.isOwner) "${store.displayName}  •  OWNER / ADMIN" else store.displayName
+        val roleSuffix = when {
+            store.isOwner -> "  •  OWNER / ADMIN"
+            store.isModerator -> "  •  MOD"
+            else -> ""
+        }
+        tvProfileUsername.text = "${store.emojiStatus} @${store.username}  •  ID: ${store.userId}$roleSuffix"
         // Style settings rows as premium grouped rounded cards
         val rowIds = listOf(
             R.id.rowSettingNetwork, R.id.rowSettingDevices, R.id.rowSettingAccount,
@@ -3216,20 +3221,26 @@ class MainActivity : AppCompatActivity() {
 
     // ==================== PERMISSIONS, BATTERY & AUTO-UPDATER ====================
 
+    private fun getAppVersionPair(): Pair<String, Int> = runCatching {
+        val pi = packageManager.getPackageInfo(packageName, 0)
+        val verCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pi.longVersionCode.toInt() else @Suppress("DEPRECATION") pi.versionCode
+        (pi.versionName ?: "1.0.0") to verCode
+    }.getOrDefault("1.0.0" to 0)
+
     private fun checkForAppUpdateManually() {
-        val currentVersion = runCatching {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0.0"
-        }.getOrDefault("1.0.0")
+        val (currentVersion, currentCode) = getAppVersionPair()
         tvSettingUpdatesSub.text = "Checking for updates…"
         Toast.makeText(this, "Checking for updates…", Toast.LENGTH_SHORT).show()
 
         lifecycleScope.launch {
-            when (val result = AppUpdater.checkForUpdateDetailed(currentVersion)) {
+            when (val result = AppUpdater.checkForUpdateDetailed(currentVersion, currentCode)) {
                 is UpdateCheckResult.UpdateAvailable -> {
+                    store.lastUpdateCheckAtMs = System.currentTimeMillis()
                     tvSettingUpdatesSub.text = "Update available: v${result.release.versionName}"
                     showUpdateAvailableDialog(result.release)
                 }
                 is UpdateCheckResult.UpToDate -> {
+                    store.lastUpdateCheckAtMs = System.currentTimeMillis()
                     tvSettingUpdatesSub.text = "Up to date (v${result.currentVersion})"
                     AlertDialog.Builder(this@MainActivity)
                         .setTitle("You're up to date")
@@ -3251,18 +3262,24 @@ class MainActivity : AppCompatActivity() {
 
     private fun checkForAppUpdateSilently() {
         if (updateCheckInFlight) return
-        // Only apply a 5-minute cooldown if the user explicitly tapped "Later"
-        if (lastUpdateLaterAtMs > 0L && System.currentTimeMillis() - lastUpdateLaterAtMs < 5 * 60 * 1000L) {
+        val now = System.currentTimeMillis()
+        // 5-minute snooze if user tapped "Later"
+        if (lastUpdateLaterAtMs > 0L && now - lastUpdateLaterAtMs < 5 * 60 * 1000L) {
             return
         }
-        val currentVersion = runCatching {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0.0"
-        }.getOrDefault("1.0.0")
+        // 6-hour client-side cache/cooldown after a successful check
+        if (store.lastUpdateCheckAtMs > 0L && now - store.lastUpdateCheckAtMs < AppUpdater.AUTO_CHECK_INTERVAL_MS) {
+            return
+        }
+        val (currentVersion, currentCode) = getAppVersionPair()
 
         updateCheckInFlight = true
         lifecycleScope.launch {
             try {
-                val res = AppUpdater.checkForUpdateDetailed(currentVersion)
+                val res = AppUpdater.checkForUpdateDetailed(currentVersion, currentCode)
+                if (res is UpdateCheckResult.UpdateAvailable || res is UpdateCheckResult.UpToDate) {
+                    store.lastUpdateCheckAtMs = System.currentTimeMillis()
+                }
                 if (res is UpdateCheckResult.UpdateAvailable && !isFinishing && !isDestroyed) {
                     showUpdateAvailableDialog(res.release)
                 }

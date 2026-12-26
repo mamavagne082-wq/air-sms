@@ -175,12 +175,32 @@
 
         <ImageButton
             android:id="@+id/btnCommPoll"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="Create Poll"
-            android:padding="8dp"
+            android:padding="6dp"
             android:src="@drawable/ic_add"
+            app:tint="#8696A0" />
+
+        <ImageButton
+            android:id="@+id/btnCommPhoto"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Post Photo"
+            android:padding="6dp"
+            android:src="@drawable/ic_camera"
+            app:tint="#8696A0" />
+
+        <ImageButton
+            android:id="@+id/btnCommVoice"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Post Voice Note"
+            android:padding="6dp"
+            android:src="@drawable/ic_mic"
             app:tint="#8696A0" />
 
         <EditText

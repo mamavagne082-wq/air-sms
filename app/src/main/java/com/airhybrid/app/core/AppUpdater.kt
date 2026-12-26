@@ -15,12 +15,13 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 data class ReleaseInfo(
+    val versionCode: Int = 0,
     val versionName: String,
     val tagName: String,
     val releaseNotes: String,
     val apkDownloadUrl: String,
     val apkFileName: String,
-    val apkSizeBytes: Long
+    val apkSizeBytes: Long = 0L
 )
 
 sealed class UpdateCheckResult {
@@ -30,140 +31,172 @@ sealed class UpdateCheckResult {
 }
 
 /**
- * Cache-bypassing GitHub Releases auto-updater (pure JDK HttpURLConnection, zero extra libraries).
- * Checks: https://api.github.com/repos/mamavagne082-wq/air-sms/releases/latest
+ * Rate-limit-free GitHub auto-updater (zero api.github.com calls, zero HTTP 403!).
+ * Primary: https://raw.githubusercontent.com/mamavagne082-wq/air-sms/main/version.json
+ * Fallback: non-API redirect header of https://github.com/mamavagne082-wq/air-sms/releases/latest
  */
 object AppUpdater {
 
-    private const val LATEST_RELEASE_API =
-        "https://api.github.com/repos/mamavagne082-wq/air-sms/releases/latest"
+    private const val REPO_OWNER = "mamavagne082-wq"
+    private const val REPO_NAME = "air-sms"
+    private const val VERSION_JSON_URL =
+        "https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/main/version.json"
+    private const val LATEST_REDIRECT_URL =
+        "https://github.com/$REPO_OWNER/$REPO_NAME/releases/latest"
     private const val CONNECT_TIMEOUT_MS = 7000
     private const val READ_TIMEOUT_MS = 12000
     private const val DOWNLOAD_TIMEOUT_MS = 60000
 
-    suspend fun checkForUpdate(currentVersion: String): ReleaseInfo? {
-        return (checkForUpdateDetailed(currentVersion) as? UpdateCheckResult.UpdateAvailable)?.release
+    const val AUTO_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000L // 6 hours
+
+    private fun preferredAbi(): String =
+        if (Build.SUPPORTED_ABIS.any { it.contains("arm64") }) "arm64-v8a" else "armeabi-v7a"
+
+    suspend fun checkForUpdate(currentVersion: String, currentVersionCode: Int = 0): ReleaseInfo? {
+        return (checkForUpdateDetailed(currentVersion, currentVersionCode) as? UpdateCheckResult.UpdateAvailable)?.release
     }
 
-    suspend fun checkForUpdateDetailed(currentVersion: String): UpdateCheckResult =
-        withContext(Dispatchers.IO) {
-            var conn: HttpURLConnection? = null
-            try {
-                val urlStr = "$LATEST_RELEASE_API?t=${System.currentTimeMillis()}"
-                conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    useCaches = false
-                    defaultUseCaches = false
-                    connectTimeout = CONNECT_TIMEOUT_MS
-                    readTimeout = READ_TIMEOUT_MS
-                    setRequestProperty("Accept", "application/vnd.github+json")
-                    setRequestProperty("Cache-Control", "no-cache, no-store, must-revalidate")
-                    setRequestProperty("Pragma", "no-cache")
-                    setRequestProperty("Expires", "0")
-                    setRequestProperty("User-Agent", "AM-Air-sms-Android/$currentVersion")
-                }
+    suspend fun checkForUpdateDetailed(
+        currentVersion: String,
+        currentVersionCode: Int = 0
+    ): UpdateCheckResult = withContext(Dispatchers.IO) {
+        val localVersion = normalizeVersion(currentVersion)
 
-                val code = conn.responseCode
-                if (code == 403 || code == 429) {
-                    return@withContext UpdateCheckResult.Error(
-                        "GitHub API rate limit reached (HTTP $code). Try again shortly.",
-                        currentVersion
-                    )
-                }
-                if (code !in 200..299) {
-                    return@withContext UpdateCheckResult.Error(
-                        "Update server returned HTTP $code",
-                        currentVersion
-                    )
-                }
+        // 1. Primary: Rate-limit-free raw version.json
+        val jsonResult = fetchFromVersionJson(localVersion, currentVersionCode)
+        if (jsonResult != null) return@withContext jsonResult
 
-                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                val json = JSONObject(body)
-                val tag = json.optString("tag_name", "").trim()
-                if (tag.isEmpty()) {
-                    return@withContext UpdateCheckResult.Error(
-                        "Latest release tag missing on GitHub",
-                        currentVersion
-                    )
-                }
+        // 2. Fallback: Non-API redirect header on /releases/latest
+        fetchFromLatestRedirect(localVersion)
+    }
 
-                val remoteVersion = normalizeVersion(tag)
-                val localVersion = normalizeVersion(currentVersion)
-                if (compareVersions(remoteVersion, localVersion) <= 0) {
-                    return@withContext UpdateCheckResult.UpToDate(localVersion, remoteVersion)
-                }
-
-                val assets = json.optJSONArray("assets")
-                if (assets == null || assets.length() == 0) {
-                    return@withContext UpdateCheckResult.Error(
-                        "Release v$remoteVersion has no APK attached yet",
-                        currentVersion
-                    )
-                }
-
-                val preferredAbi = if (Build.SUPPORTED_ABIS.any { it.contains("arm64") }) {
-                    "arm64-v8a"
-                } else {
-                    "armeabi-v7a"
-                }
-
-                var exactUrl = ""
-                var exactName = ""
-                var exactSize = 0L
-                var fallbackUrl = ""
-                var fallbackName = ""
-                var fallbackSize = 0L
-
-                for (i in 0 until assets.length()) {
-                    val asset = assets.getJSONObject(i)
-                    val name = asset.optString("name", "")
-                    val url = asset.optString("browser_download_url", "")
-                    val size = asset.optLong("size", 0L)
-                    if (name.endsWith(".apk", ignoreCase = true) && url.isNotEmpty()) {
-                        if (name.contains(preferredAbi, ignoreCase = true)) {
-                            exactUrl = url
-                            exactName = name
-                            exactSize = size
-                            break
-                        } else if (fallbackUrl.isEmpty()) {
-                            fallbackUrl = url
-                            fallbackName = name
-                            fallbackSize = size
-                        }
-                    }
-                }
-
-                val bestUrl = exactUrl.ifEmpty { fallbackUrl }
-                val bestName = exactName.ifEmpty { fallbackName }
-                val bestSize = if (exactUrl.isNotEmpty()) exactSize else fallbackSize
-
-                if (bestUrl.isEmpty()) {
-                    return@withContext UpdateCheckResult.Error(
-                        "No compatible APK found in v$remoteVersion",
-                        currentVersion
-                    )
-                }
-
-                UpdateCheckResult.UpdateAvailable(
-                    release = ReleaseInfo(
-                        versionName = remoteVersion,
-                        tagName = tag,
-                        releaseNotes = json.optString("body", "").trim(),
-                        apkDownloadUrl = bestUrl,
-                        apkFileName = bestName,
-                        apkSizeBytes = bestSize
-                    ),
-                    currentVersion = localVersion
-                )
-            } catch (e: Exception) {
-                UpdateCheckResult.Error(
-                    e.localizedMessage?.takeIf { it.isNotBlank() } ?: "Unable to check for updates",
-                    currentVersion
-                )
-            } finally {
-                conn?.disconnect()
+    private fun fetchFromVersionJson(
+        localVersion: String,
+        localVersionCode: Int
+    ): UpdateCheckResult? {
+        var conn: HttpURLConnection? = null
+        return try {
+            val urlStr = "$VERSION_JSON_URL?t=${System.currentTimeMillis()}"
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                useCaches = false
+                defaultUseCaches = false
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                setRequestProperty("Cache-Control", "no-cache, no-store, must-revalidate")
+                setRequestProperty("Pragma", "no-cache")
+                setRequestProperty("Expires", "0")
+                setRequestProperty("User-Agent", "AM-Air-sms-Android/$localVersion")
             }
+            if (conn.responseCode !in 200..299) return null
+
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val json = JSONObject(body)
+            val remoteCode = json.optInt("versionCode", 0)
+            val remoteNameRaw = json.optString("versionName", "").trim()
+            if (remoteNameRaw.isEmpty()) return null
+
+            val remoteVersion = normalizeVersion(remoteNameRaw)
+            val tag = if (remoteNameRaw.startsWith("v", ignoreCase = true)) remoteNameRaw else "v$remoteVersion"
+
+            val isNewer = when {
+                localVersionCode > 0 && remoteCode > 0 ->
+                    remoteCode > localVersionCode || compareVersions(remoteVersion, localVersion) > 0
+                else ->
+                    compareVersions(remoteVersion, localVersion) > 0
+            }
+
+            if (!isNewer) {
+                return UpdateCheckResult.UpToDate(localVersion, remoteVersion)
+            }
+
+            val abi = preferredAbi()
+            val arm64Url = json.optString("arm64Url", "").trim()
+            val arm32Url = json.optString("arm32Url", "").trim()
+            val defaultUrl = "https://github.com/$REPO_OWNER/$REPO_NAME/releases/download/$tag/app-$abi-release.apk"
+            val bestUrl = when {
+                abi == "arm64-v8a" && arm64Url.isNotEmpty() -> arm64Url
+                abi != "arm64-v8a" && arm32Url.isNotEmpty() -> arm32Url
+                arm64Url.isNotEmpty() -> arm64Url
+                arm32Url.isNotEmpty() -> arm32Url
+                else -> defaultUrl
+            }
+            val fileName = bestUrl.substringAfterLast("/").ifBlank { "app-$abi-release.apk" }
+            val changelog = json.optString("changelog", "").trim()
+
+            UpdateCheckResult.UpdateAvailable(
+                release = ReleaseInfo(
+                    versionCode = remoteCode,
+                    versionName = remoteVersion,
+                    tagName = tag,
+                    releaseNotes = changelog,
+                    apkDownloadUrl = bestUrl,
+                    apkFileName = fileName,
+                    apkSizeBytes = json.optLong("apkSizeBytes", 0L)
+                ),
+                currentVersion = localVersion
+            )
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
         }
+    }
+
+    private fun fetchFromLatestRedirect(localVersion: String): UpdateCheckResult {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(LATEST_REDIRECT_URL).openConnection() as HttpURLConnection).apply {
+                requestMethod = "HEAD"
+                instanceFollowRedirects = false
+                useCaches = false
+                defaultUseCaches = false
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                setRequestProperty("Cache-Control", "no-cache")
+                setRequestProperty("User-Agent", "AM-Air-sms-Android/$localVersion")
+            }
+            val code = conn.responseCode
+            val location = conn.getHeaderField("Location").orEmpty()
+            if (code !in 301..308 || location.isBlank()) {
+                return UpdateCheckResult.Error(
+                    "Unable to reach update manifest (HTTP $code). Check your internet connection.",
+                    localVersion
+                )
+            }
+            val tag = location.substringAfterLast("/tag/").substringBefore("?").substringBefore("#").trim()
+            if (tag.isEmpty() || tag.contains("/")) {
+                return UpdateCheckResult.Error(
+                    "Latest release tag not found from redirect.",
+                    localVersion
+                )
+            }
+            val remoteVersion = normalizeVersion(tag)
+            if (compareVersions(remoteVersion, localVersion) <= 0) {
+                return UpdateCheckResult.UpToDate(localVersion, remoteVersion)
+            }
+            val abi = preferredAbi()
+            val apkName = "app-$abi-release.apk"
+            val dlUrl = "https://github.com/$REPO_OWNER/$REPO_NAME/releases/download/$tag/$apkName"
+            UpdateCheckResult.UpdateAvailable(
+                release = ReleaseInfo(
+                    versionName = remoteVersion,
+                    tagName = tag,
+                    releaseNotes = "New release $tag available for download.",
+                    apkDownloadUrl = dlUrl,
+                    apkFileName = apkName
+                ),
+                currentVersion = localVersion
+            )
+        } catch (e: Exception) {
+            UpdateCheckResult.Error(
+                e.localizedMessage?.takeIf { it.isNotBlank() } ?: "Unable to check for updates",
+                localVersion
+            )
+        } finally {
+            conn?.disconnect()
+        }
+    }
 
     suspend fun downloadApk(
         context: Context,
