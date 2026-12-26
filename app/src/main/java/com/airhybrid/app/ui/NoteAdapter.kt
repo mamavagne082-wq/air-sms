@@ -19,13 +19,18 @@ import java.io.File
 
 /**
  * Messenger-style horizontal top strip on Chats screen:
- * - First item: "Your story" (with floating Note bubble if active).
+ * - First item (`Your story`): split tap targets!
+ *   • Tapping `tvNoteBubble` (`Note…`) opens NoteComposerActivity directly (up to 200 chars, reactions, music).
+ *   • Tapping circular avatar / `Your story` opens StoryViewerActivity (if story exists, with Activity + Add story)
+ *     OR opens StoryComposerActivity directly (if no active story).
  * - Friend items (STRICTLY ONLINE ONLY): colored Story ring + floating Note bubble + green dot.
- * - When Offline / LAN / Mesh: ONLY "Your story" is shown (hides others' Notes, Stories, Online dots).
+ *   • Tapping friend Note bubble opens Note view card with music playback + reactions.
+ *   • Tapping friend Avatar / Name opens their Story (if active) or Note or Chat.
  */
 class NoteAdapter(
-    private val onMyNoteClick: () -> Unit,
-    private val onPeerStoryOrNoteClick: (Peer, StoryEntry?, NoteEntry?) -> Unit
+    private val onMyNoteBubbleClick: () -> Unit,
+    private val onMyStoryAvatarClick: () -> Unit,
+    private val onPeerStoryOrNoteClick: (Peer, StoryEntry?, NoteEntry?, Boolean) -> Unit
 ) : RecyclerView.Adapter<NoteAdapter.NoteVH>() {
 
     data class StripFriend(
@@ -91,6 +96,7 @@ class NoteAdapter(
 
     inner class NoteVH(itemView: View) : RecyclerView.ViewHolder(itemView) {
         private val tvBubble: TextView = itemView.findViewById(R.id.tvNoteBubble)
+        private val frameAvatar: View = itemView.findViewById(R.id.frameNoteAvatar)
         private val ringView: View = itemView.findViewById(R.id.viewStoryRing)
         private val tvAvatar: TextView = itemView.findViewById(R.id.tvNoteAvatar)
         private val ivAvatar: ImageView = itemView.findViewById(R.id.ivNoteAvatar)
@@ -98,9 +104,11 @@ class NoteAdapter(
         private val tvName: TextView = itemView.findViewById(R.id.tvNoteName)
 
         fun bindMine() {
+            tvBubble.visibility = View.VISIBLE
             tvBubble.text = myNoteText.ifBlank { if (isOnlineMode) "Note…" else "Offline" }
-            tvBubble.alpha = if (myNoteText.isNotBlank()) 1f else 0.72f
+            tvBubble.alpha = if (myNoteText.isNotBlank()) 1f else 0.78f
             tvName.text = "Your story"
+            tvBadge.visibility = if (myHasStory) View.GONE else View.VISIBLE
             tvBadge.text = "+"
             tvBadge.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#25D366"))
             tvBadge.setTextColor(Color.parseColor("#0B141A"))
@@ -108,7 +116,12 @@ class NoteAdapter(
                 Color.parseColor(if (myHasStory) "#25D366" else "#2A3942")
             )
             bindAvatar(myDisplayName, myAvatarPath)
-            itemView.setOnClickListener { onMyNoteClick() }
+
+            // Split tap targets matching Facebook Messenger UX
+            tvBubble.setOnClickListener { onMyNoteBubbleClick() }
+            frameAvatar.setOnClickListener { onMyStoryAvatarClick() }
+            tvName.setOnClickListener { onMyStoryAvatarClick() }
+            itemView.setOnClickListener { onMyStoryAvatarClick() }
         }
 
         fun bindFriend(item: StripFriend) {
@@ -142,7 +155,14 @@ class NoteAdapter(
                 Color.parseColor(if (hasStory) "#25D366" else "#00000000")
             )
             bindAvatar(p.displayTitle(), p.avatarPath)
-            itemView.setOnClickListener { onPeerStoryOrNoteClick(p, item.story, item.note) }
+
+            tvBubble.setOnClickListener {
+                if (hasNote) onPeerStoryOrNoteClick(p, item.story, item.note, true)
+                else onPeerStoryOrNoteClick(p, item.story, item.note, false)
+            }
+            frameAvatar.setOnClickListener { onPeerStoryOrNoteClick(p, item.story, item.note, false) }
+            tvName.setOnClickListener { onPeerStoryOrNoteClick(p, item.story, item.note, false) }
+            itemView.setOnClickListener { onPeerStoryOrNoteClick(p, item.story, item.note, false) }
         }
 
         private fun bindAvatar(name: String, path: String) {

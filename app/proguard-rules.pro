@@ -35,9 +35,14 @@
     public static int v(...);
 }
 
-# Google Nearby Connections & Play Services
+# Google Nearby Connections, Auth & Play Services
 -dontwarn com.google.android.gms.**
 -keep class com.google.android.gms.nearby.** { *; }
+-keep class com.google.android.gms.auth.** { *; }
+-keep class com.airhybrid.app.core.NoteEntry { *; }
+-keep class com.airhybrid.app.core.StoryEntry { *; }
+-keep class com.airhybrid.app.core.OnlineTrack { *; }
+-keep class com.airhybrid.app.core.MusicClipSelection { *; }
 
 # ZXing QR core
 -dontwarn com.google.zxing.**

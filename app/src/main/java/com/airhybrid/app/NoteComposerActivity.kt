@@ -12,17 +12,17 @@ import android.widget.EditText
 import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
 import com.airhybrid.app.core.AppStore
 import com.airhybrid.app.core.NoteEntry
-import java.io.File
+import com.airhybrid.app.ui.MusicPickerBottomSheet
 import java.util.UUID
 
 /**
- * Full-screen Instagram / Messenger-style `New note` composer (replaces plain dialog).
- * Includes live floating thought-bubble preview above the user's avatar + local `Add music` tag picker.
+ * Full-screen Instagram / Messenger-style `New note` composer.
+ * Supports up to 200 chars (~40-60 words), live character/word counter,
+ * active note reactions list, edit/delete, and online iTunes 15s/20s clip picker.
  */
 class NoteComposerActivity : AppCompatActivity() {
 
@@ -30,26 +30,13 @@ class NoteComposerActivity : AppCompatActivity() {
     private lateinit var etNote: EditText
     private lateinit var tvMusicChip: TextView
     private lateinit var tvCharCount: TextView
+
     private var selectedMusicTitle = ""
     private var selectedMusicArtist = ""
-    private var selectedMusicUri = ""
-
-    private val audioPickerLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            val fileName = runCatching {
-                contentResolver.query(uri, null, null, null, null)?.use { c ->
-                    val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-                    if (c.moveToFirst() && idx >= 0) c.getString(idx) else null
-                }
-            }.getOrNull().orEmpty().substringBeforeLast(".").take(26).ifBlank { "Selected track" }
-            selectedMusicTitle = fileName
-            selectedMusicArtist = "Local Audio"
-            selectedMusicUri = uri.toString()
-            renderMusicChip()
-        }
-    }
+    private var selectedArtworkUrl = ""
+    private var selectedPreviewUrl = ""
+    private var clipStartMs = 0
+    private var clipDurationMs = 15_000
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -62,6 +49,8 @@ class NoteComposerActivity : AppCompatActivity() {
         val tvAvatar = findViewById<TextView>(R.id.tvNoteCompAvatar)
         val ivAvatar = findViewById<ImageView>(R.id.ivNoteCompAvatar)
         val btnDelete = findViewById<View>(R.id.btnNoteDelete)
+        val layoutReactions = findViewById<View>(R.id.layoutNoteReactions)
+        val tvReactionsList = findViewById<TextView>(R.id.tvNoteReactionsList)
 
         tvAvatar.text = store.displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "A"
         val avatarFile = store.getProfileAvatarFile()
@@ -74,29 +63,57 @@ class NoteComposerActivity : AppCompatActivity() {
             }
         }
 
-        // Pre-fill existing active note if any
+        // Pre-fill existing active note & show its reactions if any
         val existing = store.getActiveNotes().firstOrNull { it.isMine }
         if (existing != null) {
             etNote.setText(existing.text)
             etNote.setSelection(existing.text.length)
             selectedMusicTitle = existing.musicTitle
             selectedMusicArtist = existing.musicArtist
-            selectedMusicUri = existing.musicUri
+            selectedArtworkUrl = existing.musicArtworkUrl
+            selectedPreviewUrl = existing.musicPreviewUrl
+            clipStartMs = existing.clipStartMs
+            clipDurationMs = existing.clipDurationMs
             renderMusicChip()
             btnDelete.visibility = View.VISIBLE
+            layoutReactions.visibility = View.VISIBLE
+            tvReactionsList.text = if (existing.reactions.isEmpty()) {
+                "No reactions yet — friends can react or reply to your 24h note."
+            } else {
+                existing.reactions.joinToString("\n")
+            }
         }
 
-        tvCharCount.text = "${etNote.text.length}/60"
+        updateCounter(etNote.text?.toString().orEmpty())
         etNote.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                tvCharCount.text = "${s?.length ?: 0}/60"
+                updateCounter(s?.toString().orEmpty())
             }
             override fun afterTextChanged(s: Editable?) {}
         })
 
         findViewById<View>(R.id.btnNoteClose).setOnClickListener { finish() }
-        findViewById<View>(R.id.btnNoteAddMusic).setOnClickListener { showMusicPicker() }
+        findViewById<View>(R.id.btnNoteAddMusic).setOnClickListener {
+            MusicPickerBottomSheet(this, lifecycleScope) { clip ->
+                if (clip == null) {
+                    selectedMusicTitle = ""
+                    selectedMusicArtist = ""
+                    selectedArtworkUrl = ""
+                    selectedPreviewUrl = ""
+                    clipStartMs = 0
+                    clipDurationMs = 15_000
+                } else {
+                    selectedMusicTitle = clip.title
+                    selectedMusicArtist = clip.artist
+                    selectedArtworkUrl = clip.artworkUrl
+                    selectedPreviewUrl = clip.previewUrl
+                    clipStartMs = clip.clipStartMs
+                    clipDurationMs = clip.clipDurationMs
+                }
+                renderMusicChip()
+            }.show()
+        }
         btnDelete.setOnClickListener {
             store.deleteMyNote()
             Toast.makeText(this, "Note deleted", Toast.LENGTH_SHORT).show()
@@ -121,7 +138,11 @@ class NoteComposerActivity : AppCompatActivity() {
                 isMine = true,
                 musicTitle = selectedMusicTitle,
                 musicArtist = selectedMusicArtist,
-                musicUri = selectedMusicUri
+                musicArtworkUrl = selectedArtworkUrl,
+                musicPreviewUrl = selectedPreviewUrl,
+                clipStartMs = clipStartMs,
+                clipDurationMs = clipDurationMs,
+                reactions = existing?.reactions.orEmpty()
             )
             store.upsertNote(note)
             setResult(Activity.RESULT_OK, Intent().putExtra(EXTRA_NOTE_JSON, note.toJson().toString()))
@@ -130,32 +151,16 @@ class NoteComposerActivity : AppCompatActivity() {
         }
     }
 
-    private fun showMusicPicker() {
-        val options = arrayOf(
-            "🎧 Pick audio file from phone",
-            "🎶 Midnight Lo-Fi — Chill Beats",
-            "🎶 Acoustic Breeze — Studio",
-            "🎶 City Lights — Synthwave",
-            "Remove music"
-        )
-        AlertDialog.Builder(this)
-            .setTitle("Add music to Note")
-            .setItems(options) { _, idx ->
-                when (idx) {
-                    0 -> runCatching { audioPickerLauncher.launch(arrayOf("audio/*")) }
-                    1 -> { selectedMusicTitle = "Midnight Lo-Fi"; selectedMusicArtist = "Chill Beats"; renderMusicChip() }
-                    2 -> { selectedMusicTitle = "Acoustic Breeze"; selectedMusicArtist = "Studio"; renderMusicChip() }
-                    3 -> { selectedMusicTitle = "City Lights"; selectedMusicArtist = "Synthwave"; renderMusicChip() }
-                    4 -> { selectedMusicTitle = ""; selectedMusicArtist = ""; selectedMusicUri = ""; renderMusicChip() }
-                }
-            }
-            .show()
+    private fun updateCounter(raw: String) {
+        val words = if (raw.isBlank()) 0 else raw.trim().split(Regex("\\s+")).size
+        tvCharCount.text = "${raw.length}/200 • $words word${if (words == 1) "" else "s"}"
     }
 
     private fun renderMusicChip() {
         if (selectedMusicTitle.isNotBlank()) {
+            val sec = (clipDurationMs / 1000).coerceIn(15, 20)
             tvMusicChip.visibility = View.VISIBLE
-            tvMusicChip.text = "♪ $selectedMusicTitle${if (selectedMusicArtist.isNotBlank()) " • $selectedMusicArtist" else ""}"
+            tvMusicChip.text = "♪ $selectedMusicTitle • $selectedMusicArtist (${sec}s)"
         } else {
             tvMusicChip.visibility = View.GONE
         }

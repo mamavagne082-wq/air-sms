@@ -52,6 +52,8 @@ import com.airhybrid.app.core.AppUpdater
 import com.airhybrid.app.core.CallLogEntry
 import com.airhybrid.app.core.ChatMessage
 import com.airhybrid.app.core.CryptoManager
+import com.airhybrid.app.core.DriveBackupManager
+import com.airhybrid.app.core.DriveOpResult
 import com.airhybrid.app.core.MediaSaveHelper
 import com.airhybrid.app.core.NoteEntry
 import com.airhybrid.app.core.OtpAuthManager
@@ -84,7 +86,7 @@ import java.util.Locale
 class MainActivity : AppCompatActivity() {
 
     private enum class ChatFilter { ALL, UNREAD, ONLINE, MESH, FAVORITES, GROUPS }
-    private enum class HomeTab { CHATS, UPDATES, REQUESTS, CALLS }
+    private enum class HomeTab { CHATS, COMMUNITY, REQUESTS, CALLS }
 
     private lateinit var store: AppStore
     private lateinit var mediaEngine: MediaEngine
@@ -128,15 +130,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvScanStatus: TextView
     private lateinit var tvNavChatsBadge: TextView
     private lateinit var tabChats: View
-    private lateinit var tabUpdates: View
+    private lateinit var tabCommunity: View
     private lateinit var tabRequests: View
     private lateinit var tabCalls: View
     private lateinit var pillChats: View
-    private lateinit var pillUpdates: View
+    private lateinit var pillCommunity: View
     private lateinit var pillRequests: View
     private lateinit var pillCalls: View
     private lateinit var labelChats: TextView
-    private lateinit var labelUpdates: TextView
+    private lateinit var labelCommunity: TextView
     private lateinit var labelRequests: TextView
     private lateinit var labelCalls: TextView
     private lateinit var tvNavRequestsBadge: TextView
@@ -157,10 +159,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var chipGroups: TextView
     private lateinit var rvNotesStrip: RecyclerView
     private lateinit var noteAdapter: NoteAdapter
-    private lateinit var tvStoriesList: TextView
     private lateinit var tvCallLogsContent: TextView
-    private lateinit var tvMyStatusAvatar: TextView
-    private lateinit var tvMyStatusText: TextView
+    private lateinit var tvSettingBackupSub: TextView
 
     // Chat views
     private lateinit var rvMessages: RecyclerView
@@ -250,6 +250,10 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
+            if (result.data?.getBooleanExtra(StoryViewerActivity.EXTRA_OPEN_ADD_STORY, false) == true) {
+                storyComposerLauncher.launch(Intent(this, StoryComposerActivity::class.java))
+                return@registerForActivityResult
+            }
             val peerKey = result.data?.getStringExtra(StoryViewerActivity.EXTRA_REPLY_PEER_KEY).orEmpty()
             val text = result.data?.getStringExtra(StoryViewerActivity.EXTRA_REPLY_TEXT).orEmpty()
             if (peerKey.isNotBlank() && text.isNotBlank()) {
@@ -258,6 +262,19 @@ class MainActivity : AppCompatActivity() {
                     lifecycleScope.launch { svc.sendText(peerKey, text) }
                 }
             }
+        }
+        renderNotesStrip(store.getActiveNotes())
+        refreshPeersList()
+    }
+
+    private val driveRestoreConsentLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        if (res.resultCode == Activity.RESULT_OK) {
+            store.driveBackupConnected = true
+            runPostLoginDriveRestore(isRetryAfterConsent = true)
+        } else {
+            finishPostLoginFlow(offerBackupSetup = true)
         }
     }
 
@@ -290,12 +307,6 @@ class MainActivity : AppCompatActivity() {
             renderNotesStrip(store.getActiveNotes())
             refreshPeersList()
         }
-    }
-
-    private val storyPhotoLauncher = registerForActivityResult(
-        ActivityResultContracts.PickVisualMedia()
-    ) { uri: Uri? ->
-        if (uri != null) postPhotoStoryFromUri(uri)
     }
 
     private val customWallpaperLauncher = registerForActivityResult(
@@ -549,7 +560,6 @@ class MainActivity : AppCompatActivity() {
         }
         lifecycleScope.launch {
             store.storiesFlow.collect {
-                renderStoriesList(it)
                 renderNotesStrip(store.getActiveNotes())
                 refreshPeersList()
             }
@@ -561,8 +571,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateCommunityCard() {
         val online = isCurrentlyOnline()
-        cardGlobalCommunity.visibility = if (online) View.VISIBLE else View.GONE
-        if (store.isCommunityMember) {
+        cardGlobalCommunity.alpha = if (online) 1.0f else 0.65f
+        if (!online) {
+            tvCommunityCardSub.text = "Internet required • Connect to join or chat"
+            tvCommunityActionPill.text = "Offline"
+        } else if (store.isCommunityMember) {
             tvCommunityCardSub.text = "Joined as ${store.communityAlias.ifBlank { store.displayName }} • Global chat"
             tvCommunityActionPill.text = "Open"
         } else {
@@ -624,22 +637,6 @@ class MainActivity : AppCompatActivity() {
             otherNotes = others,
             otherStories = otherStories
         )
-    }
-
-    private fun renderStoriesList(stories: List<StoryEntry>) {
-        if (stories.isEmpty()) {
-            tvStoriesList.text = "No stories yet. Share a 24h photo or text story while online."
-            return
-        }
-        tvStoriesList.text = stories.joinToString("\n\n") { s ->
-            val who = if (s.isMine) "My Story" else s.authorName
-            val kind = if (s.imagePath.isNotBlank()) "📷 Photo" else "✍ Text"
-            "•  $who  —  $kind\n    ${s.text.take(40).ifBlank { "Tap to view" }}"
-        }
-        tvStoriesList.setOnClickListener {
-            val first = stories.firstOrNull() ?: return@setOnClickListener
-            storyViewerLauncher.launch(StoryViewerActivity.createIntent(this, first.id))
-        }
     }
 
     override fun onStart() {
@@ -738,15 +735,15 @@ class MainActivity : AppCompatActivity() {
         tvNavChatsBadge = findViewById(R.id.tvNavChatsBadge)
 
         tabChats = findViewById(R.id.tabChats)
-        tabUpdates = findViewById(R.id.tabUpdates)
+        tabCommunity = findViewById(R.id.tabCommunity)
         tabRequests = findViewById(R.id.tabRequests)
         tabCalls = findViewById(R.id.tabCalls)
         pillChats = findViewById(R.id.pillChats)
-        pillUpdates = findViewById(R.id.pillUpdates)
+        pillCommunity = findViewById(R.id.pillCommunity)
         pillRequests = findViewById(R.id.pillRequests)
         pillCalls = findViewById(R.id.pillCalls)
         labelChats = findViewById(R.id.labelChats)
-        labelUpdates = findViewById(R.id.labelUpdates)
+        labelCommunity = findViewById(R.id.labelCommunity)
         labelRequests = findViewById(R.id.labelRequests)
         labelCalls = findViewById(R.id.labelCalls)
         tvNavRequestsBadge = findViewById(R.id.tvNavRequestsBadge)
@@ -763,10 +760,8 @@ class MainActivity : AppCompatActivity() {
         chipFavorites = findViewById(R.id.chipFavorites)
         chipGroups = findViewById(R.id.chipGroups)
         rvNotesStrip = findViewById(R.id.rvNotesStrip)
-        tvStoriesList = findViewById(R.id.tvStoriesList)
         tvCallLogsContent = findViewById(R.id.tvCallLogsContent)
-        tvMyStatusAvatar = findViewById(R.id.tvMyStatusAvatar)
-        tvMyStatusText = findViewById(R.id.tvMyStatusText)
+        tvSettingBackupSub = findViewById(R.id.tvSettingBackupSub)
 
         rvMessages = findViewById(R.id.rvMessages)
         layoutPinnedBanner = findViewById(R.id.layoutPinnedBanner)
@@ -942,9 +937,14 @@ class MainActivity : AppCompatActivity() {
         }).attachToRecyclerView(rvMessages)
 
         noteAdapter = NoteAdapter(
-            onMyNoteClick = { showUnifiedNoteOrStorySheet() },
-            onPeerStoryOrNoteClick = { peer, story, note ->
-                if (story != null) {
+            onMyNoteBubbleClick = { openMyNoteComposer() },
+            onMyStoryAvatarClick = { openMyStoryOrComposer() },
+            onPeerStoryOrNoteClick = { peer, story, note, bubbleTapped ->
+                if (!isCurrentlyOnline()) {
+                    openChat(peer)
+                } else if (bubbleTapped && note != null) {
+                    showPeerNoteViewCard(peer, note)
+                } else if (story != null) {
                     storyViewerLauncher.launch(StoryViewerActivity.createIntent(this, story.id))
                 } else if (note != null) {
                     showPeerNoteViewCard(peer, note)
@@ -956,7 +956,6 @@ class MainActivity : AppCompatActivity() {
         rvNotesStrip.layoutManager = LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
         rvNotesStrip.adapter = noteAdapter
         renderNotesStrip(store.getActiveNotes())
-        renderStoriesList(store.getActiveStories())
     }
 
     private fun setupListeners() {
@@ -979,7 +978,6 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.cardGlobalCommunity).setOnClickListener { onGlobalCommunityCardClick() }
         findViewById<View>(R.id.cardProfileBio).setOnClickListener { showEditStatusDialog() }
         findViewById<View>(R.id.btnFabNewChat).setOnClickListener { showAddContactDialog(isGroup = false) }
-        findViewById<View>(R.id.rowMyStatus).setOnClickListener { showEditStatusDialog() }
 
         // --- Search bar ---
         etSearchChats.addTextChangedListener(object : TextWatcher {
@@ -1001,16 +999,6 @@ class MainActivity : AppCompatActivity() {
         chipFavorites.setOnClickListener { selectFilter(ChatFilter.FAVORITES) }
         chipGroups.setOnClickListener { selectFilter(ChatFilter.GROUPS) }
         findViewById<View>(R.id.chipAdd).setOnClickListener { showAddContactDialog(isGroup = false) }
-        findViewById<View>(R.id.btnPostTextStory).setOnClickListener { showPostTextStoryDialog() }
-        findViewById<View>(R.id.btnPostPhotoStory).setOnClickListener {
-            if (!isCurrentlyOnline()) {
-                showOfflineNotesStoriesToast()
-            } else {
-                storyPhotoLauncher.launch(
-                    androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                )
-            }
-        }
         findViewById<View>(R.id.btnCancelReply).setOnClickListener { clearReplyBar() }
         findViewById<View>(R.id.btnUnpinBanner).setOnClickListener {
             val convKey = currentConversationKey ?: return@setOnClickListener
@@ -1026,9 +1014,12 @@ class MainActivity : AppCompatActivity() {
             lifecycleScope.launch { svc.sendText(convKey, "👋") }
         }
 
-        // --- 4 Bottom Navigation Tabs ---
+        // --- 4 Bottom Navigation Tabs (Chats, Community, Requests, Calls) ---
         findViewById<View>(R.id.navChats).setOnClickListener { selectTab(HomeTab.CHATS) }
-        findViewById<View>(R.id.navUpdates).setOnClickListener { selectTab(HomeTab.UPDATES) }
+        findViewById<View>(R.id.navCommunity).setOnClickListener {
+            selectTab(HomeTab.COMMUNITY)
+            onGlobalCommunityCardClick()
+        }
         findViewById<View>(R.id.navRequests).setOnClickListener { selectTab(HomeTab.REQUESTS) }
         findViewById<View>(R.id.navCalls).setOnClickListener { selectTab(HomeTab.CALLS) }
 
@@ -1153,6 +1144,9 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.rowSettingNotifications).setOnClickListener {
             Toast.makeText(this, "Notifications active for personal messages only", Toast.LENGTH_SHORT).show()
         }
+        findViewById<View>(R.id.rowSettingBackup).setOnClickListener {
+            startActivity(Intent(this, ChatBackupActivity::class.java))
+        }
         findViewById<View>(R.id.rowSettingStorage).setOnClickListener {
             val mediaBytes = File(filesDir, "media").walkTopDown().filter { it.isFile }.sumOf { it.length() }
             val mb = String.format(Locale.US, "%.2f MB", mediaBytes / (1024f * 1024f))
@@ -1221,18 +1215,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun requestGmailOtp() {
         val email = etAuthEmail.text?.toString()?.trim()?.lowercase().orEmpty()
-        val name = etAuthName.text?.toString()?.trim().orEmpty()
+        val rawName = etAuthName.text?.toString()?.trim().orEmpty()
         val user = etAuthUsername.text?.toString()?.trim()?.lowercase()?.removePrefix("@").orEmpty()
 
-        if (name.isEmpty()) {
-            etAuthName.error = "Enter your full name"
-            etAuthName.requestFocus()
-            return
-        }
         if (!Patterns.EMAIL_ADDRESS.matcher(email).matches() || !email.endsWith("@gmail.com")) {
             etAuthEmail.error = "Enter a valid @gmail.com address"
             etAuthEmail.requestFocus()
             return
+        }
+        val name = rawName.ifBlank {
+            email.substringBefore("@").replaceFirstChar { it.uppercaseChar() }.ifEmpty { "User" }
         }
         pendingAuthEmail = email
         pendingAuthName = name
@@ -1309,16 +1301,72 @@ class MainActivity : AppCompatActivity() {
             if (res.success) {
                 resendTimerJob?.cancel()
                 store.signInWithGmail(pendingAuthEmail, pendingAuthName, pendingAuthUsername)
-                showHomeScreen()
-                requestRuntimePermissions()
-                ensureOfflineRadiosEnabled(promptLocation = true)
-                checkBatteryOptimization()
-                startRelayAnchor()
-                checkForAppUpdateSilently()
+                runPostLoginDriveRestore(isRetryAfterConsent = false)
             } else {
                 etOtpCode.error = res.message
                 Toast.makeText(this@MainActivity, res.message, Toast.LENGTH_SHORT).show()
             }
+        }
+    }
+
+    private fun runPostLoginDriveRestore(isRetryAfterConsent: Boolean) {
+        val bar = ProgressBar(this).apply { isIndeterminate = true; setPadding(0, 24, 0, 12) }
+        val progressDlg = AlertDialog.Builder(this)
+            .setTitle("Restoring your chats from Google Drive…")
+            .setMessage("Checking your private Drive appDataFolder for an encrypted backup…")
+            .setView(bar)
+            .setCancelable(false)
+            .show()
+
+        lifecycleScope.launch {
+            val res = DriveBackupManager.restoreFromGoogleDrive(
+                this@MainActivity,
+                store,
+                allowConsentPrompt = !isRetryAfterConsent
+            )
+            progressDlg.dismiss()
+            when (res) {
+                is DriveOpResult.Success -> {
+                    Toast.makeText(this@MainActivity, res.message, Toast.LENGTH_LONG).show()
+                    finishPostLoginFlow(offerBackupSetup = false)
+                }
+                is DriveOpResult.NeedsConsent -> {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Restore from Google Drive?")
+                        .setMessage("Check your private Google Drive appDataFolder for an existing AM Air sms chat backup?")
+                        .setPositiveButton("Connect Google Drive") { _, _ ->
+                            driveRestoreConsentLauncher.launch(res.consentIntent)
+                        }
+                        .setNegativeButton("Skip for now") { _, _ ->
+                            finishPostLoginFlow(offerBackupSetup = true)
+                        }
+                        .setCancelable(false)
+                        .show()
+                }
+                is DriveOpResult.Failure -> {
+                    finishPostLoginFlow(offerBackupSetup = !store.backupPromptShown)
+                }
+            }
+        }
+    }
+
+    private fun finishPostLoginFlow(offerBackupSetup: Boolean) {
+        showHomeScreen()
+        requestRuntimePermissions()
+        ensureOfflineRadiosEnabled(promptLocation = true)
+        checkBatteryOptimization()
+        startRelayAnchor()
+        checkForAppUpdateSilently()
+        if (offerBackupSetup && !store.backupPromptShown) {
+            store.backupPromptShown = true
+            AlertDialog.Builder(this)
+                .setTitle("Enable Google Drive Chat Backup?")
+                .setMessage("Back up your encrypted chats, contacts, and settings inside your own Google Drive (private appDataFolder) anytime from Settings → Chat Backup.")
+                .setPositiveButton("Set up Backup") { _, _ ->
+                    startActivity(Intent(this, ChatBackupActivity::class.java))
+                }
+                .setNegativeButton("Later", null)
+                .show()
         }
     }
 
@@ -1331,36 +1379,40 @@ class MainActivity : AppCompatActivity() {
         layoutProfileScreen.visibility = View.GONE
         selectTab(currentTab)
         refreshPeersList()
-        tvMyStatusAvatar.text = store.displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "A"
-        tvMyStatusText.text = store.aboutStatus
+        if (DriveBackupManager.shouldRunAutoBackup(this, store)) {
+            lifecycleScope.launch {
+                DriveBackupManager.backupToGoogleDrive(this@MainActivity, store)
+            }
+        }
     }
 
     private fun selectTab(tab: HomeTab) {
         currentTab = tab
         tabChats.visibility = if (tab == HomeTab.CHATS) View.VISIBLE else View.GONE
-        tabUpdates.visibility = if (tab == HomeTab.UPDATES) View.VISIBLE else View.GONE
+        tabCommunity.visibility = if (tab == HomeTab.COMMUNITY) View.VISIBLE else View.GONE
         tabRequests.visibility = if (tab == HomeTab.REQUESTS) View.VISIBLE else View.GONE
         tabCalls.visibility = if (tab == HomeTab.CALLS) View.VISIBLE else View.GONE
 
         pillChats.visibility = if (tab == HomeTab.CHATS) View.VISIBLE else View.INVISIBLE
-        pillUpdates.visibility = if (tab == HomeTab.UPDATES) View.VISIBLE else View.INVISIBLE
+        pillCommunity.visibility = if (tab == HomeTab.COMMUNITY) View.VISIBLE else View.INVISIBLE
         pillRequests.visibility = if (tab == HomeTab.REQUESTS) View.VISIBLE else View.INVISIBLE
         pillCalls.visibility = if (tab == HomeTab.CALLS) View.VISIBLE else View.INVISIBLE
 
         val activeColor = ContextCompat.getColor(this, R.color.wa_text_primary)
         val idleColor = ContextCompat.getColor(this, R.color.wa_text_secondary)
         labelChats.setTextColor(if (tab == HomeTab.CHATS) activeColor else idleColor)
-        labelUpdates.setTextColor(if (tab == HomeTab.UPDATES) activeColor else idleColor)
+        labelCommunity.setTextColor(if (tab == HomeTab.COMMUNITY) activeColor else idleColor)
         labelRequests.setTextColor(if (tab == HomeTab.REQUESTS) activeColor else idleColor)
         labelCalls.setTextColor(if (tab == HomeTab.CALLS) activeColor else idleColor)
 
         tvHomeTitle.text = when (tab) {
             HomeTab.CHATS -> getString(R.string.app_name)
-            HomeTab.UPDATES -> "Updates"
+            HomeTab.COMMUNITY -> "AM Air Community"
             HomeTab.REQUESTS -> "Requests"
             HomeTab.CALLS -> "Calls"
         }
 
+        if (tab == HomeTab.COMMUNITY) updateCommunityCard()
         if (tab == HomeTab.CALLS) renderCallLogs()
     }
 
@@ -1448,8 +1500,8 @@ class MainActivity : AppCompatActivity() {
         val rowIds = listOf(
             R.id.rowSettingNetwork, R.id.rowSettingDevices, R.id.rowSettingAccount,
             R.id.rowSettingPrivacy, R.id.rowSettingLists, R.id.rowSettingChats,
-            R.id.rowSettingNotifications, R.id.rowSettingStorage, R.id.rowSettingBattery,
-            R.id.rowSettingUpdates
+            R.id.rowSettingNotifications, R.id.rowSettingBackup, R.id.rowSettingStorage,
+            R.id.rowSettingBattery, R.id.rowSettingUpdates
         )
         rowIds.forEach { rid ->
             findViewById<View?>(rid)?.let { row ->
@@ -1475,6 +1527,13 @@ class MainActivity : AppCompatActivity() {
         tvSettingNetworkSub.text = modeText
         tvSettingDeviceSub.text = "ID: ${store.userId} (${store.deviceId})"
         tvSettingAccountSub.text = store.userEmail.ifBlank { "Security notifications, Gmail" }
+        val lastBak = store.lastBackupAtMs
+        tvSettingBackupSub.text = if (lastBak > 0L) {
+            val fmt = SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()).format(Date(lastBak))
+            "Last backup: $fmt • Google Drive & .ambak"
+        } else {
+            "Google Drive cloud backup & local .ambak"
+        }
         val curVer = runCatching {
             packageManager.getPackageInfo(packageName, 0).versionName ?: "2.2.0"
         }.getOrDefault("2.2.0")
@@ -1505,7 +1564,22 @@ class MainActivity : AppCompatActivity() {
             .setTitle("Edit profile")
             .setView(view)
             .setPositiveButton(R.string.save) { _, _ ->
-                store.displayName = e1.text?.toString().orEmpty()
+                val newName = e1.text?.toString()?.trim().orEmpty()
+                if (newName.isNotEmpty() && newName != store.displayName) {
+                    if (!store.canChangeDisplayNameNow()) {
+                        val minsLeft = (store.displayNameCooldownRemainingMs() / 60_000L).coerceAtLeast(1)
+                        val hrs = minsLeft / 60
+                        val mins = minsLeft % 60
+                        Toast.makeText(
+                            this,
+                            "Display Name can only be changed once every 24h (wait ${hrs}h ${mins}m).",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    } else {
+                        store.displayName = newName
+                        store.lastDisplayNameChangeAt = System.currentTimeMillis()
+                    }
+                }
                 store.username = e2.text?.toString().orEmpty()
                 openProfileScreen()
             }
@@ -1527,7 +1601,6 @@ class MainActivity : AppCompatActivity() {
                 store.aboutStatus = input.text?.toString().orEmpty()
                 tvProfileStatusBubble.text = "${store.emojiStatus} ${store.aboutStatus}"
                 tvProfileBioBody.text = store.aboutStatus
-                tvMyStatusText.text = "${store.emojiStatus} ${store.aboutStatus}"
                 lifecycleScope.launch { relayService?.syncMyBioOnlineOnly() }
             }
             .setNeutralButton("Emoji") { _, _ ->
@@ -1796,46 +1869,147 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun showUnifiedNoteOrStorySheet() {
+    private fun openMyNoteComposer() {
         if (!isCurrentlyOnline()) {
             Toast.makeText(
                 this,
-                "Internet connection required to view or post Stories & Notes. Offline mode supports SMS & Calls only.",
+                "Internet connection required to view or post Notes. Offline mode supports SMS & Calls only.",
                 Toast.LENGTH_LONG
             ).show()
             return
         }
-        val dialog = com.google.android.material.bottomsheet.BottomSheetDialog(this)
-        val sheetView = LayoutInflater.from(this).inflate(R.layout.sheet_note_or_story, null)
-        sheetView.findViewById<View>(R.id.cardSheetNote).setOnClickListener {
-            performHapticClockTick(it)
-            dialog.dismiss()
-            noteComposerLauncher.launch(Intent(this, NoteComposerActivity::class.java))
+        noteComposerLauncher.launch(Intent(this, NoteComposerActivity::class.java))
+    }
+
+    private fun openMyStoryOrComposer() {
+        if (!isCurrentlyOnline()) {
+            Toast.makeText(
+                this,
+                "Internet connection required to view or post Stories. Offline mode supports SMS & Calls only.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
         }
-        sheetView.findViewById<View>(R.id.cardSheetStory).setOnClickListener {
-            performHapticClockTick(it)
-            dialog.dismiss()
+        val myStories = store.getActiveStories().filter { it.isMine }
+        if (myStories.isNotEmpty()) {
+            storyViewerLauncher.launch(
+                StoryViewerActivity.createIntent(this, myStories.first().id, onlyMine = true)
+            )
+        } else {
             storyComposerLauncher.launch(Intent(this, StoryComposerActivity::class.java))
         }
-        dialog.setContentView(sheetView)
-        dialog.show()
     }
 
     private fun showPeerNoteViewCard(peer: Peer, note: NoteEntry) {
-        val musicLine = if (note.musicTitle.isNotBlank()) {
-            "\n\n♪ ${note.musicTitle}${if (note.musicArtist.isNotBlank()) " • ${note.musicArtist}" else ""}"
-        } else ""
+        val wrap = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(48, 20, 48, 12)
+        }
+        val tvNoteBody = TextView(this).apply {
+            text = note.text
+            setTextColor(android.graphics.Color.WHITE)
+            textSize = 15f
+            setPadding(0, 0, 0, 16)
+        }
+        wrap.addView(tvNoteBody)
+
+        var notePlayer: android.media.MediaPlayer? = null
+        var isPlaying = false
+        fun stopNoteAudio() {
+            isPlaying = false
+            runCatching { notePlayer?.stop() }
+            runCatching { notePlayer?.release() }
+            notePlayer = null
+        }
+
+        if (note.musicTitle.isNotBlank()) {
+            val sec = (note.clipDurationMs / 1000).coerceIn(15, 20)
+            val hasStream = note.musicPreviewUrl.startsWith("https://")
+            val btnMusic = TextView(this).apply {
+                text = if (hasStream) "▶️  ♪ ${note.musicTitle} • ${note.musicArtist} (${sec}s)" else "♪ ${note.musicTitle} • ${note.musicArtist}"
+                setTextColor(android.graphics.Color.parseColor("#53BDEB"))
+                setBackgroundResource(R.drawable.bg_input_bar)
+                setPadding(24, 16, 24, 16)
+                textSize = 13f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+            }
+            if (hasStream) {
+                btnMusic.setOnClickListener {
+                    if (isPlaying) {
+                        stopNoteAudio()
+                        btnMusic.text = "▶️  ♪ ${note.musicTitle} • ${note.musicArtist} (${sec}s)"
+                    } else {
+                        stopNoteAudio()
+                        isPlaying = true
+                        btnMusic.text = "⏸  ♪ ${note.musicTitle} • ${note.musicArtist} (${sec}s)"
+                        runCatching {
+                            notePlayer = android.media.MediaPlayer().apply {
+                                setAudioAttributes(
+                                    android.media.AudioAttributes.Builder()
+                                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                                        .build()
+                                )
+                                setDataSource(note.musicPreviewUrl)
+                                setOnPreparedListener { p ->
+                                    if (note.clipStartMs > 0) runCatching { p.seekTo(note.clipStartMs) }
+                                    p.start()
+                                    lifecycleScope.launch {
+                                        delay(note.clipDurationMs.coerceIn(5_000, 30_000).toLong())
+                                        if (isPlaying) {
+                                            stopNoteAudio()
+                                            btnMusic.text = "▶️  ♪ ${note.musicTitle} • ${note.musicArtist} (${sec}s)"
+                                        }
+                                    }
+                                }
+                                setOnErrorListener { _, _, _ -> stopNoteAudio(); true }
+                                prepareAsync()
+                            }
+                        }
+                    }
+                }
+            }
+            wrap.addView(btnMusic)
+        }
+
+        // Quick reaction emojis
+        val reactRow = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            setPadding(0, 16, 0, 12)
+        }
+        val dlgHolder = arrayOfNulls<AlertDialog>(1)
+        listOf("❤️", "😂", "🔥", "👏").forEach { emoji ->
+            val tvE = TextView(this).apply {
+                text = emoji
+                textSize = 22f
+                setPadding(18, 8, 18, 8)
+                setOnClickListener {
+                    it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    store.reactToNote(note.id, "@${store.username}: $emoji")
+                    lifecycleScope.launch {
+                        relayService?.sendText(peer.canonicalConversationKey(), "Reacted $emoji to your note")
+                    }
+                    Toast.makeText(this@MainActivity, "Sent $emoji", Toast.LENGTH_SHORT).show()
+                    dlgHolder[0]?.dismiss()
+                }
+            }
+            reactRow.addView(tvE)
+        }
+        wrap.addView(reactRow)
+
         val replyInput = EditText(this).apply {
             hint = "Reply to ${peer.displayTitle()}'s note…"
-            setPadding(48, 24, 48, 12)
+            setPadding(24, 18, 24, 14)
         }
-        AlertDialog.Builder(this)
+        wrap.addView(replyInput)
+
+        val dialog = AlertDialog.Builder(this)
             .setTitle("💭 ${peer.displayTitle()}'s Note")
-            .setMessage("${note.text}$musicLine")
-            .setView(replyInput)
+            .setView(wrap)
             .setPositiveButton("Send Reply") { _, _ ->
                 val txt = replyInput.text?.toString()?.trim().orEmpty()
                 if (txt.isNotEmpty()) {
+                    store.reactToNote(note.id, "@${store.username}: $txt")
                     lifecycleScope.launch {
                         relayService?.sendText(peer.canonicalConversationKey(), "Note reply: $txt")
                     }
@@ -1844,7 +2018,10 @@ class MainActivity : AppCompatActivity() {
             }
             .setNeutralButton("Open Chat") { _, _ -> openChat(peer) }
             .setNegativeButton("Close", null)
-            .show()
+            .setOnDismissListener { stopNoteAudio() }
+            .create()
+        dlgHolder[0] = dialog
+        dialog.show()
     }
 
     private fun showAttachmentBottomSheet() {
@@ -2400,110 +2577,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun isCurrentlyOnline(): Boolean =
         relayService?.networkMonitor?.hasInternet() == true
-
-    private fun showOfflineNotesStoriesToast() {
-        Toast.makeText(
-            this,
-            "Online connection required for Notes & Stories. Offline mode is for messaging only.",
-            Toast.LENGTH_LONG
-        ).show()
-    }
-
-    private fun showMyNoteDialog() {
-        if (!isCurrentlyOnline()) {
-            showOfflineNotesStoriesToast()
-            return
-        }
-        val input = EditText(this).apply {
-            hint = "Share a thought (max 60 chars, 24h)"
-            filters = arrayOf(android.text.InputFilter.LengthFilter(60))
-            setPadding(48, 32, 48, 16)
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Your 24h Note")
-            .setView(input)
-            .setPositiveButton("Post") { _, _ ->
-                val text = input.text?.toString()?.trim().orEmpty()
-                if (text.isNotEmpty()) {
-                    val note = NoteEntry(
-                        id = java.util.UUID.randomUUID().toString(),
-                        peerKey = store.username,
-                        authorName = store.displayName,
-                        authorUsername = store.username,
-                        emojiStatus = store.emojiStatus,
-                        text = text,
-                        avatarPath = store.profileAvatarPath,
-                        isMine = true
-                    )
-                    store.upsertNote(note)
-                    lifecycleScope.launch { relayService?.broadcastNoteOnlineOnly(note) }
-                    Toast.makeText(this, "Note posted (24h)", Toast.LENGTH_SHORT).show()
-                }
-            }
-            .setNeutralButton("Delete") { _, _ -> store.deleteMyNote() }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
-    }
-
-    private fun showPostTextStoryDialog() {
-        if (!isCurrentlyOnline()) {
-            showOfflineNotesStoriesToast()
-            return
-        }
-        val colors = arrayOf("#103529", "#1D4ED8", "#7E22CE", "#BE123C")
-        val input = EditText(this).apply {
-            hint = "Write your 24h story text…"
-            setPadding(48, 32, 48, 16)
-        }
-        AlertDialog.Builder(this)
-            .setTitle("New Text Story (24h)")
-            .setView(input)
-            .setPositiveButton("Post") { _, _ ->
-                val text = input.text?.toString()?.trim().orEmpty()
-                if (text.isNotEmpty()) {
-                    val story = StoryEntry(
-                        id = java.util.UUID.randomUUID().toString(),
-                        peerKey = store.username,
-                        authorName = store.displayName,
-                        authorUsername = store.username,
-                        text = text,
-                        bgColorHex = colors.random(),
-                        isMine = true
-                    )
-                    store.upsertStory(story)
-                    lifecycleScope.launch { relayService?.broadcastStoryOnlineOnly(story) }
-                    Toast.makeText(this, "Story posted (24h)", Toast.LENGTH_SHORT).show()
-                }
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
-    }
-
-    private fun postPhotoStoryFromUri(uri: Uri) {
-        lifecycleScope.launch {
-            val saved = withContext(Dispatchers.IO) {
-                runCatching {
-                    val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
-                    val compressed = MediaSaveHelper.compressImageForOffline(bytes, 1080, 72)
-                    store.saveOwnMediaFile("story_${System.currentTimeMillis()}.jpg", compressed)
-                }.getOrNull()
-            }
-            if (saved != null) {
-                val story = StoryEntry(
-                    id = java.util.UUID.randomUUID().toString(),
-                    peerKey = store.username,
-                    authorName = store.displayName,
-                    authorUsername = store.username,
-                    text = "",
-                    imagePath = saved.absolutePath,
-                    isMine = true
-                )
-                store.upsertStory(story)
-                relayService?.broadcastStoryOnlineOnly(story)
-                Toast.makeText(this@MainActivity, "Photo story posted (24h)", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
 
     private fun showChatAppearanceDialog() {
         val options = arrayOf(

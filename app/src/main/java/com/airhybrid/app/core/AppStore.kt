@@ -49,6 +49,24 @@ class AppStore private constructor(context: Context) {
             prefs.edit().putString(KEY_DISPLAY_NAME, clean).apply()
         }
 
+    var lastDisplayNameChangeAt: Long
+        get() = prefs.getLong(KEY_LAST_DISPLAY_NAME_CHANGE_AT, 0L)
+        set(value) {
+            prefs.edit().putLong(KEY_LAST_DISPLAY_NAME_CHANGE_AT, value.coerceAtLeast(0L)).apply()
+        }
+
+    fun canChangeDisplayNameNow(): Boolean {
+        if (isOwner) return true
+        val last = lastDisplayNameChangeAt
+        if (last <= 0L) return true
+        return System.currentTimeMillis() - last >= DISPLAY_NAME_COOLDOWN_MS
+    }
+
+    fun displayNameCooldownRemainingMs(): Long {
+        if (isOwner || lastDisplayNameChangeAt <= 0L) return 0L
+        return (DISPLAY_NAME_COOLDOWN_MS - (System.currentTimeMillis() - lastDisplayNameChangeAt)).coerceAtLeast(0L)
+    }
+
     var currentTheme: AppTheme
         get() = AppTheme.fromId(prefs.getString(KEY_THEME, AppTheme.MIDNIGHT.id))
         set(value) {
@@ -271,6 +289,210 @@ class AppStore private constructor(context: Context) {
     fun deleteStory(storyId: String) {
         val remaining = getActiveStories().filterNot { it.id == storyId }
         saveStories(remaining)
+    }
+
+    @Synchronized
+    fun reactToNote(noteId: String, entryLabel: String) {
+        val clean = entryLabel.trim().take(80)
+        if (clean.isEmpty()) return
+        val next = getActiveNotes().map { n ->
+            if (n.id == noteId) {
+                val updated = (n.reactions + clean).distinct().takeLast(40)
+                n.copy(reactions = updated)
+            } else n
+        }
+        saveNotes(next)
+    }
+
+    @Synchronized
+    fun recordStoryView(storyId: String, viewerLabel: String) {
+        val clean = viewerLabel.trim().take(80)
+        if (clean.isEmpty()) return
+        val next = getActiveStories().map { s ->
+            if (s.id == storyId) {
+                val baseKey = clean.substringBefore(" • ")
+                val filtered = s.viewers.filterNot { it.startsWith(baseKey) }
+                s.copy(viewers = (filtered + clean).takeLast(100))
+            } else s
+        }
+        saveStories(next)
+    }
+
+    // --- Cloud & Local Encrypted Chat Backup Settings & Serialization ---
+
+    var lastBackupAtMs: Long
+        get() = prefs.getLong(KEY_LAST_BACKUP_AT_MS, 0L)
+        set(value) {
+            prefs.edit().putLong(KEY_LAST_BACKUP_AT_MS, value.coerceAtLeast(0L)).apply()
+        }
+
+    var lastBackupSizeBytes: Long
+        get() = prefs.getLong(KEY_LAST_BACKUP_SIZE_BYTES, 0L)
+        set(value) {
+            prefs.edit().putLong(KEY_LAST_BACKUP_SIZE_BYTES, value.coerceAtLeast(0L)).apply()
+        }
+
+    /** "daily", "weekly", or "manual" */
+    var autoBackupFrequency: String
+        get() = prefs.getString(KEY_AUTO_BACKUP_FREQ, "manual").orEmpty().ifBlank { "manual" }
+        set(value) {
+            prefs.edit().putString(KEY_AUTO_BACKUP_FREQ, value).apply()
+        }
+
+    var backupWifiOnly: Boolean
+        get() = prefs.getBoolean(KEY_BACKUP_WIFI_ONLY, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_BACKUP_WIFI_ONLY, value).apply()
+        }
+
+    var driveBackupConnected: Boolean
+        get() = prefs.getBoolean(KEY_DRIVE_BACKUP_CONNECTED, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_DRIVE_BACKUP_CONNECTED, value).apply()
+        }
+
+    var backupPromptShown: Boolean
+        get() = prefs.getBoolean(KEY_BACKUP_PROMPT_SHOWN, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_BACKUP_PROMPT_SHOWN, value).apply()
+        }
+
+    @Synchronized
+    fun exportBackupJson(): JSONObject {
+        val now = System.currentTimeMillis()
+        val profileObj = JSONObject().apply {
+            put("userId", userId)
+            put("userEmail", userEmail)
+            put("username", username)
+            put("displayName", displayName)
+            put("aboutStatus", aboutStatus)
+            put("emojiStatus", emojiStatus)
+            put("lastDisplayNameChangeAt", lastDisplayNameChangeAt)
+        }
+        val prefsObj = JSONObject().apply {
+            put("theme", currentTheme.id)
+            put("accentBubbleHex", accentBubbleHex)
+            put("chatWallpaperId", chatWallpaperId)
+            put("blockScreenshots", blockScreenshots)
+            put("appLockEnabled", appLockEnabled)
+            put("autoBackupFrequency", autoBackupFrequency)
+            put("backupWifiOnly", backupWifiOnly)
+            put("isCommunityMember", isCommunityMember)
+            put("communityAlias", communityAlias)
+            put("isCommunityMuted", isCommunityMuted)
+        }
+        val peersArr = JSONArray()
+        getPeers().filter { it.id != CommunityMessage.GROUP_ID }.forEach { p ->
+            peersArr.put(p.toJson())
+        }
+        val blockedArr = JSONArray(prefs.getStringSet(KEY_BLOCKED, emptySet()).orEmpty().toList())
+        val aliasesRaw = prefs.getString(KEY_PEER_ALIASES, "{}").orEmpty().ifBlank { "{}" }
+        val chatsObj = JSONObject()
+        prefs.all.keys.filter { it.startsWith(KEY_MSG_PREFIX) }.forEach { prefKey ->
+            val convKey = prefKey.removePrefix(KEY_MSG_PREFIX)
+            if (convKey == CommunityMessage.GROUP_ID) return@forEach
+            val msgs = getMessages(convKey).filter { m ->
+                m.expiresAt <= 0L || m.expiresAt > now
+            }
+            if (msgs.isNotEmpty()) {
+                val arr = JSONArray()
+                msgs.forEach { arr.put(it.toJson()) }
+                chatsObj.put(convKey, arr)
+            }
+        }
+        return JSONObject().apply {
+            put("bundleVersion", 1)
+            put("exportedAt", now)
+            put("profile", profileObj)
+            put("preferences", prefsObj)
+            put("peers", peersArr)
+            put("blockedPeers", blockedArr)
+            put("aliases", JSONObject(aliasesRaw))
+            put("chats", chatsObj)
+        }
+    }
+
+    /** Returns Pair(restoredConversationsCount, restoredMessagesCount). */
+    @Synchronized
+    fun importBackupJson(root: JSONObject): Pair<Int, Int> {
+        val prof = root.optJSONObject("profile")
+        val prefsObj = root.optJSONObject("preferences")
+        val editor = prefs.edit()
+
+        if (prof != null) {
+            prof.optString("userId", "").takeIf { it.isNotBlank() }?.let { editor.putString(KEY_USER_ID, it) }
+            prof.optString("username", "").takeIf { it.isNotBlank() }?.let { editor.putString(KEY_USERNAME, it.trim().lowercase().removePrefix("@")) }
+            prof.optString("displayName", "").takeIf { it.isNotBlank() }?.let { editor.putString(KEY_DISPLAY_NAME, it.trim().take(32)) }
+            prof.optString("aboutStatus", "").takeIf { it.isNotBlank() }?.let { editor.putString(KEY_ABOUT, it.trim().take(60)) }
+            prof.optString("emojiStatus", "").takeIf { it.isNotBlank() }?.let { editor.putString(KEY_EMOJI_STATUS, it.take(4)) }
+            val lastChange = prof.optLong("lastDisplayNameChangeAt", 0L)
+            if (lastChange > 0L) editor.putLong(KEY_LAST_DISPLAY_NAME_CHANGE_AT, lastChange)
+        }
+
+        if (prefsObj != null) {
+            prefsObj.optString("theme", "").takeIf { it.isNotBlank() }?.let { editor.putString(KEY_THEME, it) }
+            if (prefsObj.has("accentBubbleHex")) editor.putString(KEY_ACCENT_HEX, prefsObj.optString("accentBubbleHex", ""))
+            if (prefsObj.has("chatWallpaperId")) editor.putString(KEY_WALLPAPER_ID, prefsObj.optString("chatWallpaperId", "doodle"))
+            if (prefsObj.has("blockScreenshots")) editor.putBoolean(KEY_BLOCK_SCREENSHOTS, prefsObj.optBoolean("blockScreenshots", false))
+            if (prefsObj.has("autoBackupFrequency")) editor.putString(KEY_AUTO_BACKUP_FREQ, prefsObj.optString("autoBackupFrequency", "manual"))
+            if (prefsObj.has("backupWifiOnly")) editor.putBoolean(KEY_BACKUP_WIFI_ONLY, prefsObj.optBoolean("backupWifiOnly", true))
+            if (prefsObj.has("isCommunityMember")) {
+                val cm = prefsObj.optBoolean("isCommunityMember", false)
+                editor.putBoolean(KEY_COMMUNITY_MEMBER, cm)
+                sharedCommunityMemberFlow.value = cm
+            }
+            if (prefsObj.has("communityAlias")) editor.putString(KEY_COMMUNITY_ALIAS, prefsObj.optString("communityAlias", ""))
+            if (prefsObj.has("isCommunityMuted")) editor.putBoolean(KEY_COMMUNITY_MUTED, prefsObj.optBoolean("isCommunityMuted", false))
+        }
+
+        root.optJSONArray("blockedPeers")?.let { arr ->
+            val set = mutableSetOf<String>()
+            for (i in 0 until arr.length()) {
+                arr.optString(i, "").takeIf { it.isNotBlank() }?.let { set.add(it) }
+            }
+            editor.putStringSet(KEY_BLOCKED, set)
+        }
+        root.optJSONObject("aliases")?.let { aliasObj ->
+            editor.putString(KEY_PEER_ALIASES, aliasObj.toString())
+        }
+        editor.apply()
+
+        // Restore contacts / accepted friends
+        root.optJSONArray("peers")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                Peer.fromJson(obj)?.let { upsertPeer(it) }
+            }
+        }
+
+        // Restore canonicalPeerId chat threads & messages
+        var chatCount = 0
+        var msgCount = 0
+        val chatsObj = root.optJSONObject("chats")
+        if (chatsObj != null) {
+            val keys = chatsObj.keys()
+            while (keys.hasNext()) {
+                val rawKey = keys.next()
+                val convKey = resolveConversationKey(rawKey)
+                val arr = chatsObj.optJSONArray(rawKey) ?: continue
+                val existing = getMessages(convKey).associateBy { it.id }.toMutableMap()
+                for (i in 0 until arr.length()) {
+                    val mObj = arr.optJSONObject(i) ?: continue
+                    val m = ChatMessage.fromJson(mObj)?.copy(peerId = convKey) ?: continue
+                    existing[m.id] = m
+                    msgCount++
+                }
+                val merged = existing.values.sortedBy { it.timestamp }.takeLast(MAX_MESSAGES_PER_PEER)
+                val outArr = JSONArray()
+                merged.forEach { outArr.put(it.toJson()) }
+                prefs.edit().putString(KEY_MSG_PREFIX + convKey, outArr.toString()).apply()
+                sharedMessageFlows[convKey]?.value = merged
+                chatCount++
+            }
+        }
+
+        refreshAllPeersFlow()
+        return chatCount to msgCount
     }
 
     // --- Opt-In Global Community ("AM Air Community" — strictly Online-only) ---
@@ -1748,6 +1970,8 @@ class AppStore private constructor(context: Context) {
         private const val KEY_DEVICE_ID = "device_id"
         private const val KEY_USER_ID = "short_user_id"
         private const val KEY_DISPLAY_NAME = "display_name"
+        private const val KEY_LAST_DISPLAY_NAME_CHANGE_AT = "last_display_name_change_at"
+        private const val DISPLAY_NAME_COOLDOWN_MS = 24L * 60L * 60L * 1000L
         private const val KEY_USER_EMAIL = "user_email"
         private const val KEY_USERNAME = "username"
         private const val KEY_ABOUT = "about_status"
@@ -1798,6 +2022,12 @@ class AppStore private constructor(context: Context) {
         private const val KEY_COMMUNITY_RETENTION_H = "community_retention_h"
         private const val KEY_COMMUNITY_MSGS = "community_global_msgs"
         private const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_at_ms"
+        private const val KEY_LAST_BACKUP_AT_MS = "last_backup_at_ms"
+        private const val KEY_LAST_BACKUP_SIZE_BYTES = "last_backup_size_bytes"
+        private const val KEY_AUTO_BACKUP_FREQ = "auto_backup_frequency"
+        private const val KEY_BACKUP_WIFI_ONLY = "backup_wifi_only"
+        private const val KEY_DRIVE_BACKUP_CONNECTED = "drive_backup_connected"
+        private const val KEY_BACKUP_PROMPT_SHOWN = "backup_prompt_shown"
         const val SAVED_MESSAGES_KEY = "saved_messages"
         const val OWNER_USER_ID = "985487"
         const val OWNER_USERNAME = "alaminislam3829"

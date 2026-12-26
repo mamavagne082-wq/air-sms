@@ -11,8 +11,8 @@ android {
         applicationId = "com.airhybrid.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 270
-        versionName = "2.7.0"
+        versionCode = 280
+        versionName = "2.8.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -94,6 +94,8 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
     // Offline Google Nearby Connections API (P2P_CLUSTER, zero API key required, Kotlin 1.9 compatible)
     implementation("com.google.android.gms:play-services-nearby:19.3.0")
+    // Google Play Services Auth for private Google Drive appDataFolder scope
+    implementation("com.google.android.gms:play-services-auth:21.2.0")
     // Lightweight pure-Java QR code generator/encoder (offline friend add)
     implementation("com.google.zxing:core:3.5.3")
 }

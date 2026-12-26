@@ -74,7 +74,12 @@ data class NoteEntry(
     val isMine: Boolean = false,
     val musicTitle: String = "",
     val musicArtist: String = "",
-    val musicUri: String = ""
+    val musicUri: String = "",
+    val musicArtworkUrl: String = "",
+    val musicPreviewUrl: String = "",
+    val clipStartMs: Int = 0,
+    val clipDurationMs: Int = 15_000,
+    val reactions: List<String> = emptyList()
 ) {
     fun isExpired(): Boolean = System.currentTimeMillis() - createdAt > EXPIRY_MS
 
@@ -91,11 +96,20 @@ data class NoteEntry(
         if (musicTitle.isNotEmpty()) put("musicTitle", musicTitle)
         if (musicArtist.isNotEmpty()) put("musicArtist", musicArtist)
         if (musicUri.isNotEmpty()) put("musicUri", musicUri)
+        if (musicArtworkUrl.isNotEmpty()) put("musicArtworkUrl", musicArtworkUrl)
+        if (musicPreviewUrl.isNotEmpty()) put("musicPreviewUrl", musicPreviewUrl)
+        if (clipStartMs > 0) put("clipStartMs", clipStartMs)
+        if (clipDurationMs != 15_000) put("clipDurationMs", clipDurationMs)
+        if (reactions.isNotEmpty()) put("reactions", org.json.JSONArray(reactions))
     }
 
     companion object {
         const val EXPIRY_MS = 24L * 60L * 60L * 1000L
         fun fromJson(o: JSONObject): NoteEntry? = runCatching {
+            val reacts = mutableListOf<String>()
+            o.optJSONArray("reactions")?.let { arr ->
+                for (i in 0 until arr.length()) reacts.add(arr.getString(i))
+            }
             NoteEntry(
                 id = o.getString("id"),
                 peerKey = o.getString("peerKey"),
@@ -108,7 +122,12 @@ data class NoteEntry(
                 isMine = o.optBoolean("isMine", false),
                 musicTitle = o.optString("musicTitle", ""),
                 musicArtist = o.optString("musicArtist", ""),
-                musicUri = o.optString("musicUri", "")
+                musicUri = o.optString("musicUri", ""),
+                musicArtworkUrl = o.optString("musicArtworkUrl", ""),
+                musicPreviewUrl = o.optString("musicPreviewUrl", ""),
+                clipStartMs = o.optInt("clipStartMs", 0),
+                clipDurationMs = o.optInt("clipDurationMs", 15_000),
+                reactions = reacts
             )
         }.getOrNull()
     }
@@ -126,7 +145,13 @@ data class StoryEntry(
     val isMine: Boolean = false,
     val musicTitle: String = "",
     val musicArtist: String = "",
-    val fontStyle: String = "bold"
+    val fontStyle: String = "bold",
+    val musicArtworkUrl: String = "",
+    val musicPreviewUrl: String = "",
+    val clipStartMs: Int = 0,
+    val clipDurationMs: Int = 15_000,
+    val emojiSticker: String = "",
+    val viewers: List<String> = emptyList()
 ) {
     fun isExpired(): Boolean = System.currentTimeMillis() - createdAt > EXPIRY_MS
 
@@ -143,11 +168,21 @@ data class StoryEntry(
         if (musicTitle.isNotEmpty()) put("musicTitle", musicTitle)
         if (musicArtist.isNotEmpty()) put("musicArtist", musicArtist)
         if (fontStyle.isNotEmpty()) put("fontStyle", fontStyle)
+        if (musicArtworkUrl.isNotEmpty()) put("musicArtworkUrl", musicArtworkUrl)
+        if (musicPreviewUrl.isNotEmpty()) put("musicPreviewUrl", musicPreviewUrl)
+        if (clipStartMs > 0) put("clipStartMs", clipStartMs)
+        if (clipDurationMs != 15_000) put("clipDurationMs", clipDurationMs)
+        if (emojiSticker.isNotEmpty()) put("emojiSticker", emojiSticker)
+        if (viewers.isNotEmpty()) put("viewers", org.json.JSONArray(viewers))
     }
 
     companion object {
         const val EXPIRY_MS = 24L * 60L * 60L * 1000L
         fun fromJson(o: JSONObject): StoryEntry? = runCatching {
+            val viewerList = mutableListOf<String>()
+            o.optJSONArray("viewers")?.let { arr ->
+                for (i in 0 until arr.length()) viewerList.add(arr.getString(i))
+            }
             StoryEntry(
                 id = o.getString("id"),
                 peerKey = o.getString("peerKey"),
@@ -160,7 +195,13 @@ data class StoryEntry(
                 isMine = o.optBoolean("isMine", false),
                 musicTitle = o.optString("musicTitle", ""),
                 musicArtist = o.optString("musicArtist", ""),
-                fontStyle = o.optString("fontStyle", "bold")
+                fontStyle = o.optString("fontStyle", "bold"),
+                musicArtworkUrl = o.optString("musicArtworkUrl", ""),
+                musicPreviewUrl = o.optString("musicPreviewUrl", ""),
+                clipStartMs = o.optInt("clipStartMs", 0),
+                clipDurationMs = o.optInt("clipDurationMs", 15_000),
+                emojiSticker = o.optString("emojiSticker", ""),
+                viewers = viewerList
             )
         }.getOrNull()
     }

@@ -33,22 +33,51 @@
         android:textSize="28sp"
         android:textStyle="bold" />
 
-    <!-- Sleek Music Sticker preview -->
+    <!-- Emoji Sticker Preview on Canvas -->
     <TextView
-        android:id="@+id/tvStoryCompMusicSticker"
+        android:id="@+id/tvStoryCompEmojiSticker"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center_horizontal|bottom"
+        android:layout_marginBottom="136dp"
+        android:shadowColor="#80000000"
+        android:shadowRadius="8"
+        android:textSize="54sp"
+        android:visibility="gone" />
+
+    <!-- Sleek Music Sticker preview (Album Art + Title + Clip Length) -->
+    <LinearLayout
+        android:id="@+id/layoutStoryCompMusicSticker"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="center_horizontal|top"
-        android:layout_marginTop="96dp"
+        android:layout_marginTop="88dp"
         android:background="@drawable/bg_call_controls"
-        android:paddingHorizontal="16dp"
-        android:paddingVertical="7dp"
-        android:textColor="@color/white"
-        android:textSize="13sp"
-        android:textStyle="bold"
-        android:visibility="gone" />
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="6dp"
+        android:visibility="gone">
 
-    <!-- Top bar: Close + floating tools (Aa, Music, Color) -->
+        <ImageView
+            android:id="@+id/ivStoryCompMusicArt"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:contentDescription="@null"
+            android:scaleType="centerCrop"
+            android:src="@drawable/ic_bubble" />
+
+        <TextView
+            android:id="@+id/tvStoryCompMusicSticker"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:textColor="@color/white"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Top bar: Close + floating tools (Aa, Music, Emoji Sticker, Color) -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="64dp"
@@ -75,30 +104,40 @@
 
         <TextView
             android:id="@+id/btnStoryFont"
-            android:layout_width="42dp"
-            android:layout_height="42dp"
-            android:layout_marginEnd="8dp"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginEnd="6dp"
             android:background="@drawable/bg_call_controls"
             android:gravity="center"
             android:text="Aa"
             android:textColor="@color/white"
-            android:textSize="15sp"
+            android:textSize="14sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/btnStoryMusic"
-            android:layout_width="42dp"
-            android:layout_height="42dp"
-            android:layout_marginEnd="8dp"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginEnd="6dp"
             android:background="@drawable/bg_call_controls"
             android:gravity="center"
             android:text="🎵"
             android:textSize="16sp" />
 
         <TextView
+            android:id="@+id/btnStoryEmoji"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginEnd="6dp"
+            android:background="@drawable/bg_call_controls"
+            android:gravity="center"
+            android:text="😀"
+            android:textSize="16sp" />
+
+        <TextView
             android:id="@+id/btnStoryColor"
-            android:layout_width="42dp"
-            android:layout_height="42dp"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
             android:background="@drawable/bg_call_controls"
             android:gravity="center"
             android:text="🎨"

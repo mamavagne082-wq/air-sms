@@ -24,6 +24,17 @@
         android:textSize="26sp"
         android:textStyle="bold" />
 
+    <TextView
+        android:id="@+id/tvStoryEmojiOverlay"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center_horizontal|bottom"
+        android:layout_marginBottom="132dp"
+        android:shadowColor="#80000000"
+        android:shadowRadius="8"
+        android:textSize="54sp"
+        android:visibility="gone" />
+
     <!-- Top progress & author header -->
     <LinearLayout
         android:layout_width="match_parent"
@@ -60,6 +71,24 @@
                 android:textSize="16sp"
                 android:textStyle="bold" />
 
+            <TextView
+                android:id="@+id/btnStoryMute"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:gravity="center"
+                android:text="🔊"
+                android:textSize="17sp"
+                android:visibility="gone" />
+
+            <ImageButton
+                android:id="@+id/btnStoryMore"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="More"
+                android:src="@drawable/ic_more_vert"
+                app:tint="@color/white" />
+
             <ImageButton
                 android:id="@+id/btnStoryClose"
                 android:layout_width="36dp"
@@ -70,21 +99,94 @@
                 app:tint="@color/white" />
         </LinearLayout>
 
-        <TextView
-            android:id="@+id/tvStoryMusicBadge"
+        <LinearLayout
+            android:id="@+id/layoutStoryMusicBadge"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:background="@drawable/bg_call_controls"
-            android:paddingHorizontal="12dp"
-            android:paddingVertical="4dp"
-            android:textColor="@color/white"
-            android:textSize="12sp"
-            android:textStyle="bold"
-            android:visibility="gone" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="5dp"
+            android:visibility="gone">
+
+            <ImageView
+                android:id="@+id/ivStoryMusicArt"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:contentDescription="@null"
+                android:scaleType="centerCrop"
+                android:src="@drawable/ic_bubble" />
+
+            <TextView
+                android:id="@+id/tvStoryMusicBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:textColor="@color/white"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+        </LinearLayout>
     </LinearLayout>
 
-    <!-- Bottom quick reply box (routes into unified canonicalPeerId chat) -->
+    <!-- Own Story Messenger-Style Bottom Bar: Activity (left) & Add story (right) -->
+    <LinearLayout
+        android:id="@+id/layoutOwnStoryBottomBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="16dp"
+        android:paddingBottom="22dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/btnOwnStoryActivity"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:background="@drawable/bg_call_controls"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="14dp">
+
+            <TextView
+                android:id="@+id/tvOwnStoryActivityLabel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="👁 Activity"
+                android:textColor="@color/white"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <View
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1" />
+
+        <LinearLayout
+            android:id="@+id/btnOwnStoryAdd"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:background="@drawable/bg_chip_active"
+            android:backgroundTint="#25D366"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="16dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="+ Add story"
+                android:textColor="#0B141A"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- Peer Story bottom quick reply box (routes into unified canonicalPeerId chat) -->
     <LinearLayout
         android:id="@+id/layoutStoryReplyBar"
         android:layout_width="match_parent"
