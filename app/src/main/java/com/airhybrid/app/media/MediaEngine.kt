@@ -201,7 +201,9 @@ class MediaEngine(private val context: Context) {
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
 
-            val socket = DatagramSocket(AUDIO_UDP_PORT).apply {
+            val socket = DatagramSocket(null).apply {
+                reuseAddress = true
+                bind(java.net.InetSocketAddress(AUDIO_UDP_PORT))
                 soTimeout = 1000
             }
 

@@ -127,7 +127,10 @@ class CallActivity : AppCompatActivity() {
             if (activeRemoteIp != null) {
                 mediaEngine.endCall()
                 mediaEngine.startAudioCall(lifecycleScope, activeRemoteIp, speakerOn)
-                startVideoUdpStreaming(activeRemoteIp)
+                if (isVideoEnabled) {
+                    stopVideoUdpStreaming()
+                    startVideoUdpStreaming(activeRemoteIp)
+                }
             }
 
             if (!isIncoming) {
@@ -468,7 +471,11 @@ class CallActivity : AppCompatActivity() {
         if (!videoStreamActive.compareAndSet(false, true)) return
 
         runCatching {
-            val socket = DatagramSocket(VIDEO_UDP_PORT).apply { soTimeout = 1000 }
+            val socket = DatagramSocket(null).apply {
+                reuseAddress = true
+                bind(java.net.InetSocketAddress(VIDEO_UDP_PORT))
+                soTimeout = 1000
+            }
             videoSocket = socket
 
             // Receive remote frames
