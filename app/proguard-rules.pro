@@ -34,3 +34,10 @@
     public static int d(...);
     public static int v(...);
 }
+
+# Google Nearby Connections & Play Services
+-dontwarn com.google.android.gms.**
+-keep class com.google.android.gms.nearby.** { *; }
+
+# ZXing QR core
+-dontwarn com.google.zxing.**

@@ -64,6 +64,45 @@ object MediaSaveHelper {
     }
 
     /**
+     * Fast offline image compression: resizes to max 720px & compresses JPEG (~50-80 KB)
+     * so photos transmit rapidly over LAN / Nearby Mesh without stalling the pending queue.
+     */
+    fun compressImageForOffline(bytes: ByteArray, maxDim: Int = 720, quality: Int = 62): ByteArray {
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            var sample = 1
+            while (bounds.outWidth / sample > maxDim * 2 || bounds.outHeight / sample > maxDim * 2) {
+                sample *= 2
+            }
+            val decoded = BitmapFactory.decodeByteArray(
+                bytes,
+                0,
+                bytes.size,
+                BitmapFactory.Options().apply { inSampleSize = sample }
+            ) ?: return bytes
+
+            val scale = minOf(1f, maxDim.toFloat() / maxOf(decoded.width, decoded.height).toFloat())
+            val outBmp = if (scale < 1f) {
+                Bitmap.createScaledBitmap(
+                    decoded,
+                    (decoded.width * scale).toInt().coerceAtLeast(1),
+                    (decoded.height * scale).toInt().coerceAtLeast(1),
+                    true
+                )
+            } else decoded
+
+            val baos = java.io.ByteArrayOutputStream()
+            outBmp.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+            if (outBmp !== decoded) outBmp.recycle()
+            decoded.recycle()
+            baos.toByteArray()
+        } catch (_: Exception) {
+            bytes
+        }
+    }
+
+    /**
      * Resizes & compresses a picked/captured image to max 512x512 JPEG for Profile DP.
      */
     fun saveResizedAvatar(bytes: ByteArray, targetFile: File, maxDim: Int = 512): Boolean {

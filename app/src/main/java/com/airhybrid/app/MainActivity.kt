@@ -54,6 +54,7 @@ import com.airhybrid.app.core.MediaSaveHelper
 import com.airhybrid.app.core.OtpAuthManager
 import com.airhybrid.app.core.PacketType
 import com.airhybrid.app.core.Peer
+import com.airhybrid.app.core.QrHelper
 import com.airhybrid.app.core.ReleaseInfo
 import com.airhybrid.app.core.RouteMode
 import com.airhybrid.app.media.MediaEngine
@@ -685,6 +686,9 @@ class MainActivity : AppCompatActivity() {
                 .setPositiveButton("OK", null)
                 .show()
         }
+        findViewById<View>(R.id.rowSettingBattery).setOnClickListener {
+            checkBatteryOptimization(forceSettings = true)
+        }
         findViewById<View>(R.id.rowSettingUpdates).setOnClickListener {
             checkForAppUpdateManually()
         }
@@ -1012,38 +1016,89 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showQrIdDialog() {
-        AlertDialog.Builder(this)
-            .setTitle("Share your AM Air sms ID")
-            .setMessage(
-                "Name: ${store.displayName}\n" +
-                    "Username: @${store.username}\n" +
-                    "Gmail: ${store.userEmail}\n" +
-                    "Device ID: ${store.deviceId}"
-            )
-            .setPositiveButton("Copy ID") { _, _ ->
-                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("AM Air sms ID", store.deviceId))
-                Toast.makeText(this, "ID copied", Toast.LENGTH_SHORT).show()
+        val qrJson = QrHelper.buildUserQrPayload(
+            deviceId = store.deviceId,
+            username = store.username,
+            displayName = store.displayName,
+            email = store.userEmail
+        )
+        val qrBmp = QrHelper.generateQrBitmap(qrJson, 520)
+        val container = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            gravity = android.view.Gravity.CENTER_HORIZONTAL
+            setPadding(48, 32, 48, 16)
+        }
+        if (qrBmp != null) {
+            val iv = android.widget.ImageView(this).apply {
+                setImageBitmap(qrBmp)
+                layoutParams = android.widget.LinearLayout.LayoutParams(520, 520)
             }
-            .setNeutralButton("Copy @user") { _, _ ->
+            container.addView(iv)
+        }
+        val info = TextView(this).apply {
+            text = "${store.displayName}  •  @${store.username}\nID: ${store.deviceId}"
+            gravity = android.view.Gravity.CENTER
+            setPadding(0, 20, 0, 0)
+            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.wa_text_secondary))
+        }
+        container.addView(info)
+
+        AlertDialog.Builder(this)
+            .setTitle("Your AM Air sms QR Code")
+            .setView(container)
+            .setPositiveButton("Add QR code") { _, _ ->
+                showImportQrDialog()
+            }
+            .setNeutralButton("Copy QR") { _, _ ->
                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("AM Air sms Username", "@${store.username}"))
-                Toast.makeText(this, "Username copied", Toast.LENGTH_SHORT).show()
+                cm.setPrimaryClip(ClipData.newPlainText("AM Air sms QR", qrJson))
+                Toast.makeText(this, "QR payload copied", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Close", null)
             .show()
     }
 
+    private fun showImportQrDialog() {
+        val input = EditText(this).apply {
+            hint = "Paste scanned QR text or JSON"
+            setPadding(48, 32, 48, 16)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Add friend from QR")
+            .setView(input)
+            .setPositiveButton("Add") { _, _ ->
+                val peer = QrHelper.parseUserQrPayload(input.text?.toString().orEmpty())
+                if (peer != null && peer.id != store.deviceId) {
+                    store.upsertPeer(peer)
+                    refreshPeersList()
+                    openChat(peer)
+                    Toast.makeText(this, "Added ${peer.displayTitle()}", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this, "Invalid QR payload", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
     private fun showNetworkStatusDialog() {
-        val mode = relayService?.activeRoute?.value ?: RouteMode.MESH
+        val svc = relayService
+        val mode = svc?.activeRoute?.value ?: RouteMode.MESH
         val desc = when (mode) {
             RouteMode.ONLINE -> "🟢 Online Mode — Internet validated"
             RouteMode.LAN -> "🔵 Local Router / LAN — Subnet direct link"
-            RouteMode.MESH -> "🟠 Offline E2EE Mesh — Wi-Fi Direct / BLE relay"
+            RouteMode.MESH -> "🟠 Offline E2EE Mesh — Nearby / Wi-Fi Direct / BLE"
         }
+        val nearbyCount = svc?.nearbyMeshTransport?.connectedCount() ?: 0
+        val dtnCount = svc?.dtnBuffer?.getAllIds()?.size ?: 0
         AlertDialog.Builder(this)
             .setTitle("Network Mode Status")
-            .setMessage("$desc\n\nAuto-routing is fully automatic with zero manual switching.")
+            .setMessage(
+                "$desc\n\n" +
+                    "• Nearby P2P_CLUSTER links: $nearbyCount\n" +
+                    "• DTN Relay buffer (48h, TTL=25): $dtnCount packets\n\n" +
+                    "Auto-routing switches silently with zero manual action."
+            )
             .setPositiveButton("OK", null)
             .show()
     }
@@ -2077,7 +2132,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     @SuppressLint("BatteryLife")
-    private fun checkBatteryOptimization() {
+    private fun checkBatteryOptimization(forceSettings: Boolean = false) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
             if (!pm.isIgnoringBatteryOptimizations(packageName)) {
@@ -2085,7 +2140,13 @@ class MainActivity : AppCompatActivity() {
                     startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
                         data = Uri.parse("package:$packageName")
                     })
+                }.onFailure {
+                    if (forceSettings) {
+                        runCatching { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+                    }
                 }
+            } else if (forceSettings) {
+                Toast.makeText(this, "Battery optimization is already disabled", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -2096,14 +2157,18 @@ class MainActivity : AppCompatActivity() {
             Manifest.permission.RECORD_AUDIO,
             Manifest.permission.CAMERA
         )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            perms.add(Manifest.permission.NEARBY_WIFI_DEVICES)
-            perms.add(Manifest.permission.POST_NOTIFICATIONS)
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.R) {
+            perms.add(Manifest.permission.BLUETOOTH)
+            perms.add(Manifest.permission.BLUETOOTH_ADMIN)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             perms.add(Manifest.permission.BLUETOOTH_SCAN)
             perms.add(Manifest.permission.BLUETOOTH_ADVERTISE)
             perms.add(Manifest.permission.BLUETOOTH_CONNECT)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            perms.add(Manifest.permission.NEARBY_WIFI_DEVICES)
+            perms.add(Manifest.permission.POST_NOTIFICATIONS)
         }
         val missing = perms.filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED

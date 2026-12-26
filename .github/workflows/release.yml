@@ -1,4 +1,4 @@
-name: Auto Build & Update Release APK
+name: Auto Build & Update Release APKs
 
 on:
   push:
@@ -38,18 +38,18 @@ jobs:
           echo "name=$VER" >> "$GITHUB_OUTPUT"
           echo "tag=v$VER" >> "$GITHUB_OUTPUT"
 
-      - name: Build arm64-v8a Release APK
+      - name: Build Dual-ABI Release APKs (arm64-v8a & armeabi-v7a)
         run: ./gradlew assembleRelease --no-daemon
 
-      - name: Publish / Update Latest GitHub Release APK
+      - name: Publish / Update Latest GitHub Release APKs
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
           name: AM Air sms ${{ steps.version.outputs.tag }}
-          body: "Automated build of AM Air sms ${{ steps.version.outputs.tag }} from commit ${{ github.sha }}."
+          body: "Automated dual-ABI build (arm64-v8a + armeabi-v7a for Android 7.0+) of AM Air sms ${{ steps.version.outputs.tag }} from commit ${{ github.sha }}."
           draft: false
           prerelease: false
           make_latest: "true"
-          files: app/build/outputs/apk/release/app-arm64-v8a-release.apk
+          files: app/build/outputs/apk/release/*.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

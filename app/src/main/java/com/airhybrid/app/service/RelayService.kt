@@ -18,13 +18,17 @@ import com.airhybrid.app.R
 import com.airhybrid.app.core.AppStore
 import com.airhybrid.app.core.AutoRoutingEngine
 import com.airhybrid.app.core.ChatMessage
+import com.airhybrid.app.core.ChunkManager
+import com.airhybrid.app.core.DtnRelayBuffer
 import com.airhybrid.app.core.HybridPacket
+import com.airhybrid.app.core.MessageStatus
 import com.airhybrid.app.core.NetworkMonitor
 import com.airhybrid.app.core.PacketType
 import com.airhybrid.app.core.Peer
 import com.airhybrid.app.core.RouteMode
 import com.airhybrid.app.transports.LanTransport
 import com.airhybrid.app.transports.MeshTransport
+import com.airhybrid.app.transports.NearbyMeshTransport
 import com.airhybrid.app.transports.OnlineTransport
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -65,7 +69,11 @@ class RelayService : Service() {
         private set
     lateinit var lanTransport: LanTransport
         private set
+    lateinit var nearbyMeshTransport: NearbyMeshTransport
+        private set
     lateinit var meshTransport: MeshTransport
+        private set
+    lateinit var dtnBuffer: DtnRelayBuffer
         private set
     lateinit var routingEngine: AutoRoutingEngine
         private set
@@ -120,6 +128,7 @@ class RelayService : Service() {
         super.onCreate()
         store = AppStore(this)
         store.runStartupMigrationIfNeeded()
+        dtnBuffer = DtnRelayBuffer(this)
         networkMonitor = NetworkMonitor(this)
 
         onlineTransport = OnlineTransport(
@@ -137,6 +146,23 @@ class RelayService : Service() {
             onPeerDiscovered = { peer -> handleDiscoveredPeer(peer) },
             onPacketReceived = { packet ->
                 routingEngine.onIncomingPacket(packet, RouteMode.LAN)
+            }
+        )
+
+        nearbyMeshTransport = NearbyMeshTransport(
+            context = this,
+            localDeviceId = store.deviceId,
+            localDisplayName = { store.displayName },
+            localUsername = { store.username },
+            onPeerDiscovered = { peer -> handleDiscoveredPeer(peer) },
+            onPeerConnected = { endpointId ->
+                serviceScope.launch {
+                    exchangeHaveIdsWithEndpoint(endpointId)
+                    flushPendingAndDtnQueue()
+                }
+            },
+            onPacketReceived = { packet ->
+                routingEngine.onIncomingPacket(packet, RouteMode.MESH)
             }
         )
 
@@ -160,7 +186,9 @@ class RelayService : Service() {
             networkMonitor = networkMonitor,
             onlineTransport = onlineTransport,
             lanTransport = lanTransport,
+            nearbyMeshTransport = nearbyMeshTransport,
             meshTransport = meshTransport,
+            dtnBuffer = dtnBuffer,
             isPeerBlocked = { peerId -> store.isBlocked(peerId) },
             keyProvider = { peerId -> store.deriveSessionKey(peerId) },
             onPacketForMe = { packet, decryptedBytes, route ->
@@ -198,6 +226,7 @@ class RelayService : Service() {
         relayWakeLock = null
         onlineTransport.stop()
         lanTransport.stop()
+        nearbyMeshTransport.stop()
         meshTransport.stop()
         networkMonitor.stop()
         serviceScope.cancel()
@@ -210,22 +239,26 @@ class RelayService : Service() {
         networkMonitor.start()
         onlineTransport.start(serviceScope)
         lanTransport.start(serviceScope)
+        nearbyMeshTransport.start()
         meshTransport.start(serviceScope)
 
-        // React automatically to network changes (zero user intervention)
+        // React automatically to network changes (zero user intervention) + auto-flush pending queue
         serviceScope.launch {
             networkMonitor.state.collect {
                 routingEngine.refreshRoute()
+                flushPendingAndDtnQueue()
             }
         }
 
-        // Periodically auto-discover nearby LAN/Mesh peers (zero manual "Find" click needed!)
+        // Periodically auto-discover nearby LAN/Nearby/Mesh peers & retry pending messages
         serviceScope.launch {
             while (true) {
                 delay(AUTO_DISCOVERY_INTERVAL_MS)
                 runCatching {
                     lanTransport.triggerDiscovery()
+                    nearbyMeshTransport.restartDiscovery()
                     meshTransport.triggerManualDiscovery()
+                    flushPendingAndDtnQueue()
                 }
             }
         }
@@ -245,7 +278,71 @@ class RelayService : Service() {
 
     fun triggerFindNearby() {
         lanTransport.triggerDiscovery()
+        nearbyMeshTransport.restartDiscovery()
         meshTransport.triggerManualDiscovery()
+        serviceScope.launch { flushPendingAndDtnQueue() }
+    }
+
+    private suspend fun exchangeHaveIdsWithEndpoint(endpointId: String) {
+        val ids = dtnBuffer.getAllIds()
+        if (ids.isEmpty()) return
+        val arr = org.json.JSONArray()
+        ids.take(200).forEach { arr.put(it) }
+        val packet = HybridPacket(
+            senderId = store.deviceId,
+            receiverId = HybridPacket.BROADCAST_RECEIVER,
+            encryptedPayload = arr.toString(),
+            ttl = 1,
+            type = PacketType.HAVE_IDS
+        )
+        nearbyMeshTransport.sendPacketToEndpoint(endpointId, packet)
+    }
+
+    /**
+     * Flushes all PENDING outgoing messages AND DTN relayBuffer packets on ANY reconnect
+     * (Internet, LAN, Nearby P2P_CLUSTER, or legacy Mesh).
+     */
+    private suspend fun flushPendingAndDtnQueue() {
+        // 1. Flush owner's own PENDING outgoing messages
+        val pendingMsgs = store.getPendingOutgoingMessages()
+        for (msg in pendingMsgs) {
+            val result = when (msg.type) {
+                PacketType.TEXT -> routingEngine.sendMessageWithResult(
+                    messageId = msg.id,
+                    senderId = store.deviceId,
+                    receiverId = msg.peerId,
+                    plainText = msg.text,
+                    sharedKey = store.deriveSessionKey(msg.peerId),
+                    type = PacketType.TEXT
+                )
+                PacketType.VOICE, PacketType.IMAGE, PacketType.FILE -> {
+                    val file = java.io.File(msg.attachmentPath)
+                    if (!file.exists()) continue
+                    routingEngine.sendBinaryPayloadWithResult(
+                        messageId = msg.id,
+                        senderId = store.deviceId,
+                        receiverId = msg.peerId,
+                        rawBytes = file.readBytes(),
+                        sharedKey = store.deriveSessionKey(msg.peerId),
+                        type = msg.type,
+                        mimeType = msg.mimeType,
+                        fileName = msg.attachmentName
+                    )
+                }
+                else -> continue
+            }
+            if (result.deliveredToTransport) {
+                store.updateMessageStatus(msg.peerId, msg.id, MessageStatus.SENT)
+                _messageUpdates.tryEmit(msg.peerId)
+            }
+        }
+
+        // 2. Epidemic DTN blind relay flush (ACK first -> SMS -> compact Voice chunks)
+        val buffered = dtnBuffer.getAllPackets()
+        for (pkt in buffered.take(25)) {
+            if (pkt.ttl <= 0) continue
+            routingEngine.sendRawPacketOverBestMesh(pkt)
+        }
     }
 
     fun connectDirectPeer(address: String) {
@@ -254,7 +351,7 @@ class RelayService : Service() {
 
     suspend fun sendText(peerId: String, text: String): ChatMessage {
         val messageId = java.util.UUID.randomUUID().toString()
-        val route = routingEngine.sendMessageWithId(
+        val result = routingEngine.sendMessageWithResult(
             messageId = messageId,
             senderId = store.deviceId,
             receiverId = peerId,
@@ -262,6 +359,7 @@ class RelayService : Service() {
             sharedKey = store.deriveSessionKey(peerId),
             type = PacketType.TEXT
         )
+        val status = if (result.deliveredToTransport) MessageStatus.SENT else MessageStatus.PENDING
         val message = ChatMessage(
             id = messageId,
             peerId = peerId,
@@ -270,8 +368,9 @@ class RelayService : Service() {
             type = PacketType.TEXT,
             text = text,
             timestamp = System.currentTimeMillis(),
-            routeMode = route,
-            delivered = false
+            routeMode = result.route,
+            delivered = false,
+            deliveryStatus = status
         )
         store.appendMessage(message)
         return message
@@ -334,17 +433,47 @@ class RelayService : Service() {
         fileName: String,
         localPath: String
     ): ChatMessage {
-        val route = routingEngine.sendBinaryPayload(
-            senderId = store.deviceId,
-            receiverId = peerId,
-            rawBytes = rawBytes,
-            sharedKey = store.deriveSessionKey(peerId),
-            type = type,
-            mimeType = mimeType,
-            fileName = fileName
-        )
+        val messageId = java.util.UUID.randomUUID().toString()
+        val sendBytes = if (type == PacketType.IMAGE) {
+            com.airhybrid.app.core.MediaSaveHelper.compressImageForOffline(rawBytes, 720, 62)
+        } else rawBytes
+
+        val result = if (sendBytes.size > ChunkManager.CHUNK_SIZE_BYTES &&
+            (type == PacketType.VOICE || type == PacketType.IMAGE)
+        ) {
+            // Chunked resilient transfer (24 KB chunks with CRC32) for offline mesh
+            val chunks = ChunkManager.splitIntoChunks(messageId, sendBytes, fileName, mimeType, type)
+            var anySent = false
+            var lastRoute = RouteMode.MESH
+            chunks.forEach { chunkJson ->
+                val res = routingEngine.sendMessageWithResult(
+                    messageId = java.util.UUID.randomUUID().toString(),
+                    senderId = store.deviceId,
+                    receiverId = peerId,
+                    plainText = chunkJson,
+                    sharedKey = store.deriveSessionKey(peerId),
+                    type = PacketType.FILE_CHUNK
+                )
+                if (res.deliveredToTransport) anySent = true
+                lastRoute = res.route
+            }
+            AutoRoutingEngine.DispatchResult(lastRoute, anySent)
+        } else {
+            routingEngine.sendBinaryPayloadWithResult(
+                messageId = messageId,
+                senderId = store.deviceId,
+                receiverId = peerId,
+                rawBytes = sendBytes,
+                sharedKey = store.deriveSessionKey(peerId),
+                type = type,
+                mimeType = mimeType,
+                fileName = fileName
+            )
+        }
+
+        val status = if (result.deliveredToTransport) MessageStatus.SENT else MessageStatus.PENDING
         val message = ChatMessage(
-            id = java.util.UUID.randomUUID().toString(),
+            id = messageId,
             peerId = peerId,
             senderId = store.deviceId,
             isOutgoing = true,
@@ -353,8 +482,9 @@ class RelayService : Service() {
             attachmentName = fileName,
             mimeType = mimeType,
             timestamp = System.currentTimeMillis(),
-            routeMode = route,
-            delivered = false
+            routeMode = result.route,
+            delivered = false,
+            deliveryStatus = status
         )
         store.appendMessage(message)
         return message
@@ -463,8 +593,56 @@ class RelayService : Service() {
 
             PacketType.ACK -> {
                 val ackId = String(decryptedBytes, Charsets.UTF_8)
+                dtnBuffer.removeById(ackId)
                 store.markMessageDelivered(packet.senderId, ackId)
                 _deliveryAcks.tryEmit(packet.senderId to ackId)
+            }
+
+            PacketType.HAVE_IDS -> {
+                // Epidemic DTN sync: push buffered encrypted packets peer doesn't have yet
+                val peerIds = runCatching {
+                    val arr = org.json.JSONArray(String(decryptedBytes, Charsets.UTF_8))
+                    buildSet {
+                        for (i in 0 until arr.length()) add(arr.getString(i))
+                    }
+                }.getOrDefault(emptySet())
+                serviceScope.launch {
+                    dtnBuffer.getMissingPackets(peerIds).take(25).forEach { pkt ->
+                        routingEngine.sendRawPacketOverBestMesh(pkt)
+                    }
+                }
+            }
+
+            PacketType.FILE_CHUNK -> {
+                val res = ChunkManager.acceptChunk(String(decryptedBytes, Charsets.UTF_8))
+                if (res is ChunkManager.Result.Complete) {
+                    val file = store.saveOwnMediaFile(res.fileName, res.bytes)
+                    val label = when (res.mediaType) {
+                        PacketType.VOICE -> "Voice note"
+                        PacketType.IMAGE -> "Photo"
+                        else -> res.fileName
+                    }
+                    val msg = ChatMessage(
+                        id = res.fileId,
+                        peerId = packet.senderId,
+                        senderId = packet.senderId,
+                        isOutgoing = false,
+                        type = res.mediaType,
+                        attachmentPath = file.absolutePath,
+                        attachmentName = res.fileName,
+                        mimeType = res.mimeType,
+                        timestamp = packet.timestamp,
+                        routeMode = route,
+                        delivered = true,
+                        deliveryStatus = MessageStatus.DELIVERED
+                    )
+                    deliverIncomingMessage(msg, peer.name, label)
+                    sendAckAsync(packet.senderId, res.fileId)
+                }
+            }
+
+            PacketType.CHUNK_NACK -> {
+                // Reserved for future selective chunk resend
             }
 
             PacketType.CALL_SIGNAL -> {
@@ -567,6 +745,9 @@ class RelayService : Service() {
                 }
                 if (networkMonitor.isConnectedToWifiRouter()) {
                     lanTransport.forwardEncryptedPacket(packet)
+                }
+                if (nearbyMeshTransport.hasConnectedPeers()) {
+                    nearbyMeshTransport.sendPacket(packet)
                 }
                 meshTransport.broadcastEncryptedPacket(packet)
             } finally {

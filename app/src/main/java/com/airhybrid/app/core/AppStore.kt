@@ -608,9 +608,33 @@ class AppStore(context: Context) {
     @Synchronized
     fun markMessageDelivered(peerId: String, messageId: String) {
         val updated = getMessages(peerId).map {
-            if (it.id == messageId) it.copy(delivered = true) else it
+            if (it.id == messageId) it.copy(delivered = true, deliveryStatus = MessageStatus.DELIVERED) else it
         }
         saveMessages(peerId, updated)
+    }
+
+    @Synchronized
+    fun updateMessageStatus(peerId: String, messageId: String, status: MessageStatus) {
+        val updated = getMessages(peerId).map {
+            if (it.id == messageId) it.copy(
+                delivered = status == MessageStatus.DELIVERED,
+                deliveryStatus = status
+            ) else it
+        }
+        saveMessages(peerId, updated)
+    }
+
+    @Synchronized
+    fun getPendingOutgoingMessages(): List<ChatMessage> {
+        val result = mutableListOf<ChatMessage>()
+        getPeers().forEach { peer ->
+            getMessages(peer.id).forEach { msg ->
+                if (msg.isOutgoing && !msg.deleted && msg.deliveryStatus == MessageStatus.PENDING) {
+                    result.add(msg)
+                }
+            }
+        }
+        return result.sortedBy { it.timestamp }
     }
 
     @Synchronized

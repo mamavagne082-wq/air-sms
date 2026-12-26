@@ -1,23 +1,18 @@
-# AM Air sms — Online, LAN & Offline Mesh Chat 🚀
+# AM Air sms — Online, LAN & Offline DTN Mesh Chat 🚀
 
-**AM Air sms** একটি আধুনিক WhatsApp Dark Mode-স্টাইল হাইব্রিড মেসেজিং অ্যাপ। এর বিশেষত্ব হলো—এটি শুধু ইন্টারনেটের ওপর নির্ভরশীল নয়। ইন্টারনেট না থাকলেও এটি **একই ওয়াইফাই রাউটার (LAN)** অথবা **অফলাইন E2EE মেশ নেটওয়ার্কের (Wi-Fi Direct / BLE)** মাধ্যমে সম্পূর্ণ অটোমেটিকভাবে মেসেজ ও কল আদান-প্রদান করতে পারে।
+**AM Air sms** একটি আধুনিক WhatsApp Dark Mode-স্টাইল হাইব্রিড মেসেজিং অ্যাপ। এটি শুধু ইন্টারনেটের ওপর নির্ভরশীল নয়—**একই ওয়াইফাই রাউটার (LAN)**, **Google Nearby Connections (`P2P_CLUSTER`, API Key ছাড়াই)** এবং **DTN মাল্টি-হপ অফলাইন মেশ (Wi-Fi Direct / BLE / Bluetooth Classic)**-এর মাধ্যমে **Android 7.0 থেকে 15** পর্যন্ত সব ফোনে দ্রুত মেসেজ, ভয়েস নোট, ছবি ও কল আদান-প্রদান করতে পারে।
 
 ---
 
-## ✨ মূল ফিচারসমূহ
+## ✨ মূল ফিচারসমূহ (`v2.0.0`)
 
-- **WhatsApp Dark Mode UI:** `Chats`, `Updates`, `Communities`, `Calls` ট্যাব, ফিল্টার চিপস (`All`, `Unread`, `Favorites`, `Groups`, `+`), ডুডল ওয়ালপেপার চ্যাট স্ক্রিন, ডাবল-টিক (`✓✓`), ডেট চিপস, E2EE ব্যানার, এবং Profile & Settings স্ক্রিন।
-- **৩-স্তরের অটো-রাউটিং (কোনো বাটন ছাড়াই):** ইন্টারনেট > লোকাল রাউটার (LAN) > অফলাইন মেশ (P2P)।
-- **সম্পূর্ণ অটো-ডিসকভারি:** কোনো **"Find" বাটন চাপার দরকার নেই!** অ্যাপে ঢোকার সাথে সাথে ব্যাকগ্রাউন্ডে নিজে থেকেই আশেপাশের ডিভাইস খুঁজে নেয় এবং মাল্টি-হপ (`TTL = 10`) রিলে করে।
-- **২-ধাপ Gmail OTP লগইন ও সাইন-আপ:** Google Apps Script (`script.google.com`) এর মাধ্যমে আসল ৬-ডিজিট OTP কোড ভেরিফিকেশন।
-- **ফুল-স্ক্রিন অডিও ও ভিডিও কল:** WhatsApp/Messenger-এর মতো ১০০% ফুল-স্ক্রিন `CallActivity` (লাইভ Camera2 লোকাল প্রিভিউ PiP, ক্যামেরা ফ্লিপ, মিউট, স্পিকার, ভিডিও টগলসহ)।
-- **স্ট্যাটাস ইন্ডিকেটর:**
-  - 🟢 **সবুজ:** Online (ইন্টারনেট মোড)
-  - 🔵 **নীল:** LAN (রাউটার / সাব-লাইন মোড)
-  - 🟠 **কমলা:** Offline E2EE Mesh (Wi-Fi Direct / BLE)
-- **এন্ড-টু-এন্ড এনক্রিপশন (AES-256-GCM):** মাঝখানের কোনো রিলে ফোন মেসেজ পড়তে বা দেখতে পারবে না।
-- **অদৃশ্য ব্যাকগ্রাউন্ড রিলে:** কোনো ফ্লোটিং বাবল নেই; রিলে ফোনে কোনো নোটিফিকেশনও যাবে না।
-- **অটো-আপডেট (GitHub Releases):** নতুন ভার্সন প্রকাশিত হলে অ্যাপ ওপেন করলেই অটোমেটিক আপডেটের পপআপ আসে।
+- **Android 7.0+ (API 24) ও ডুয়াল-ABI APK:** GitHub Releases-এ একসাথে দুটি APK পাওয়া যায়—নতুন ফোনের জন্য `arm64-v8a` এবং পুরোনো ৩২-বিট Android 7/8/9 ফোনের জন্য `armeabi-v7a`।
+- **৪-স্তরের স্মার্ট অটো-রাউটিং:** `Online (Internet)` → `LAN (Router/Hotspot)` → `Google Nearby Connections (P2P_CLUSTER)` → `Wi-Fi Direct / BLE / Bluetooth Classic`।
+- **DTN Store-and-Forward মাল্টি-হপ মেশ (`TTL = 25`):** প্রাপক দূরে থাকলেও মেসেজ **Pending (`🕒`)** অবস্থায় সেভ থাকে এবং মাঝখানের ফোনে এনক্রিপ্টেড `relayBuffer`-এ সর্বোচ্চ ৪৮ ঘণ্টা (২০০ প্যাকেট / ২০ MB) চুপচাপ সংরক্ষিত থাকে। ইন্টারনেট ফিরে এলে বা কাছাকাছি এলেই অটোমেটিক সেন্ড হয়ে `✓` → `✓✓` হয়।
+- **ভয়েস নোট ও ২৪ KB চাংকিং:** লো-বিটরেট (16 kbps mono AAC) ভয়েস নোট ও ৭২০px কমপ্রেসড ছবি **২৪ KB চাংক + CRC32** সহ অফলাইনে দ্রুত ট্রান্সফার হয়।
+- **Google Nearby Connections (কোনো API Key লাগে না):** `play-services-nearby:19.3.0` সম্পূর্ণ ফ্রি—Google Cloud Console-এ কোনো কী বানাতে হয় না।
+- **অফলাইন QR Code অ্যাড ও Contact Info:** ZXing দিয়ে অফলাইনে QR তৈরি/অ্যাড, `View Contact`, Nickname, Block/Unblock, Clear/Delete chat, মেসেজ **Edit / Delete for everyone**, এবং `MediaStore` Save-to-Gallery।
+- **WhatsApp Dark Mode UI ও স্ট্রিক্ট Gmail OTP গেট:** Google Apps Script OTP ভেরিফিকেশন, Profile DP sync (`AVATAR_SYNC`), ফুল-স্ক্রিন `CallActivity` (টপ মিনি কল বার ও PiP), এবং ইন-অ্যাপ অটো-আপডেটার।
 
 ---
 
@@ -25,26 +20,23 @@
 
 - **কোনো মোবাইল ডাটা বা MB লাগবে না!** (০ MB থাকলেও চলবে।)
 - তবে ফিজিক্যাল সিগন্যাল পাঠানোর জন্য দুইটি ফোনেই নিচের ৩টি সুইচ **ON** থাকতে হবে:
-  1. **Wi-Fi ON** *(ইন্টারনেট বা রাউটারে কানেক্ট করার দরকার নেই—Wi-Fi Direct-এর জন্য শুধু ON রাখুন)*
-  2. **Bluetooth ON** *(BLE অটো-ডিসকভারি ও শর্ট মেশ রিলের জন্য)*
-  3. **Location (GPS) ON** *(Android-এর নিয়ম অনুযায়ী Wi-Fi Direct / BLE স্ক্যানিংয়ের জন্য বাধ্যতামূলক)*
-- অ্যাপে ঢোকার পর পারমিশন (**While using the app**) দিলেই Bluetooth, Wi-Fi প্যানেল ও Location চালু করার ওয়ান-ট্যাপ প্রম্পট আসবে—কোনো **"Find"** বাটনে ক্লিক করতে হবে না।
+  1. **Wi-Fi ON** *(ইন্টারনেট বা রাউটারে কানেক্ট করার দরকার নেই—Wi-Fi Direct ও Nearby-এর জন্য শুধু ON রাখুন)*
+  2. **Bluetooth ON** *(BLE/Bluetooth Classic ও Nearby ডিসকভারির জন্য)*
+  3. **Location (GPS) ON** *(Android-এর নিয়ম অনুযায়ী স্ক্যানিংয়ের জন্য বাধ্যতামূলক)*
+- **Settings → Disable Battery Optimization** অন রাখলে ব্যাকগ্রাউন্ডে `RelayService` কখনো বন্ধ হবে না।
 
 ---
 
-## 📥 ডাউনলোড (APK)
+## 📥 ডাউনলোড (Dual-ABI APK)
 
-👉 **[ডাউনলোড করুন: AM Air sms Latest APK (v1.0.7)](https://github.com/mamavagne082-wq/air-sms/releases/latest)**
+👉 **[ডাউনলোড করুন: AM Air sms Latest Release (v2.0.0)](https://github.com/mamavagne082-wq/air-sms/releases/latest)**
 
----
-
-## 🔐 Google Apps Script (Gmail OTP)
-
-লাইভ Google Apps Script Web App URL ইতিমধ্যেই `app/src/main/java/com/airhybrid/app/core/OtpAuthManager.kt`-এ যুক্ত করা হয়েছে। নতুন অ্যাকাউন্ট খোলা বা লগইনের সময় OTP ভেরিফিকেশন বাধ্যতামূলক এবং লগ আউট না করা পর্যন্ত সেশন সেভ থাকে।
+- নতুন 64-bit ফোন (Android 10–15): `app-arm64-v8a-release.apk`
+- পুরোনো 32-bit ফোন (Android 7/8/9): `app-armeabi-v7a-release.apk`
 
 ---
 
 ## 🔒 নিরাপত্তা ও গোপনীয়তা
 
 - সকল মেসেজ প্রেরকের ফোনে **AES-256-GCM** দিয়ে এনক্রিপ্ট হয়ে তারপর নেটওয়ার্কে যায়।
-- মাঝখানের ফোনগুলো কেবল এনক্রিপ্টেড প্যাকেট রিলে করে; তারা কোনো টেক্সট বা ফাইল দেখতে পারে না।
+- মাঝখানের ফোনগুলো কেবল এনক্রিপ্টেড প্যাকেট রিলে করে; তারা কোনো টেক্সট, ভয়েস বা ফাইল দেখতে পারে না এবং কোনো নোটিফিকেশনও পায় না।

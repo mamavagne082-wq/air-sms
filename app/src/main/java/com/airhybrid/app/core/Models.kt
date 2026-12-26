@@ -9,6 +9,12 @@ enum class RouteMode {
     MESH
 }
 
+enum class MessageStatus {
+    PENDING,
+    SENT,
+    DELIVERED
+}
+
 enum class PacketType {
     TEXT,
     VOICE,
@@ -19,7 +25,10 @@ enum class PacketType {
     HANDSHAKE,
     AVATAR_SYNC,
     MESSAGE_EDIT,
-    MESSAGE_DELETE
+    MESSAGE_DELETE,
+    HAVE_IDS,
+    FILE_CHUNK,
+    CHUNK_NACK
 }
 
 enum class AppTheme(val id: String, val label: String) {
@@ -75,7 +84,7 @@ data class HybridPacket(
     }
 
     companion object {
-        const val MAX_TTL = 10
+        const val MAX_TTL = 25
         const val BROADCAST_RECEIVER = "*"
 
         fun fromJson(json: String): HybridPacket? {
@@ -135,9 +144,7 @@ data class Peer(
     val nickname: String = ""
 ) {
     fun displayTitle(): String = nickname.ifBlank { name.ifBlank { username.ifBlank { id.take(8) } } }
-    /**
-     * Canonical unique identity key: lowercase @username > verified email > normalized name > device id.
-     */
+
     fun canonicalKey(): String {
         val u = username.trim().lowercase().removePrefix("@")
         if (u.isNotEmpty()) return "u:$u"
@@ -173,7 +180,8 @@ data class ChatMessage(
     val routeMode: RouteMode = RouteMode.MESH,
     val delivered: Boolean = false,
     val edited: Boolean = false,
-    val deleted: Boolean = false
+    val deleted: Boolean = false,
+    val deliveryStatus: MessageStatus = if (delivered) MessageStatus.DELIVERED else MessageStatus.SENT
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -190,11 +198,16 @@ data class ChatMessage(
         put("delivered", delivered)
         put("edited", edited)
         put("deleted", deleted)
+        put("status", deliveryStatus.name)
     }
 
     companion object {
         fun fromJson(obj: JSONObject): ChatMessage? {
             return try {
+                val deliveredVal = obj.optBoolean("delivered", false)
+                val statusStr = obj.optString("status", if (deliveredVal) "DELIVERED" else "SENT")
+                val statusVal = runCatching { MessageStatus.valueOf(statusStr) }
+                    .getOrDefault(if (deliveredVal) MessageStatus.DELIVERED else MessageStatus.SENT)
                 ChatMessage(
                     id = obj.getString("id"),
                     peerId = obj.getString("peerId"),
@@ -206,10 +219,11 @@ data class ChatMessage(
                     attachmentName = obj.optString("attachmentName", ""),
                     mimeType = obj.optString("mimeType", ""),
                     timestamp = obj.optLong("timestamp", System.currentTimeMillis()),
-                    routeMode = runCatching { RouteMode.valueOf(obj.getString("routeMode")) }.getOrDefault(RouteMode.MESH),
-                    delivered = obj.optBoolean("delivered", false),
+                    routeMode = runCatching { RouteMode.valueOf(obj.optString("routeMode")) }.getOrDefault(RouteMode.MESH),
+                    delivered = deliveredVal || statusVal == MessageStatus.DELIVERED,
                     edited = obj.optBoolean("edited", false),
-                    deleted = obj.optBoolean("deleted", false)
+                    deleted = obj.optBoolean("deleted", false),
+                    deliveryStatus = statusVal
                 )
             } catch (_: Exception) {
                 null

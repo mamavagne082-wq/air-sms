@@ -63,13 +63,17 @@ object AppUpdater {
             var bestName = ""
             var bestSize = 0L
 
+            val preferredAbi = if (Build.SUPPORTED_ABIS.any { it.contains("arm64") }) {
+                "arm64-v8a"
+            } else {
+                "armeabi-v7a"
+            }
             for (i in 0 until assets.length()) {
                 val asset = assets.getJSONObject(i)
                 val name = asset.optString("name", "")
                 val url = asset.optString("browser_download_url", "")
                 if (name.endsWith(".apk", ignoreCase = true) && url.isNotEmpty()) {
-                    // Prefer arm64-v8a APK if multiple APKs are attached
-                    if (bestUrl.isEmpty() || name.contains("arm64", ignoreCase = true)) {
+                    if (bestUrl.isEmpty() || name.contains(preferredAbi, ignoreCase = true)) {
                         bestUrl = url
                         bestName = name
                         bestSize = asset.optLong("size", 0L)

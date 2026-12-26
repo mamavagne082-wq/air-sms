@@ -2,6 +2,7 @@ package com.airhybrid.app.core
 
 import com.airhybrid.app.transports.LanTransport
 import com.airhybrid.app.transports.MeshTransport
+import com.airhybrid.app.transports.NearbyMeshTransport
 import com.airhybrid.app.transports.OnlineTransport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -11,11 +12,13 @@ import kotlinx.coroutines.withContext
 import java.util.Collections
 
 /**
- * Invisible 3-layer Auto-Routing Engine.
- * Priority order (ZERO user intervention):
- * 1. Online Mode  (NET_CAPABILITY_VALIDATED)
+ * Smart Dynamic Auto-Routing Engine (invisible 4-tier priority order):
+ * 1. Online Mode (NET_CAPABILITY_VALIDATED)
  * 2. Local Router / Sub-line LAN Mode (TRANSPORT_WIFI + peer reachable)
- * 3. Offline E2EE P2P Mesh Mode (Wi-Fi Direct / BLE store-and-forward, TTL = 10)
+ * 3. Google Nearby Connections API (Strategy.P2P_CLUSTER)
+ * 4. Legacy Wi-Fi Direct / BLE / Bluetooth Classic RFCOMM fallback
+ *
+ * Includes DTN multi-hop blind relaying (TTL = 25) and 5000-ID LRU deduplication.
  */
 class AutoRoutingEngine(
     private val localDeviceId: String,
@@ -26,19 +29,25 @@ class AutoRoutingEngine(
     private val networkMonitor: NetworkMonitor,
     private val onlineTransport: OnlineTransport,
     private val lanTransport: LanTransport,
+    private val nearbyMeshTransport: NearbyMeshTransport,
     private val meshTransport: MeshTransport,
+    private val dtnBuffer: DtnRelayBuffer,
     private val isPeerBlocked: (String) -> Boolean,
     private val keyProvider: (String) -> ByteArray,
     private val onPacketForMe: (HybridPacket, ByteArray, RouteMode) -> Unit,
     private val onBlindRelayPacket: (HybridPacket) -> Unit
 ) {
 
+    data class DispatchResult(
+        val route: RouteMode,
+        val deliveredToTransport: Boolean
+    )
+
     private val _activeRoute = MutableStateFlow(computeBestRoute())
     val activeRoute: StateFlow<RouteMode> = _activeRoute.asStateFlow()
 
-    // Bounded LRU deduplication cache for messageId across all 3 transports
     private val seenIds: MutableMap<String, Long> = Collections.synchronizedMap(
-        object : LinkedHashMap<String, Long>(256, 0.75f, true) {
+        object : LinkedHashMap<String, Long>(512, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>): Boolean {
                 return size > MAX_SEEN_IDS
             }
@@ -60,26 +69,7 @@ class AutoRoutingEngine(
         }
     }
 
-    suspend fun sendMessage(
-        senderId: String,
-        receiverId: String,
-        plainText: String,
-        sharedKey: ByteArray,
-        type: PacketType = PacketType.TEXT,
-        mimeType: String = "",
-        fileName: String = ""
-    ): RouteMode = sendMessageWithId(
-        messageId = java.util.UUID.randomUUID().toString(),
-        senderId = senderId,
-        receiverId = receiverId,
-        plainText = plainText,
-        sharedKey = sharedKey,
-        type = type,
-        mimeType = mimeType,
-        fileName = fileName
-    )
-
-    suspend fun sendMessageWithId(
+    suspend fun sendMessageWithResult(
         messageId: String,
         senderId: String,
         receiverId: String,
@@ -88,7 +78,7 @@ class AutoRoutingEngine(
         type: PacketType = PacketType.TEXT,
         mimeType: String = "",
         fileName: String = ""
-    ): RouteMode = withContext(Dispatchers.IO) {
+    ): DispatchResult = withContext(Dispatchers.IO) {
         val encrypted = CryptoManager.encrypt(plainText, sharedKey)
         val packet = HybridPacket(
             messageId = messageId,
@@ -104,10 +94,43 @@ class AutoRoutingEngine(
             mimeType = mimeType,
             fileName = fileName
         )
-        routeOutgoingPacket(packet)
+        routeOutgoingPacketWithResult(packet)
     }
 
-    suspend fun sendBinaryPayload(
+    suspend fun sendMessage(
+        senderId: String,
+        receiverId: String,
+        plainText: String,
+        sharedKey: ByteArray,
+        type: PacketType = PacketType.TEXT,
+        mimeType: String = "",
+        fileName: String = ""
+    ): RouteMode = sendMessageWithResult(
+        messageId = java.util.UUID.randomUUID().toString(),
+        senderId = senderId,
+        receiverId = receiverId,
+        plainText = plainText,
+        sharedKey = sharedKey,
+        type = type,
+        mimeType = mimeType,
+        fileName = fileName
+    ).route
+
+    suspend fun sendMessageWithId(
+        messageId: String,
+        senderId: String,
+        receiverId: String,
+        plainText: String,
+        sharedKey: ByteArray,
+        type: PacketType = PacketType.TEXT,
+        mimeType: String = "",
+        fileName: String = ""
+    ): RouteMode = sendMessageWithResult(
+        messageId, senderId, receiverId, plainText, sharedKey, type, mimeType, fileName
+    ).route
+
+    suspend fun sendBinaryPayloadWithResult(
+        messageId: String = java.util.UUID.randomUUID().toString(),
         senderId: String,
         receiverId: String,
         rawBytes: ByteArray,
@@ -115,9 +138,10 @@ class AutoRoutingEngine(
         type: PacketType,
         mimeType: String,
         fileName: String
-    ): RouteMode = withContext(Dispatchers.IO) {
+    ): DispatchResult = withContext(Dispatchers.IO) {
         val encryptedBytes = CryptoManager.encryptBytes(rawBytes, sharedKey)
         val packet = HybridPacket(
+            messageId = messageId,
             senderId = senderId,
             receiverId = receiverId,
             encryptedPayload = CryptoManager.encodeBase64(encryptedBytes),
@@ -130,8 +154,26 @@ class AutoRoutingEngine(
             mimeType = mimeType,
             fileName = fileName
         )
-        routeOutgoingPacket(packet)
+        routeOutgoingPacketWithResult(packet)
     }
+
+    suspend fun sendBinaryPayload(
+        senderId: String,
+        receiverId: String,
+        rawBytes: ByteArray,
+        sharedKey: ByteArray,
+        type: PacketType,
+        mimeType: String,
+        fileName: String
+    ): RouteMode = sendBinaryPayloadWithResult(
+        senderId = senderId,
+        receiverId = receiverId,
+        rawBytes = rawBytes,
+        sharedKey = sharedKey,
+        type = type,
+        mimeType = mimeType,
+        fileName = fileName
+    ).route
 
     suspend fun sendCallSignal(
         receiverId: String,
@@ -144,10 +186,6 @@ class AutoRoutingEngine(
         type = PacketType.CALL_SIGNAL
     )
 
-    /**
-     * Broadcasts critical call-control packets (CALL_END / CALL_REJECT / CALL_ACCEPT)
-     * across ALL active transports simultaneously for instant two-way hangup.
-     */
     suspend fun sendCallControlAllTransports(
         receiverId: String,
         signalJson: String
@@ -171,6 +209,7 @@ class AutoRoutingEngine(
         if (networkMonitor.isConnectedToWifiRouter()) {
             runCatching { lanTransport.send(packet) }
         }
+        runCatching { nearbyMeshTransport.sendPacket(packet) }
         runCatching { meshTransport.broadcastEncryptedPacket(packet) }
     }
 
@@ -182,9 +221,11 @@ class AutoRoutingEngine(
             ttl = HybridPacket.MAX_TTL,
             type = PacketType.HANDSHAKE,
             senderName = localDisplayName(),
+            senderUsername = localUsername(),
+            senderEmail = localEmail(),
             senderPublicKey = localPublicKey
         )
-        routeOutgoingPacket(packet)
+        routeOutgoingPacketWithResult(packet).route
     }
 
     suspend fun sendAck(receiverId: String, ackMessageId: String): RouteMode =
@@ -196,61 +237,95 @@ class AutoRoutingEngine(
                 ttl = HybridPacket.MAX_TTL,
                 type = PacketType.ACK,
                 senderName = localDisplayName(),
+                senderUsername = localUsername(),
+                senderEmail = localEmail(),
                 senderPublicKey = localPublicKey
             )
-            routeOutgoingPacket(packet)
+            routeOutgoingPacketWithResult(packet).route
         }
 
-    suspend fun routeOutgoingPacket(packet: HybridPacket): RouteMode = withContext(Dispatchers.IO) {
-        markSeen(packet.messageId)
-
-        val chosenMode = when {
-            networkMonitor.hasInternet() -> {
-                val sentOnline = onlineTransport.send(packet)
-                if (sentOnline) {
-                    RouteMode.ONLINE
-                } else if (networkMonitor.isConnectedToWifiRouter() &&
-                    lanTransport.isPeerReachable(packet.receiverId)
-                ) {
-                    lanTransport.send(packet)
-                    RouteMode.LAN
-                } else {
-                    meshTransport.broadcastEncryptedPacket(packet)
-                    RouteMode.MESH
-                }
-            }
-
-            networkMonitor.isConnectedToWifiRouter() &&
-                lanTransport.isPeerReachable(packet.receiverId) -> {
-                val sentLan = lanTransport.send(packet)
-                if (sentLan) {
-                    RouteMode.LAN
-                } else {
-                    meshTransport.broadcastEncryptedPacket(packet)
-                    RouteMode.MESH
-                }
-            }
-
-            else -> {
-                meshTransport.broadcastEncryptedPacket(packet)
-                RouteMode.MESH
-            }
+    suspend fun sendRawPacketOverBestMesh(packet: HybridPacket): Boolean = withContext(Dispatchers.IO) {
+        var sent = false
+        if (networkMonitor.hasInternet()) {
+            sent = runCatching { onlineTransport.send(packet) }.getOrDefault(false) || sent
         }
-
-        _activeRoute.value = computeBestRoute()
-        chosenMode
+        if (networkMonitor.isConnectedToWifiRouter()) {
+            sent = runCatching { lanTransport.forwardEncryptedPacket(packet); true }.getOrDefault(false) || sent
+        }
+        if (nearbyMeshTransport.hasConnectedPeers()) {
+            sent = runCatching { nearbyMeshTransport.sendPacket(packet) }.getOrDefault(false) || sent
+        }
+        sent = runCatching { meshTransport.broadcastEncryptedPacket(packet) }.getOrDefault(false) || sent
+        sent
     }
 
-    /**
-     * Entry point for every packet arriving from Online, LAN, or Mesh transport.
-     * - Drops duplicates via messageId cache.
-     * - Silently drops messages from blocked users (no notification, no storage).
-     * - Decrypts ONLY when receiverId matches localDeviceId.
-     * - Blind-relays packets addressed to other devices without decrypting or persisting.
-     */
+    suspend fun routeOutgoingPacket(packet: HybridPacket): RouteMode =
+        routeOutgoingPacketWithResult(packet).route
+
+    suspend fun routeOutgoingPacketWithResult(packet: HybridPacket): DispatchResult =
+        withContext(Dispatchers.IO) {
+            markSeen(packet.messageId)
+
+            var sent = false
+            var mode = RouteMode.MESH
+
+            // 1. Online Mode (highest priority)
+            if (networkMonitor.hasInternet()) {
+                val ok = runCatching { onlineTransport.send(packet) }.getOrDefault(false)
+                if (ok) {
+                    sent = true
+                    mode = RouteMode.ONLINE
+                }
+            }
+
+            // 2. Local Router / Sub-line LAN Mode
+            if (!sent && networkMonitor.isConnectedToWifiRouter() &&
+                lanTransport.isPeerReachable(packet.receiverId)
+            ) {
+                val ok = runCatching { lanTransport.send(packet) }.getOrDefault(false)
+                if (ok) {
+                    sent = true
+                    mode = RouteMode.LAN
+                }
+            }
+
+            // 3. Google Nearby Connections API (P2P_CLUSTER)
+            if (!sent && nearbyMeshTransport.hasConnectedPeers()) {
+                val ok = runCatching { nearbyMeshTransport.sendPacket(packet) }.getOrDefault(false)
+                if (ok) {
+                    sent = true
+                    mode = RouteMode.MESH
+                }
+            }
+
+            // 4. Legacy Wi-Fi Direct / BLE / Bluetooth Classic RFCOMM fallback
+            if (!sent) {
+                val ok = runCatching { meshTransport.broadcastEncryptedPacket(packet) }.getOrDefault(false)
+                sent = ok
+                mode = RouteMode.MESH
+            }
+
+            // Store compact SMS / ACK / Voice in DTN buffer for epidemic multi-hop forwarding
+            if (packet.type == PacketType.TEXT ||
+                packet.type == PacketType.ACK ||
+                packet.type == PacketType.FILE_CHUNK
+            ) {
+                dtnBuffer.put(packet)
+            }
+
+            _activeRoute.value = computeBestRoute()
+            DispatchResult(mode, sent)
+        }
+
     fun onIncomingPacket(packet: HybridPacket, sourceRoute: RouteMode) {
         if (!markSeen(packet.messageId)) return
         if (packet.senderId == localDeviceId) return
+
+        // Unencrypted control summary exchange (epidemic DTN HAVE_IDS)
+        if (packet.type == PacketType.HAVE_IDS) {
+            onPacketForMe(packet, packet.encryptedPayload.toByteArray(Charsets.UTF_8), sourceRoute)
+            return
+        }
 
         val isForMe = packet.receiverId == localDeviceId ||
             packet.receiverId == HybridPacket.BROADCAST_RECEIVER
@@ -273,28 +348,28 @@ class AutoRoutingEngine(
             } catch (_: Exception) {
                 // Wrong/rotated key or tampered ciphertext; fail closed
             }
-            // If it was a broadcast packet, also relay to extend mesh reach
             if (packet.receiverId == HybridPacket.BROADCAST_RECEIVER && packet.ttl > 1) {
                 onBlindRelayPacket(packet.nextHop())
             }
         } else {
-            // BLIND RELAY: do NOT decrypt, do NOT store permanently, do NOT notify
+            // BLIND RELAY: store encrypted packet in hidden DTN buffer (48h) & forward if ttl > 0
+            val next = packet.nextHop()
+            dtnBuffer.put(next)
             if (packet.ttl > 1) {
-                onBlindRelayPacket(packet.nextHop())
+                onBlindRelayPacket(next)
             }
         }
     }
 
     private fun markSeen(messageId: String): Boolean {
+        if (dtnBuffer.hasSeen(messageId)) return false
         val now = System.currentTimeMillis()
         synchronized(seenIds) {
             val prev = seenIds[messageId]
-            if (prev != null && now - prev < SEEN_EXPIRY_MS) {
-                return false
-            }
+            if (prev != null && now - prev < SEEN_EXPIRY_MS) return false
             seenIds[messageId] = now
-            return true
         }
+        return dtnBuffer.markSeen(messageId)
     }
 
     fun pruneExpiredSeenIds() {
@@ -302,15 +377,14 @@ class AutoRoutingEngine(
         synchronized(seenIds) {
             val iter = seenIds.entries.iterator()
             while (iter.hasNext()) {
-                if (now - iter.next().value >= SEEN_EXPIRY_MS) {
-                    iter.remove()
-                }
+                if (now - iter.next().value >= SEEN_EXPIRY_MS) iter.remove()
             }
         }
+        dtnBuffer.pruneExpired()
     }
 
     companion object {
-        private const val MAX_SEEN_IDS = 2000
-        private const val SEEN_EXPIRY_MS = 10 * 60 * 1000L // 10 minutes
+        private const val MAX_SEEN_IDS = 5000
+        private const val SEEN_EXPIRY_MS = 48L * 60L * 60L * 1000L // 48 hours
     }
 }

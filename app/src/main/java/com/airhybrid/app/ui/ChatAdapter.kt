@@ -12,6 +12,7 @@ import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.RecyclerView
 import com.airhybrid.app.R
 import com.airhybrid.app.core.ChatMessage
+import com.airhybrid.app.core.MessageStatus
 import com.airhybrid.app.core.PacketType
 import java.io.File
 import java.text.SimpleDateFormat
@@ -48,7 +49,7 @@ class ChatAdapter(
     fun markDelivered(messageId: String) {
         val idx = items.indexOfFirst { it.id == messageId }
         if (idx >= 0) {
-            items[idx] = items[idx].copy(delivered = true)
+            items[idx] = items[idx].copy(delivered = true, deliveryStatus = MessageStatus.DELIVERED)
             notifyItemChanged(idx)
         }
     }
@@ -103,9 +104,23 @@ class ChatAdapter(
             if (ivDelivered != null) {
                 if (msg.isOutgoing && !msg.deleted) {
                     ivDelivered.visibility = View.VISIBLE
-                    val tintColor = if (msg.delivered) R.color.wa_blue_tick else R.color.wa_text_secondary
-                    ivDelivered.imageTintList =
-                        ColorStateList.valueOf(ContextCompat.getColor(itemView.context, tintColor))
+                    when (msg.deliveryStatus) {
+                        MessageStatus.PENDING -> {
+                            ivDelivered.setImageResource(R.drawable.ic_clock)
+                            ivDelivered.imageTintList =
+                                ColorStateList.valueOf(ContextCompat.getColor(itemView.context, R.color.wa_text_secondary))
+                        }
+                        MessageStatus.SENT -> {
+                            ivDelivered.setImageResource(R.drawable.ic_check)
+                            ivDelivered.imageTintList =
+                                ColorStateList.valueOf(ContextCompat.getColor(itemView.context, R.color.wa_text_secondary))
+                        }
+                        MessageStatus.DELIVERED -> {
+                            ivDelivered.setImageResource(R.drawable.ic_double_check)
+                            ivDelivered.imageTintList =
+                                ColorStateList.valueOf(ContextCompat.getColor(itemView.context, R.color.wa_blue_tick))
+                        }
+                    }
                 } else {
                     ivDelivered.visibility = View.GONE
                 }
