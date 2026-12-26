@@ -381,18 +381,16 @@ class AppStore private constructor(context: Context) {
             put("communityAlias", communityAlias)
             put("isCommunityMuted", isCommunityMuted)
         }
-        val peersArr = JSONArray()
-        getPeers().filter { it.id != CommunityMessage.GROUP_ID }.forEach { p ->
-            peersArr.put(p.toJson())
-        }
+        val peersArr = JSONArray(serializePeerList(getPeers().filter { it.id != CommunityMessage.GROUP_ID }))
         val blockedArr = JSONArray(prefs.getStringSet(KEY_BLOCKED, emptySet()).orEmpty().toList())
         val aliasesRaw = prefs.getString(KEY_PEER_ALIASES, "{}").orEmpty().ifBlank { "{}" }
         val chatsObj = JSONObject()
         prefs.all.keys.filter { it.startsWith(KEY_MSG_PREFIX) }.forEach { prefKey ->
             val convKey = prefKey.removePrefix(KEY_MSG_PREFIX)
             if (convKey == CommunityMessage.GROUP_ID) return@forEach
+            val disappearMs = getPeerByAnyId(convKey)?.disappearMs ?: 0L
             val msgs = getMessages(convKey).filter { m ->
-                m.expiresAt <= 0L || m.expiresAt > now
+                disappearMs <= 0L || (m.timestamp + disappearMs) > now
             }
             if (msgs.isNotEmpty()) {
                 val arr = JSONArray()
@@ -459,10 +457,16 @@ class AppStore private constructor(context: Context) {
 
         // Restore contacts / accepted friends
         root.optJSONArray("peers")?.let { arr ->
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                Peer.fromJson(obj)?.let { upsertPeer(it) }
+            val existingByKey = getPeers().associateBy { it.canonicalConversationKey() }.toMutableMap()
+            val prevRaw = prefs.getString(KEY_PEERS, null)
+            prefs.edit().putString(KEY_PEERS, arr.toString()).commit()
+            val importedPeers = readPeerArray(KEY_PEERS)
+            if (prevRaw != null) prefs.edit().putString(KEY_PEERS, prevRaw).commit()
+            importedPeers.forEach { p ->
+                val ck = p.canonicalConversationKey()
+                if (!existingByKey.containsKey(ck)) existingByKey[ck] = p
             }
+            savePeers(existingByKey.values.toList(), emit = false)
         }
 
         // Restore canonicalPeerId chat threads & messages
@@ -491,7 +495,7 @@ class AppStore private constructor(context: Context) {
             }
         }
 
-        refreshAllPeersFlow()
+        emitPeers(getPeers())
         return chatCount to msgCount
     }
 
