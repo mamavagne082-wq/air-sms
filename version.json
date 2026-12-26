@@ -1,7 +1,7 @@
 {
-  "versionCode": 280,
-  "versionName": "2.8.0",
-  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v2.8.0/app-arm64-v8a-release.apk",
-  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v2.8.0/app-armeabi-v7a-release.apk",
-  "changelog": "Google Drive appDataFolder Cloud Backup & Auto-Restore (.ambak local export/import) + Messenger split Note (200 chars, reactions) vs Story viewer (Activity + Add story) + 4-tab Bottom Bar (Community moved to nav bar) + Trending iTunes Songs & Unlimited Online Search (15s/20s clip selector & emoji stickers)."
+  "versionCode": 290,
+  "versionName": "2.9.0",
+  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v2.9.0/app-arm64-v8a-release.apk",
+  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v2.9.0/app-armeabi-v7a-release.apk",
+  "changelog": "Critical Online Fix: Real public TLS Internet Relay (Wi-Fi <-> Mobile Data / CGNAT) for instant Friend Requests (Confirm/Delete + Mutual Auto-Accept), Request-Gated Messaging, Real-Time Double Ticks, and Cross-Network Audio & Video Calling."
 }

@@ -78,8 +78,11 @@ class AutoRoutingEngine(
         sharedKey: ByteArray,
         type: PacketType = PacketType.TEXT,
         mimeType: String = "",
-        fileName: String = ""
+        fileName: String = "",
+        usesEcdhOverride: Boolean? = null
     ): DispatchResult = withContext(Dispatchers.IO) {
+        val usesEcdh = usesEcdhOverride ?: (receiverId != HybridPacket.BROADCAST_RECEIVER &&
+            !sharedKey.contentEquals(CryptoManager.deriveBootstrapKey(senderId, receiverId)))
         val encrypted = CryptoManager.encrypt(plainText, sharedKey)
         val packet = HybridPacket(
             messageId = messageId,
@@ -93,7 +96,8 @@ class AutoRoutingEngine(
             senderUserId = localUserId(),
             senderPublicKey = localPublicKey,
             mimeType = mimeType,
-            fileName = fileName
+            fileName = fileName,
+            usesEcdh = usesEcdh
         )
         routeOutgoingPacketWithResult(packet)
     }
@@ -140,6 +144,7 @@ class AutoRoutingEngine(
         mimeType: String,
         fileName: String
     ): DispatchResult = withContext(Dispatchers.IO) {
+        val usesEcdh = !sharedKey.contentEquals(CryptoManager.deriveBootstrapKey(senderId, receiverId))
         val encryptedBytes = CryptoManager.encryptBytes(rawBytes, sharedKey)
         val packet = HybridPacket(
             messageId = messageId,
@@ -153,7 +158,8 @@ class AutoRoutingEngine(
             senderUserId = localUserId(),
             senderPublicKey = localPublicKey,
             mimeType = mimeType,
-            fileName = fileName
+            fileName = fileName,
+            usesEcdh = usesEcdh
         )
         routeOutgoingPacketWithResult(packet)
     }
@@ -197,7 +203,11 @@ class AutoRoutingEngine(
         type: PacketType,
         plainText: String
     ) = withContext(Dispatchers.IO) {
-        val encrypted = CryptoManager.encrypt(plainText, keyProvider(receiverId, ""))
+        val rawKey = keyProvider(receiverId, "")
+        val usesEcdh = receiverId != HybridPacket.BROADCAST_RECEIVER &&
+            !rawKey.contentEquals(CryptoManager.deriveBootstrapKey(localDeviceId, receiverId))
+        val keyToUse = if (usesEcdh) rawKey else CryptoManager.deriveBootstrapKey(localDeviceId, receiverId)
+        val encrypted = CryptoManager.encrypt(plainText, keyToUse)
         val packet = HybridPacket(
             senderId = localDeviceId,
             receiverId = receiverId,
@@ -208,7 +218,8 @@ class AutoRoutingEngine(
             senderUsername = localUsername(),
             senderEmail = localEmail(),
             senderUserId = localUserId(),
-            senderPublicKey = localPublicKey
+            senderPublicKey = localPublicKey,
+            usesEcdh = usesEcdh
         )
         markSeen(packet.messageId)
         if (type == PacketType.FRIEND_REQUEST ||
@@ -218,17 +229,14 @@ class AutoRoutingEngine(
         ) {
             dtnBuffer.put(packet)
         }
-        if (networkMonitor.hasInternet() && onlineTransport.isConnected()) {
-            runCatching { onlineTransport.sendViaWebSocketOnly(packet) }
+        if (networkMonitor.hasInternet()) {
+            runCatching { onlineTransport.sendHttpFallbackOnly(packet) }
         }
         if (networkMonitor.isConnectedToWifiRouter()) {
             runCatching { lanTransport.send(packet) }
         }
         runCatching { nearbyMeshTransport.sendPacket(packet) }
         runCatching { meshTransport.broadcastEncryptedPacket(packet) }
-        if (networkMonitor.hasInternet() && !onlineTransport.isConnected()) {
-            runCatching { onlineTransport.sendHttpFallbackOnly(packet) }
-        }
     }
 
     suspend fun sendHandshake(receiverId: String): RouteMode = withContext(Dispatchers.IO) {
@@ -435,21 +443,34 @@ class AutoRoutingEngine(
 
         if (isForMe) {
             if (isPeerBlocked(packet.senderId)) return
-            try {
-                val key = keyProvider(packet.senderId, packet.senderPublicKey)
-                val decryptedBytes = when (packet.type) {
-                    PacketType.IMAGE, PacketType.VOICE, PacketType.FILE, PacketType.AVATAR_SYNC ->
-                        CryptoManager.decryptBytes(
-                            CryptoManager.decodeBase64(packet.encryptedPayload),
-                            key
-                        )
-                    else ->
-                        CryptoManager.decrypt(packet.encryptedPayload, key)
-                            .toByteArray(Charsets.UTF_8)
+            val candidateKeys = buildList {
+                if (packet.usesEcdh) {
+                    add(keyProvider(packet.senderId, packet.senderPublicKey))
                 }
+                add(CryptoManager.deriveBootstrapKey(packet.senderId, packet.receiverId))
+                add(CryptoManager.deriveBootstrapKey(localDeviceId, packet.senderId))
+                if (!packet.usesEcdh) {
+                    add(keyProvider(packet.senderId, packet.senderPublicKey))
+                }
+            }
+            var decryptedBytes: ByteArray? = null
+            for (key in candidateKeys) {
+                decryptedBytes = runCatching {
+                    when (packet.type) {
+                        PacketType.IMAGE, PacketType.VOICE, PacketType.FILE, PacketType.AVATAR_SYNC ->
+                            CryptoManager.decryptBytes(
+                                CryptoManager.decodeBase64(packet.encryptedPayload),
+                                key
+                            )
+                        else ->
+                            CryptoManager.decrypt(packet.encryptedPayload, key)
+                                .toByteArray(Charsets.UTF_8)
+                    }
+                }.getOrNull()
+                if (decryptedBytes != null) break
+            }
+            if (decryptedBytes != null) {
                 onPacketForMe(packet, decryptedBytes, sourceRoute)
-            } catch (_: Exception) {
-                // Wrong/rotated key or tampered ciphertext; fail closed
             }
             if (packet.receiverId == HybridPacket.BROADCAST_RECEIVER && packet.ttl > 1) {
                 onBlindRelayPacket(packet.nextHop())

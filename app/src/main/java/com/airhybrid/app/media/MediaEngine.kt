@@ -177,7 +177,12 @@ class MediaEngine(private val context: Context) {
     private var echoCanceler: AcousticEchoCanceler? = null
 
     @SuppressLint("MissingPermission")
-    fun startAudioCall(scope: CoroutineScope, remoteIp: String?, speakerOn: Boolean = false) {
+    fun startAudioCall(
+        scope: CoroutineScope,
+        remoteIp: String?,
+        speakerOn: Boolean = false,
+        onSendRemoteAudioFrame: ((ByteArray, Int) -> Unit)? = null
+    ) {
         if (!callActive.compareAndSet(false, true)) return
 
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -245,14 +250,18 @@ class MediaEngine(private val context: Context) {
                 runCatching { InetAddress.getByName(it) }.getOrNull()
             }
 
-            if (targetAddr != null) {
+            if (targetAddr != null || onSendRemoteAudioFrame != null) {
                 sendJob = scope.launch(Dispatchers.IO) {
                     val buf = ByteArray(FRAME_BYTES)
                     while (isActive && callActive.get()) {
                         val read = recorder.read(buf, 0, buf.size)
                         if (read > 0 && !muted.get()) {
-                            runCatching {
-                                socket.send(DatagramPacket(buf, read, targetAddr, AUDIO_UDP_PORT))
+                            if (targetAddr != null) {
+                                runCatching {
+                                    socket.send(DatagramPacket(buf, read, targetAddr, AUDIO_UDP_PORT))
+                                }
+                            } else {
+                                runCatching { onSendRemoteAudioFrame?.invoke(buf, read) }
                             }
                         }
                     }
@@ -272,6 +281,11 @@ class MediaEngine(private val context: Context) {
                 }
             }
         }
+    }
+
+    fun feedRemoteAudioFrame(data: ByteArray, offset: Int, length: Int) {
+        if (!callActive.get() || length <= 0) return
+        runCatching { audioTrack?.write(data, offset, length) }
     }
 
     fun setMuted(mute: Boolean) {

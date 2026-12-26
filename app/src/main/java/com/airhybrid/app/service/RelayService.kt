@@ -116,6 +116,9 @@ class RelayService : Service() {
     private val _callSignals = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 16)
     val callSignals: SharedFlow<Pair<String, String>> = _callSignals.asSharedFlow()
 
+    private val _callMediaFrames = MutableSharedFlow<ByteArray>(extraBufferCapacity = 64)
+    val callMediaFrames: SharedFlow<ByteArray> = _callMediaFrames.asSharedFlow()
+
     private val _deliveryAcks = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 32)
     val deliveryAcks: SharedFlow<Pair<String, String>> = _deliveryAcks.asSharedFlow()
 
@@ -178,8 +181,17 @@ class RelayService : Service() {
 
         onlineTransport = OnlineTransport(
             localDeviceId = store.deviceId,
+            localUsername = { store.username },
+            localUserId = { store.userId },
+            localEmail = { store.userEmail },
             onPacketReceived = { packet ->
                 routingEngine.onIncomingPacket(packet, RouteMode.ONLINE)
+            },
+            onCallMediaReceived = { frame ->
+                _callMediaFrames.tryEmit(frame)
+            },
+            onConnectedCallback = {
+                serviceScope.launch { flushPendingAndDtnQueue() }
             }
         )
 
@@ -461,7 +473,29 @@ class RelayService : Service() {
             }
         }
 
-        // 2. Epidemic DTN blind relay flush (ACK first -> SMS -> compact Voice chunks)
+        // 2. Retry any unconfirmed outgoing friend requests over newly active Internet / LAN
+        if (onlineTransport.isConnected() || networkMonitor.isConnectedToWifiRouter()) {
+            val outReqs = store.getOutgoingRequests()
+            for (req in outReqs) {
+                val payload = org.json.JSONObject().apply {
+                    put("action", "FRIEND_REQUEST")
+                    put("name", store.displayName)
+                    put("username", store.username)
+                    put("userId", store.userId)
+                    put("ts", req.timestamp)
+                }.toString()
+                val targets = listOfNotNull(
+                    req.username.takeIf { it.isNotBlank() },
+                    req.userId.takeIf { it.isNotBlank() },
+                    req.peerId.takeIf { it.isNotBlank() }
+                ).distinct()
+                targets.forEach { t ->
+                    routingEngine.sendControlPacketAllTransports(t, PacketType.FRIEND_REQUEST, payload)
+                }
+            }
+        }
+
+        // 3. Epidemic DTN blind relay flush (ACK first -> SMS -> compact Voice chunks)
         val buffered = dtnBuffer.getAllPackets()
         for (pkt in buffered.take(25)) {
             if (pkt.ttl <= 0) continue
@@ -783,7 +817,7 @@ class RelayService : Service() {
         callId: String = ""
     ) {
         val convKey = store.resolveConversationKey(peerIdOrKey)
-        val targetWireId = store.getPeerByAnyId(convKey)?.id ?: peerIdOrKey
+        val sentTargets = resolveWireTargets(peerIdOrKey)
         val json = org.json.JSONObject().apply {
             put("action", action)
             put("convKey", convKey)
@@ -791,12 +825,34 @@ class RelayService : Service() {
             put("video", isVideo)
             put("ts", System.currentTimeMillis())
         }.toString()
-        Log.d(TAG_CALL, "SIGNAL_OUT action=$action peer=$convKey callId=$callId wire=$targetWireId")
-        routingEngine.sendControlPacketAllTransports(targetWireId, PacketType.CALL_SIGNAL, json)
+        Log.d(TAG_CALL, "SIGNAL_OUT action=$action peer=$convKey callId=$callId targets=$sentTargets")
+        sentTargets.forEach { target ->
+            routingEngine.sendControlPacketAllTransports(target, PacketType.CALL_SIGNAL, json)
+        }
         if (action == "CALL_END" || action == "CALL_REJECT") {
             delay(300)
-            routingEngine.sendControlPacketAllTransports(targetWireId, PacketType.CALL_SIGNAL, json)
+            sentTargets.forEach { target ->
+                routingEngine.sendControlPacketAllTransports(target, PacketType.CALL_SIGNAL, json)
+            }
         }
+    }
+
+    fun sendOnlineCallMedia(peerIdOrKey: String, payload: ByteArray): Boolean {
+        if (!onlineTransport.isConnected()) return false
+        return onlineTransport.sendCallMedia(resolveWireTargets(peerIdOrKey), payload)
+    }
+
+    private fun resolveWireTargets(peerIdOrKey: String): List<String> {
+        val convKey = store.resolveConversationKey(peerIdOrKey)
+        val peer = store.getPeerByAnyId(convKey) ?: store.getPeerByAnyId(peerIdOrKey)
+        return listOfNotNull(
+            peer?.id,
+            peer?.username?.takeIf { it.isNotBlank() },
+            peer?.userId?.takeIf { it.isNotBlank() },
+            peerIdOrKey.takeIf { it.isNotBlank() }
+        ).map { it.trim().lowercase().removePrefix("@") }
+            .filter { it.isNotEmpty() && it != "*" }
+            .distinct()
     }
 
     // --- Friend / Message Requests (Facebook / Messenger Style) ---
@@ -805,6 +861,18 @@ class RelayService : Service() {
         val convKey = store.resolveConversationKey(
             targetPeer.username.ifBlank { targetPeer.email.ifBlank { targetPeer.userId.ifBlank { targetPeer.id } } }
         )
+        // Mutual Auto-Accept: if target already sent us a request, accept both immediately!
+        val mutualIncoming = store.getIncomingRequests().firstOrNull { inc ->
+            inc.id == convKey ||
+                inc.peerId == targetPeer.id ||
+                (targetPeer.username.isNotBlank() && inc.username.equals(targetPeer.username, ignoreCase = true)) ||
+                (targetPeer.userId.isNotBlank() && inc.userId == targetPeer.userId)
+        }
+        if (mutualIncoming != null) {
+            acceptFriendRequest(mutualIncoming)
+            return
+        }
+
         val entry = FriendRequestEntry(
             id = convKey,
             peerId = targetPeer.id,
@@ -827,7 +895,14 @@ class RelayService : Service() {
             put("userId", store.userId)
             put("ts", System.currentTimeMillis())
         }.toString()
-        routingEngine.sendControlPacketAllTransports(targetPeer.id, PacketType.FRIEND_REQUEST, payload)
+        val targets = listOfNotNull(
+            targetPeer.username.takeIf { it.isNotBlank() },
+            targetPeer.userId.takeIf { it.isNotBlank() },
+            targetPeer.id
+        ).distinct()
+        targets.forEach { target ->
+            routingEngine.sendControlPacketAllTransports(target, PacketType.FRIEND_REQUEST, payload)
+        }
     }
 
     suspend fun acceptFriendRequest(entry: FriendRequestEntry): Peer {
@@ -1151,13 +1226,34 @@ class RelayService : Service() {
                     isIncoming = true,
                     route = route
                 )
+
+                // Mutual Auto-Accept: if we ALREADY sent a pending request to this user, accept both immediately!
+                val mutualOut = store.getOutgoingRequests().firstOrNull { out ->
+                    out.id == convKey ||
+                        out.peerId == packet.senderId ||
+                        (reqUser.isNotBlank() && out.username.equals(reqUser, ignoreCase = true)) ||
+                        (reqUid.isNotBlank() && out.userId == reqUid)
+                }
+                if (mutualOut != null) {
+                    serviceScope.launch {
+                        val accepted = acceptFriendRequest(entry)
+                        showFriendRequestNotification(
+                            accepted.canonicalConversationKey(),
+                            "Mutual Friend Connected!",
+                            "You and $reqName (@${reqUser.ifBlank { accepted.username }}) are now connected in Chats!",
+                            openChatInstead = true
+                        )
+                    }
+                    return
+                }
+
                 store.upsertIncomingRequest(entry)
                 val body = if (reqUser.isNotBlank()) {
                     "$reqName (@$reqUser) wants to connect with you."
                 } else {
                     "$reqName wants to connect with you."
                 }
-                showFriendRequestNotification(convKey, "New Friend Request", body, openChatInstead = false)
+                showFriendRequestNotification(convKey, "New friend request from @${reqUser.ifBlank { reqName }}", body, openChatInstead = false)
             }
 
             PacketType.FRIEND_ACCEPT -> {

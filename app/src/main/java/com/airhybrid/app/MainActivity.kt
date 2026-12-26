@@ -183,6 +183,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvChatSubtitle: TextView
     private lateinit var viewChatStatusDot: View
     private lateinit var tvBlockedBanner: TextView
+    private lateinit var tvRequestGateBanner: TextView
+    private lateinit var layoutChatInputRow: View
     private lateinit var etMessage: EditText
     private lateinit var btnVoice: ImageButton
     private lateinit var btnSend: ImageButton
@@ -528,7 +530,7 @@ class MainActivity : AppCompatActivity() {
                             currentPeer = refreshed
                             renderPeerAvatarInto(refreshed, tvChatAvatar, ivChatAvatar)
                             tvChatPeerName.text = refreshed.displayTitle()
-                            tvBlockedBanner.visibility = if (store.isBlocked(convKey)) View.VISIBLE else View.GONE
+                            updateChatGateState(refreshed, convKey)
                         }
                     }
                 }
@@ -779,6 +781,8 @@ class MainActivity : AppCompatActivity() {
         tvChatSubtitle = findViewById(R.id.tvChatSubtitle)
         viewChatStatusDot = findViewById(R.id.viewChatStatusDot)
         tvBlockedBanner = findViewById(R.id.tvBlockedBanner)
+        tvRequestGateBanner = findViewById(R.id.tvRequestGateBanner)
+        layoutChatInputRow = findViewById(R.id.layoutChatInputRow)
         etMessage = findViewById(R.id.etMessage)
         btnVoice = findViewById(R.id.btnVoice)
         btnSend = findViewById(R.id.btnSend)
@@ -1301,6 +1305,7 @@ class MainActivity : AppCompatActivity() {
             if (res.success) {
                 resendTimerJob?.cancel()
                 store.signInWithGmail(pendingAuthEmail, pendingAuthName, pendingAuthUsername)
+                relayService?.onlineTransport?.updateSubscriptions()
                 runPostLoginDriveRestore(isRetryAfterConsent = false)
             } else {
                 etOtpCode.error = res.message
@@ -2268,7 +2273,7 @@ class MainActivity : AppCompatActivity() {
         val displayName = resolvedPeer.displayTitle()
         renderPeerAvatarInto(resolvedPeer, tvChatAvatar, ivChatAvatar)
         tvChatPeerName.text = displayName
-        tvBlockedBanner.visibility = if (store.isBlocked(convKey)) View.VISIBLE else View.GONE
+        updateChatGateState(resolvedPeer, convKey)
 
         // Prune disappearing messages + emit read receipt
         store.pruneDisappearingMessages(convKey)
@@ -2319,6 +2324,15 @@ class MainActivity : AppCompatActivity() {
         }
         imageView.visibility = View.GONE
         fallback.visibility = View.VISIBLE
+    }
+
+    private fun updateChatGateState(peer: Peer, convKey: String) {
+        val blocked = store.isBlocked(convKey)
+        tvBlockedBanner.visibility = if (blocked) View.VISIBLE else View.GONE
+        val isSelfSaved = convKey == AppStore.SAVED_MESSAGES_KEY
+        val unaccepted = !isSelfSaved && !peer.isGroup && !peer.isAccepted
+        tvRequestGateBanner.visibility = if (unaccepted) View.VISIBLE else View.GONE
+        layoutChatInputRow.visibility = if (unaccepted) View.GONE else View.VISIBLE
     }
 
     private fun openContactInfoScreen() {
@@ -2705,6 +2719,10 @@ class MainActivity : AppCompatActivity() {
     private fun sendCurrentText() {
         val peer = currentPeer ?: return
         val convKey = currentConversationKey ?: store.resolveConversationKey(peer.id)
+        if (convKey != AppStore.SAVED_MESSAGES_KEY && !peer.isGroup && !peer.isAccepted) {
+            Toast.makeText(this, "Wait for them to confirm your friend request first", Toast.LENGTH_SHORT).show()
+            return
+        }
         val text = etMessage.text?.toString()?.trim().orEmpty()
         if (text.isEmpty()) return
         if (store.isBlocked(convKey)) {
@@ -2897,6 +2915,10 @@ class MainActivity : AppCompatActivity() {
     // ==================== CALLS & OFFLINE RADIO FLOW ====================
 
     private fun startLocalCall(peer: Peer, isVideo: Boolean) {
+        if (!peer.isGroup && !peer.isAccepted && peer.id != AppStore.SAVED_MESSAGES_KEY) {
+            Toast.makeText(this, "Friend request must be confirmed before calling", Toast.LENGTH_SHORT).show()
+            return
+        }
         val needed = mutableListOf(Manifest.permission.RECORD_AUDIO)
         if (isVideo) needed.add(Manifest.permission.CAMERA)
         val missing = needed.filter {
@@ -3281,7 +3303,18 @@ class MainActivity : AppCompatActivity() {
                         if (svc != null) {
                             lifecycleScope.launch { svc.sendFriendRequest(peer) }
                         } else {
-                            store.upsertPeer(peer.copy(isAccepted = true))
+                            store.upsertOutgoingRequest(
+                                com.airhybrid.app.core.FriendRequestEntry(
+                                    id = peer.canonicalConversationKey(),
+                                    peerId = peer.id,
+                                    userId = peer.userId,
+                                    name = name,
+                                    username = peer.username,
+                                    email = peer.email,
+                                    isIncoming = false
+                                )
+                            )
+                            store.upsertKnownPeerOnly(peer.copy(isAccepted = false))
                         }
                         Toast.makeText(this, "Friend request sent to $name", Toast.LENGTH_SHORT).show()
                         selectTab(HomeTab.REQUESTS)

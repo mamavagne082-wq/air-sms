@@ -1113,6 +1113,19 @@
                 android:textSize="12sp"
                 android:visibility="gone" />
 
+            <TextView
+                android:id="@+id/tvRequestGateBanner"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="#26353D"
+                android:gravity="center"
+                android:paddingHorizontal="14dp"
+                android:paddingVertical="8dp"
+                android:text="Send a friend request (or wait for them to confirm) to start messaging and calling."
+                android:textColor="#FBBF24"
+                android:textSize="12sp"
+                android:visibility="gone" />
+
             <!-- Telegram-style Pinned Message Banner -->
             <LinearLayout
                 android:id="@+id/layoutPinnedBanner"
@@ -1335,6 +1348,7 @@
 
             <!-- Bottom Input Bar (Pill + Green Circular Mic/Send) -->
             <LinearLayout
+                android:id="@+id/layoutChatInputRow"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:gravity="center_vertical"

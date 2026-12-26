@@ -317,7 +317,8 @@ data class HybridPacket(
     val senderPublicKey: String = "",
     val mimeType: String = "",
     val fileName: String = "",
-    val hopCount: Int = 0
+    val hopCount: Int = 0,
+    val usesEcdh: Boolean = false
 ) {
     fun nextHop(): HybridPacket = copy(
         ttl = (ttl - 1).coerceAtLeast(0),
@@ -341,6 +342,7 @@ data class HybridPacket(
         if (mimeType.isNotEmpty()) obj.put("mimeType", mimeType)
         if (fileName.isNotEmpty()) obj.put("fileName", fileName)
         obj.put("hopCount", hopCount)
+        if (usesEcdh) obj.put("ecdh", true)
         return obj.toString()
     }
 
@@ -372,7 +374,8 @@ data class HybridPacket(
                     senderPublicKey = obj.optString("senderPublicKey", ""),
                     mimeType = obj.optString("mimeType", ""),
                     fileName = obj.optString("fileName", ""),
-                    hopCount = obj.optInt("hopCount", 0)
+                    hopCount = obj.optInt("hopCount", 0),
+                    usesEcdh = obj.optBoolean("ecdh", false)
                 )
             } catch (_: Exception) {
                 null

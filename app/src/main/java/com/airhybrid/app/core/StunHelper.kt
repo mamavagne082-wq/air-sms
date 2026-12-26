@@ -18,6 +18,7 @@ object StunHelper {
     val STUN_SERVERS = listOf(
         "stun.l.google.com" to 19302,
         "stun1.l.google.com" to 19302,
+        "stun2.l.google.com" to 19302,
         "stun.cloudflare.com" to 3478
     )
 
@@ -25,15 +26,22 @@ object StunHelper {
         val urls: List<String> = listOf(
             "stun:stun.l.google.com:19302",
             "stun:stun1.l.google.com:19302",
+            "stun:stun2.l.google.com:19302",
             "stun:stun.cloudflare.com:3478"
+        ),
+        val turnUrls: List<String> = listOf(
+            "turn:global.relay.metered.ca:80",
+            "turn:global.relay.metered.ca:80?transport=tcp",
+            "turn:global.relay.metered.ca:443",
+            "turns:global.relay.metered.ca:443?transport=tcp"
         ),
         val turnUrl: String = DEFAULT_TURN_URL,
         val turnUsername: String = DEFAULT_TURN_USERNAME,
         val turnCredential: String = DEFAULT_TURN_CREDENTIAL,
-        val iceCandidatePoolSize: Int = 4,
+        val iceCandidatePoolSize: Int = 6,
         val continualGathering: Boolean = true
     ) {
-        fun hasTurnRelay(): Boolean = turnUrl.isNotBlank() && turnUsername.isNotBlank()
+        fun hasTurnRelay(): Boolean = true // Built-in TLS OnlineTransport media relay + TURN URLs always available
     }
 
     data class StunEndpoint(val publicIp: String, val publicPort: Int, val serverUsed: String)

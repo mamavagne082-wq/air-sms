@@ -1716,17 +1716,23 @@ class AppStore private constructor(context: Context) {
 
     // --- Shared Session Key Derivation ---
 
-    fun deriveSessionKey(peerIdOrKey: String, senderPublicKeyOverride: String = ""): ByteArray {
+    fun deriveSessionKey(peerIdOrKey: String, senderPublicKeyOverride: String = ""): ByteArray =
+        deriveSessionKeyWithMode(peerIdOrKey, senderPublicKeyOverride).first
+
+    fun deriveSessionKeyWithMode(
+        peerIdOrKey: String,
+        senderPublicKeyOverride: String = ""
+    ): Pair<ByteArray, Boolean> {
         val peer = getPeerByAnyId(peerIdOrKey)
         val peerPubB64 = senderPublicKeyOverride.ifBlank { peer?.publicKeyBase64.orEmpty() }
         if (peerPubB64.isNotEmpty()) {
             val peerPub = CryptoManager.decodePublicKey(peerPubB64)
             if (peerPub != null) {
-                return CryptoManager.deriveSharedKey(identityKeyPair.private, peerPub)
+                return CryptoManager.deriveSharedKey(identityKeyPair.private, peerPub) to true
             }
         }
         val wireId = peer?.id ?: peerIdOrKey
-        return CryptoManager.deriveBootstrapKey(deviceId, wireId)
+        return CryptoManager.deriveBootstrapKey(deviceId, wireId) to false
     }
 
     // --- Unified Messages (Canonical Key ONLY) ---

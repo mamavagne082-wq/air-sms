@@ -76,7 +76,7 @@ class FriendRequestAdapter(
 
             if (isIncomingList) {
                 btnAccept.visibility = View.VISIBLE
-                btnAccept.text = "Accept"
+                btnAccept.text = "Confirm"
                 btnDelete.text = "Delete"
                 btnAccept.setOnClickListener { onAccept(entry) }
                 btnDelete.setOnClickListener { onRejectOrCancel(entry) }

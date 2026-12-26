@@ -76,6 +76,7 @@ class CallActivity : AppCompatActivity() {
     private var relayService: RelayService? = null
     private var serviceBound = false
     private var callEventsJob: Job? = null
+    private var callMediaJob: Job? = null
     private var offerRetryJob: Job? = null
     private var timerJob: Job? = null
     private var timeoutJob: Job? = null
@@ -195,22 +196,44 @@ class CallActivity : AppCompatActivity() {
                 )
             )
 
-            // Attach media sockets once resolved target IP is ready
+            // Attach media sockets / public TLS Online media relay
             if (!isIncoming || hasAnswered) {
-                if (activeRemoteIp != null) {
-                    mediaEngine.endCall()
-                    mediaEngine.startAudioCall(lifecycleScope, activeRemoteIp, speakerOn)
-                    if (isVideoEnabled) {
-                        stopVideoUdpStreaming()
-                        startVideoUdpStreaming(activeRemoteIp)
-                    }
-                }
+                startCallMedia()
             }
 
             if (!isIncoming) {
                 setCallStatusText("Calling…")
                 startOutgoingOfferWithRetries(svc, targetWireId)
                 startUnansweredTimeout(svc)
+            }
+
+            callMediaJob?.cancel()
+            callMediaJob = lifecycleScope.launch {
+                svc.callMediaFrames.collect { frame ->
+                    if (isEnding.get() || frame.size < 2) return@collect
+                    when (frame[0].toInt()) {
+                        0x01 -> {
+                            mediaEngine.feedRemoteAudioFrame(frame, 1, frame.size - 1)
+                            if (!callConnected) runOnUiThread { markCallConnected() }
+                        }
+                        0x02 -> {
+                            val bmp = BitmapFactory.decodeByteArray(frame, 1, frame.size - 1)
+                            if (bmp != null) {
+                                runOnUiThread {
+                                    if (!isEnding.get() && !isFinishing && !isDestroyed) {
+                                        ivRemoteVideo.visibility = View.VISIBLE
+                                        ivRemoteVideo.setImageBitmap(bmp)
+                                        layoutAudioBackdrop.visibility = View.GONE
+                                        layoutTopOverlay.visibility = View.VISIBLE
+                                        markCallConnected()
+                                    } else {
+                                        bmp.recycle()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             callEventsJob?.cancel()
@@ -244,6 +267,7 @@ class CallActivity : AppCompatActivity() {
 
         override fun onServiceDisconnected(name: ComponentName?) {
             callEventsJob?.cancel()
+            callMediaJob?.cancel()
             offerRetryJob?.cancel()
             relayService = null
             serviceBound = false
@@ -656,9 +680,24 @@ class CallActivity : AppCompatActivity() {
 
     private fun startCallMedia() {
         if (isEnding.get()) return
-        mediaEngine.startAudioCall(lifecycleScope, activeRemoteIp, speakerOn)
+        val svc = relayService
+        mediaEngine.endCall()
+        mediaEngine.startAudioCall(
+            scope = lifecycleScope,
+            remoteIp = activeRemoteIp,
+            speakerOn = speakerOn,
+            onSendRemoteAudioFrame = { pcm, len ->
+                if (!isEnding.get() && (callConnected || hasAnswered || remoteRingingAcked)) {
+                    val framed = ByteArray(len + 1)
+                    framed[0] = 0x01
+                    System.arraycopy(pcm, 0, framed, 1, len)
+                    svc?.sendOnlineCallMedia(convKey, framed)
+                }
+            }
+        )
         if (isVideoEnabled) {
             openCameraWhenReady()
+            stopVideoUdpStreaming()
             startVideoUdpStreaming(activeRemoteIp)
         }
     }
@@ -846,28 +885,39 @@ class CallActivity : AppCompatActivity() {
                 }
             }
 
-            if (!remoteIp.isNullOrBlank()) {
-                val target = InetAddress.getByName(remoteIp)
+            val target = remoteIp?.takeIf { it.isNotBlank() }?.let { InetAddress.getByName(it) }
+            val svc = relayService
+            if (target != null || svc != null) {
                 videoSendJob = lifecycleScope.launch(Dispatchers.IO) {
                     val out = ByteArrayOutputStream()
                     while (isActive && videoStreamActive.get() && !isEnding.get()) {
                         if (isVideoEnabled && textureLocalPreview.isAvailable) {
-                            val bmp = textureLocalPreview.getBitmap(240, 320)
+                            val w = if (target != null) 240 else 176
+                            val h = if (target != null) 320 else 224
+                            val q = if (target != null) 52 else 36
+                            val bmp = textureLocalPreview.getBitmap(w, h)
                             if (bmp != null) {
                                 out.reset()
                                 val sendBmp = if (useFrontCamera) mirrorBitmap(bmp) else bmp
-                                sendBmp.compress(Bitmap.CompressFormat.JPEG, 52, out)
+                                sendBmp.compress(Bitmap.CompressFormat.JPEG, q, out)
                                 val bytes = out.toByteArray()
-                                if (bytes.size <= 60_000 && !isEnding.get()) {
-                                    runCatching {
-                                        socket.send(DatagramPacket(bytes, bytes.size, target, VIDEO_UDP_PORT))
+                                if (!isEnding.get()) {
+                                    if (target != null && bytes.size <= 60_000) {
+                                        runCatching {
+                                            socket.send(DatagramPacket(bytes, bytes.size, target, VIDEO_UDP_PORT))
+                                        }
+                                    } else if (bytes.size <= 24_000 && (callConnected || hasAnswered || remoteRingingAcked)) {
+                                        val framed = ByteArray(bytes.size + 1)
+                                        framed[0] = 0x02
+                                        System.arraycopy(bytes, 0, framed, 1, bytes.size)
+                                        svc?.sendOnlineCallMedia(convKey, framed)
                                     }
                                 }
                                 if (sendBmp !== bmp) sendBmp.recycle()
                                 bmp.recycle()
                             }
                         }
-                        delay(110)
+                        delay(if (target != null) 110 else 160)
                     }
                 }
             }
