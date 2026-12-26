@@ -68,6 +68,13 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".CallActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.AirHybrid.Obsidian" />
+
         <service
             android:name=".service.RelayService"
             android:enabled="true"
