@@ -2,6 +2,7 @@ package com.airhybrid.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.KeyguardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -38,11 +39,14 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.airhybrid.app.core.AppStore
+import com.airhybrid.app.core.RouteMode
 import com.airhybrid.app.core.StunHelper
 import com.airhybrid.app.media.MediaEngine
 import com.airhybrid.app.service.RelayService
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -52,42 +56,56 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Full-screen WhatsApp / Messenger-style audio & video call screen.
- * - Uses native Camera2 API bound to TextureView (live local preview, never a black box).
- * - Uses lightweight UDP JPEG frame streaming (port 45459) for remote video over LAN/Wi-Fi Direct.
- * - Uses MediaEngine (AudioRecord/AudioTrack over UDP port 45457) for full-duplex audio.
+ *
+ * Guarantees:
+ * - Atomic, idempotent `endCall(sendRemoteSignal)` stops Camera2, clears frozen last frame,
+ *   stops AudioRecord/AudioTrack & UDP sockets, cancels ringtone/notifications, sends CALL_END
+ *   twice across ALL transports, and finishes immediately (even from mini-PiP).
+ * - Full-screen Incoming Answer / Decline controls with lockscreen wakeup & Keyguard dismiss.
+ * - Parallel CALL_OFFER signaling (Online + LAN + Nearby + Mesh) with callId deduplication,
+ *   STUN/TURN config, and fast 1.5s retries.
  */
 class CallActivity : AppCompatActivity() {
 
     private lateinit var mediaEngine: MediaEngine
     private var relayService: RelayService? = null
     private var serviceBound = false
-    private var signalJob: Job? = null
+    private var callEventsJob: Job? = null
     private var offerRetryJob: Job? = null
     private var timerJob: Job? = null
     private var timeoutJob: Job? = null
     private var videoSendJob: Job? = null
     private var videoRecvJob: Job? = null
-    private var endingCall = false
+
+    private val isEnding = AtomicBoolean(false)
+    private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private lateinit var peerId: String
     private lateinit var convKey: String
+    private lateinit var callId: String
     private lateinit var peerName: String
     private var isVideoEnabled = false
     private var isIncoming = false
+    private var autoAnswer = false
     private var fromNotification = false
+    private var hasAnswered = false
     private var useFrontCamera = true
     private var speakerOn = false
     private var remoteRingingAcked = false
     private var callConnected = false
     private var callStartMs = 0L
+    private var routeBadgeLabel = "Online"
 
     // Views
     private lateinit var layoutAudioBackdrop: View
     private lateinit var layoutTopOverlay: View
+    private lateinit var layoutIncomingControls: View
+    private lateinit var layoutActiveControls: View
     private lateinit var ivRemoteVideo: ImageView
     private lateinit var cardLocalPreview: View
     private lateinit var textureLocalPreview: TextureView
@@ -114,6 +132,7 @@ class CallActivity : AppCompatActivity() {
     private val permLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
+        if (isEnding.get()) return@registerForActivityResult
         val audioOk = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         if (!audioOk) {
@@ -126,7 +145,7 @@ class CallActivity : AppCompatActivity() {
             isVideoEnabled = false
             updateCallUiMode()
         }
-        if (grants.isNotEmpty() || audioOk) {
+        if ((grants.isNotEmpty() || audioOk) && (!isIncoming || hasAnswered)) {
             startCallMedia()
         }
     }
@@ -134,34 +153,21 @@ class CallActivity : AppCompatActivity() {
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             val svc = (binder as? RelayService.LocalBinder)?.getService() ?: return
+            if (isEnding.get()) return
             relayService = svc
             serviceBound = true
 
-            if (isIncoming || fromNotification) {
-                // Stop ringtone/vibration as soon as full-screen call UI is opened
-                svc.stopIncomingCallAlert()
-                if (isIncoming && !callConnected) {
-                    lifecycleScope.launch {
-                        svc.sendCallControlAllTransports(convKey, "CALL_ACCEPT", isVideoEnabled)
-                    }
-                    markCallConnected()
-                }
-            }
-
-            // Resolve best direct IP (LAN or Wi-Fi Direct mesh host)
             val resolvedPeer = svc.store.getPeerByAnyId(convKey) ?: svc.store.getPeerByAnyId(peerId)
             val targetWireId = resolvedPeer?.id ?: peerId
             activeRemoteIp = svc.resolveCallTargetIp(targetWireId) ?: svc.resolveCallTargetIp(peerId)
             val isOfflineNoDirectIp = activeRemoteIp == null && !svc.networkMonitor.hasInternet()
-            val routeLabel = when {
-                activeRemoteIp != null -> "Direct local link"
-                svc.networkMonitor.hasInternet() -> "Online signaling (STUN active)"
-                else -> "Offline mesh (audio-only — Wi-Fi Direct needed for video)"
+            routeBadgeLabel = when {
+                activeRemoteIp != null -> "LAN"
+                svc.networkMonitor.hasInternet() -> "Online"
+                else -> "Mesh"
             }
-            tvRouteHint.visibility = View.VISIBLE
-            tvRouteHint.text = routeLabel
+            updateRouteDiagnostic()
 
-            // Default to audio-only when offline without direct LAN/Wi-Fi Direct socket
             if (isOfflineNoDirectIp && isVideoEnabled) {
                 isVideoEnabled = false
                 closeCamera()
@@ -171,6 +177,12 @@ class CallActivity : AppCompatActivity() {
                     "Offline video requires Wi-Fi Direct / LAN. Switching to audio-only.",
                     Toast.LENGTH_LONG
                 ).show()
+            }
+
+            if (isIncoming && autoAnswer && !hasAnswered) {
+                answerIncomingCall()
+            } else if (isIncoming && !hasAnswered) {
+                setCallStatusText(if (isVideoEnabled) "Incoming video call…" else "Incoming voice call…")
             }
 
             svc.setActiveCall(
@@ -183,52 +195,47 @@ class CallActivity : AppCompatActivity() {
                 )
             )
 
-            // Restart audio/video sockets with resolved target IP if needed
-            if (activeRemoteIp != null) {
-                mediaEngine.endCall()
-                mediaEngine.startAudioCall(lifecycleScope, activeRemoteIp, speakerOn)
-                if (isVideoEnabled) {
-                    stopVideoUdpStreaming()
-                    startVideoUdpStreaming(activeRemoteIp)
+            // Attach media sockets once resolved target IP is ready
+            if (!isIncoming || hasAnswered) {
+                if (activeRemoteIp != null) {
+                    mediaEngine.endCall()
+                    mediaEngine.startAudioCall(lifecycleScope, activeRemoteIp, speakerOn)
+                    if (isVideoEnabled) {
+                        stopVideoUdpStreaming()
+                        startVideoUdpStreaming(activeRemoteIp)
+                    }
                 }
-            } else if (!svc.networkMonitor.hasInternet()) {
-                tvStatus.text = "Connecting via offline mesh…"
-                tvStatusVideo.text = "Connecting via offline mesh…"
             }
 
             if (!isIncoming) {
+                setCallStatusText("Calling…")
                 startOutgoingOfferWithRetries(svc, targetWireId)
                 startUnansweredTimeout(svc)
             }
 
-            signalJob?.cancel()
-            signalJob = lifecycleScope.launch {
-                svc.callSignals.collect { (senderConvOrId, jsonStr) ->
-                    val senderConv = svc.store.resolveConversationKey(senderConvOrId)
-                    if (senderConv != convKey && senderConvOrId != peerId && senderConvOrId != targetWireId) {
-                        return@collect
-                    }
-                    val obj = runCatching { JSONObject(jsonStr) }.getOrNull() ?: return@collect
-                    when (obj.optString("action")) {
-                        "CALL_RINGING" -> {
+            callEventsJob?.cancel()
+            callEventsJob = lifecycleScope.launch {
+                svc.callEvents.collect { event ->
+                    when (event) {
+                        is RelayService.CallEvent.Ringing -> {
+                            if (!matchesThisCall(svc, event.convKey, event.callId)) return@collect
                             remoteRingingAcked = true
                             offerRetryJob?.cancel()
-                            Log.d(TAG, "RINGING confirmed by $convKey")
-                            if (!callConnected) {
-                                tvStatus.text = "Ringing…"
-                                tvStatusVideo.text = "Ringing…"
-                            }
+                            routeBadgeLabel = routeLabelFor(event.route)
+                            updateRouteDiagnostic()
+                            if (!callConnected) setCallStatusText("Ringing…")
                         }
-                        "accept", "CALL_ACCEPT", "CALL_ANSWER" -> {
+                        is RelayService.CallEvent.Accepted -> {
+                            if (!matchesThisCall(svc, event.convKey, event.callId)) return@collect
                             remoteRingingAcked = true
                             offerRetryJob?.cancel()
-                            Log.d(TAG, "CONNECTED with $convKey")
+                            routeBadgeLabel = routeLabelFor(event.route)
+                            updateRouteDiagnostic()
                             markCallConnected()
                         }
-                        "hangup", "reject", "CALL_END", "CALL_REJECT" -> {
-                            offerRetryJob?.cancel()
-                            Log.d(TAG, "FAILED/ENDED by $convKey")
-                            finishCallLocally("Call ended")
+                        is RelayService.CallEvent.Ended -> {
+                            if (!matchesThisCall(svc, event.convKey, event.callId)) return@collect
+                            endCall(sendRemoteSignal = false, toast = "Call ended")
                         }
                     }
                 }
@@ -236,38 +243,65 @@ class CallActivity : AppCompatActivity() {
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
-            signalJob?.cancel()
+            callEventsJob?.cancel()
             offerRetryJob?.cancel()
             relayService = null
             serviceBound = false
         }
     }
 
+    private fun matchesThisCall(svc: RelayService, eventConvKey: String, eventCallId: String): Boolean {
+        val convMatch = svc.store.resolveConversationKey(eventConvKey) == convKey
+        if (!convMatch) return false
+        return eventCallId.isBlank() || callId.isBlank() || eventCallId == callId
+    }
+
+    private fun routeLabelFor(route: RouteMode): String = when (route) {
+        RouteMode.ONLINE -> "Online"
+        RouteMode.LAN -> "LAN"
+        RouteMode.MESH -> "Mesh"
+    }
+
+    private fun updateRouteDiagnostic() {
+        val ice = StunHelper.currentIceConfig()
+        val extra = if (routeBadgeLabel == "Online" && ice.hasTurnRelay()) " • Relay" else if (routeBadgeLabel == "Online") " • STUN" else ""
+        tvRouteHint.visibility = View.VISIBLE
+        tvRouteHint.text = "$routeBadgeLabel$extra"
+    }
+
+    private fun setCallStatusText(text: String) {
+        tvStatus.text = text
+        tvStatusVideo.text = text
+    }
+
     private fun startOutgoingOfferWithRetries(svc: RelayService, targetWireId: String) {
         offerRetryJob?.cancel()
         offerRetryJob = lifecycleScope.launch {
+            val ice = StunHelper.currentIceConfig()
             val stunEndpoint = if (svc.networkMonitor.hasInternet()) {
-                runCatching { StunHelper.discoverReflexiveAddress(1500) }.getOrNull()
+                runCatching { StunHelper.discoverReflexiveAddress(1200) }.getOrNull()
             } else null
 
             val offerJson = JSONObject().apply {
                 put("action", "CALL_OFFER")
+                put("callId", callId)
                 put("convKey", convKey)
                 put("video", isVideoEnabled)
                 put("ts", System.currentTimeMillis())
+                put("icePool", ice.iceCandidatePoolSize)
                 if (stunEndpoint != null) {
                     put("publicIp", stunEndpoint.publicIp)
                     put("publicPort", stunEndpoint.publicPort)
-                    put("stun", "stun:stun.l.google.com:19302")
+                    put("stun", stunEndpoint.serverUsed)
                 }
             }.toString()
 
-            // 3 quick offer retries within ~3 seconds if no CALL_RINGING ACK returns
-            repeat(3) { attempt ->
-                if (remoteRingingAcked || callConnected || endingCall) return@launch
-                Log.d(TAG, "SENDING_OFFER attempt=${attempt + 1} conv=$convKey wire=$targetWireId")
+            // Parallel immediate send + up to 4 retries every 1.5s until CALL_RINGING ACK returns
+            repeat(5) { attempt ->
+                if (remoteRingingAcked || callConnected || isEnding.get()) return@launch
+                Log.d(TAG, "SENDING_OFFER attempt=${attempt + 1} callId=$callId conv=$convKey")
                 svc.sendCallSignalAllTransports(targetWireId, offerJson)
-                delay(1000L)
+                delay(1500L)
             }
         }
     }
@@ -283,9 +317,11 @@ class CallActivity : AppCompatActivity() {
         peerId = intent.getStringExtra(EXTRA_PEER_ID).orEmpty()
         val rawConv = intent.getStringExtra(EXTRA_CONV_KEY).orEmpty()
         convKey = rawConv.ifBlank { store.resolveConversationKey(peerId) }
+        callId = intent.getStringExtra(EXTRA_CALL_ID).orEmpty().ifBlank { UUID.randomUUID().toString() }
         peerName = intent.getStringExtra(EXTRA_PEER_NAME).orEmpty().ifBlank { peerId.take(8) }
         isVideoEnabled = intent.getBooleanExtra(EXTRA_IS_VIDEO, false)
         isIncoming = intent.getBooleanExtra(EXTRA_IS_INCOMING, false)
+        autoAnswer = intent.getBooleanExtra(EXTRA_AUTO_ANSWER, false)
         fromNotification = intent.getBooleanExtra(EXTRA_FROM_NOTIFICATION, false)
         speakerOn = isVideoEnabled
 
@@ -298,16 +334,23 @@ class CallActivity : AppCompatActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (!enterCallPipIfSupported()) {
+                if (!isEnding.get() && !enterCallPipIfSupported()) {
                     moveTaskToBack(false)
                 }
             }
         })
 
-        if (isIncoming) {
-            markCallConnected()
+        if (!isIncoming) {
+            setCallStatusText("Calling…")
+            ensureMediaPermissionsAndStart()
+        } else if (autoAnswer) {
+            answerIncomingCall()
+        } else {
+            setCallStatusText(if (isVideoEnabled) "Incoming video call…" else "Incoming voice call…")
         }
+    }
 
+    private fun ensureMediaPermissionsAndStart() {
         val needed = mutableListOf(Manifest.permission.RECORD_AUDIO)
         if (isVideoEnabled) needed.add(Manifest.permission.CAMERA)
         val missing = needed.filter {
@@ -320,23 +363,43 @@ class CallActivity : AppCompatActivity() {
         }
     }
 
+    private fun answerIncomingCall() {
+        if (hasAnswered || isEnding.get()) return
+        hasAnswered = true
+        layoutIncomingControls.visibility = View.GONE
+        layoutActiveControls.visibility = View.VISIBLE
+        setCallStatusText("Connecting…")
+
+        val svc = relayService
+        if (svc != null) {
+            svc.stopIncomingCallAlert()
+            cleanupScope.launch {
+                svc.sendCallControlAllTransports(convKey, "CALL_ACCEPT", isVideoEnabled, callId)
+            }
+        }
+        markCallConnected()
+        ensureMediaPermissionsAndStart()
+    }
+
     override fun onStart() {
         super.onStart()
-        bindService(Intent(this, RelayService::class.java), connection, Context.BIND_AUTO_CREATE)
+        if (!isEnding.get()) {
+            bindService(Intent(this, RelayService::class.java), connection, Context.BIND_AUTO_CREATE)
+        }
     }
 
     override fun onStop() {
         super.onStop()
         if (serviceBound) {
-            signalJob?.cancel()
-            unbindService(connection)
+            callEventsJob?.cancel()
+            runCatching { unbindService(connection) }
             serviceBound = false
         }
     }
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (!endingCall && !isFinishing) {
+        if (!isEnding.get() && !isFinishing && (!isIncoming || hasAnswered)) {
             enterCallPipIfSupported()
         }
     }
@@ -346,9 +409,10 @@ class CallActivity : AppCompatActivity() {
         newConfig: android.content.res.Configuration
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
-        val controlsVisibility = if (isInPictureInPictureMode) View.GONE else View.VISIBLE
-        findViewById<View>(R.id.btnCallMute)?.parent?.let { (it as? View)?.visibility = controlsVisibility }
-        cardLocalPreview.visibility = if (isInPictureInPictureMode || !isVideoEnabled) View.GONE else View.VISIBLE
+        if (isEnding.get()) return
+        layoutActiveControls.visibility = if (isInPictureInPictureMode || (isIncoming && !hasAnswered)) View.GONE else View.VISIBLE
+        layoutIncomingControls.visibility = if (isInPictureInPictureMode || !isIncoming || hasAnswered) View.GONE else View.VISIBLE
+        cardLocalPreview.visibility = if (isInPictureInPictureMode || !isVideoEnabled || (isIncoming && !hasAnswered)) View.GONE else View.VISIBLE
         tvRouteHint.visibility = if (isInPictureInPictureMode) View.GONE else View.VISIBLE
     }
 
@@ -371,11 +435,14 @@ class CallActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
+            val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+            runCatching { km?.requestDismissKeyguard(this, null) }
         } else {
             @Suppress("DEPRECATION")
             window.addFlags(
                 WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
-                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
+                    WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD
             )
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -384,46 +451,98 @@ class CallActivity : AppCompatActivity() {
     private fun startUnansweredTimeout(svc: RelayService) {
         timeoutJob?.cancel()
         timeoutJob = lifecycleScope.launch {
-            // 15-second explicit check if peer never sent CALL_RINGING ACK
             delay(NO_RESPONSE_TIMEOUT_MS)
-            if (!remoteRingingAcked && !callConnected && !endingCall) {
+            if (!remoteRingingAcked && !callConnected && !isEnding.get()) {
                 Log.d(TAG, "FAILED no CALL_RINGING ACK from $convKey within 15s")
-                svc.sendCallControlAllTransports(convKey, "CALL_END", isVideoEnabled)
-                finishCallLocally("Peer did not respond")
+                endCall(sendRemoteSignal = true, toast = "User unreachable")
                 return@launch
             }
-            // Remaining 30s (total 45s) unanswered ringing timeout
             delay((CALL_TIMEOUT_MS - NO_RESPONSE_TIMEOUT_MS).coerceAtLeast(1000L))
-            if (!callConnected && !endingCall) {
-                svc.sendCallControlAllTransports(convKey, "CALL_END", isVideoEnabled)
+            if (!callConnected && !isEnding.get()) {
                 val reason = if (activeRemoteIp == null && !svc.networkMonitor.hasInternet()) {
                     "Peer unreachable — turn on Wi-Fi (no MB needed)"
                 } else {
-                    "Connection timed out"
+                    "No answer"
                 }
-                finishCallLocally(reason)
+                endCall(sendRemoteSignal = true, toast = reason)
             }
         }
     }
 
-    override fun onDestroy() {
+    /**
+     * Single atomic, idempotent cleanup executed on local hangup, remote CALL_END/REJECT,
+     * timeout, or error. Guarantees Camera2, renderers, AudioRecord/AudioTrack, sockets,
+     * ringtone, and notifications are ALL released before closing CallActivity.
+     */
+    private fun endCall(sendRemoteSignal: Boolean, toast: String? = null) {
+        if (!isEnding.compareAndSet(false, true)) return
+        Log.d(TAG, "END_CALL sendRemote=$sendRemoteSignal callId=$callId conv=$convKey")
+
+        val svc = relayService
+        if (sendRemoteSignal && svc != null) {
+            val action = if (isIncoming && !hasAnswered) "CALL_REJECT" else "CALL_END"
+            cleanupScope.launch {
+                svc.sendCallControlAllTransports(convKey, action, isVideoEnabled, callId)
+            }
+        }
+
+        runOnUiThread {
+            releaseAllMediaAndUi()
+            svc?.stopIncomingCallAlert()
+            svc?.setActiveCall(null)
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            if (!toast.isNullOrBlank()) {
+                Toast.makeText(this, toast, Toast.LENGTH_SHORT).show()
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && isInMultiWindowMode) {
+                finishAndRemoveTask()
+            } else {
+                finish()
+            }
+        }
+    }
+
+    private fun releaseAllMediaAndUi() {
         offerRetryJob?.cancel()
         timeoutJob?.cancel()
         timerJob?.cancel()
+        callEventsJob?.cancel()
+        offerRetryJob = null
+        timeoutJob = null
+        timerJob = null
+        callEventsJob = null
+
         stopVideoUdpStreaming()
         closeCamera()
         stopCameraThread()
         mediaEngine.endCall()
-        if (endingCall) {
-            relayService?.stopIncomingCallAlert()
-            relayService?.setActiveCall(null)
+
+        // Immediately clear any frozen last remote frame & hide local camera surface
+        runCatching {
+            ivRemoteVideo.setImageDrawable(null)
+            ivRemoteVideo.setImageBitmap(null)
+            ivRemoteVideo.visibility = View.GONE
+            textureLocalPreview.visibility = View.GONE
+            cardLocalPreview.visibility = View.GONE
+            layoutTopOverlay.visibility = View.GONE
+            layoutIncomingControls.visibility = View.GONE
+            layoutActiveControls.visibility = View.GONE
         }
+    }
+
+    override fun onDestroy() {
+        isEnding.set(true)
+        releaseAllMediaAndUi()
+        relayService?.stopIncomingCallAlert()
+        relayService?.setActiveCall(null)
         super.onDestroy()
     }
 
     private fun bindViews() {
         layoutAudioBackdrop = findViewById(R.id.layoutAudioBackdrop)
         layoutTopOverlay = findViewById(R.id.layoutCallTopOverlay)
+        layoutIncomingControls = findViewById(R.id.layoutIncomingControls)
+        layoutActiveControls = findViewById(R.id.layoutActiveControls)
         ivRemoteVideo = findViewById(R.id.ivRemoteVideo)
         cardLocalPreview = findViewById(R.id.cardLocalPreview)
         textureLocalPreview = findViewById(R.id.textureLocalPreview)
@@ -443,6 +562,13 @@ class CallActivity : AppCompatActivity() {
     }
 
     private fun setupButtons() {
+        findViewById<View>(R.id.btnCallAnswer).setOnClickListener {
+            answerIncomingCall()
+        }
+        findViewById<View>(R.id.btnCallDecline).setOnClickListener {
+            endCall(sendRemoteSignal = true, toast = null)
+        }
+
         btnMute.setOnClickListener {
             val next = !mediaEngine.isMuted()
             mediaEngine.setMuted(next)
@@ -483,15 +609,7 @@ class CallActivity : AppCompatActivity() {
         }
 
         findViewById<View>(R.id.btnCallEnd).setOnClickListener {
-            endingCall = true
-            val svc = relayService
-            if (svc != null) {
-                kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
-                    svc.sendCallControlAllTransports(peerId, "CALL_END", isVideoEnabled)
-                }
-                svc.setActiveCall(null)
-            }
-            finishCallLocally(null)
+            endCall(sendRemoteSignal = true, toast = null)
         }
     }
 
@@ -520,10 +638,16 @@ class CallActivity : AppCompatActivity() {
     }
 
     private fun updateCallUiMode() {
+        val awaitingAnswer = isIncoming && !hasAnswered
+        layoutIncomingControls.visibility = if (awaitingAnswer) View.VISIBLE else View.GONE
+        layoutActiveControls.visibility = if (awaitingAnswer) View.GONE else View.VISIBLE
+
         btnVideoToggle.setImageResource(if (isVideoEnabled) R.drawable.ic_videocam else R.drawable.ic_videocam_off)
         btnFlip.visibility = if (isVideoEnabled) View.VISIBLE else View.GONE
-        cardLocalPreview.visibility = if (isVideoEnabled) View.VISIBLE else View.GONE
-        if (!isVideoEnabled) {
+        cardLocalPreview.visibility = if (isVideoEnabled && !awaitingAnswer) View.VISIBLE else View.GONE
+        textureLocalPreview.visibility = if (isVideoEnabled && !awaitingAnswer) View.VISIBLE else View.GONE
+        if (!isVideoEnabled || awaitingAnswer) {
+            ivRemoteVideo.setImageDrawable(null)
             ivRemoteVideo.visibility = View.GONE
             layoutTopOverlay.visibility = View.GONE
             layoutAudioBackdrop.visibility = View.VISIBLE
@@ -531,6 +655,7 @@ class CallActivity : AppCompatActivity() {
     }
 
     private fun startCallMedia() {
+        if (isEnding.get()) return
         mediaEngine.startAudioCall(lifecycleScope, activeRemoteIp, speakerOn)
         if (isVideoEnabled) {
             openCameraWhenReady()
@@ -539,36 +664,25 @@ class CallActivity : AppCompatActivity() {
     }
 
     private fun markCallConnected() {
-        if (callConnected) return
+        if (callConnected || isEnding.get()) return
         callConnected = true
         timeoutJob?.cancel()
+        offerRetryJob?.cancel()
         relayService?.setActiveCall(
             RelayService.ActiveCallState(peerId, peerName, isVideoEnabled, isIncoming, connected = true)
         )
         callStartMs = System.currentTimeMillis()
         timerJob?.cancel()
         timerJob = lifecycleScope.launch {
-            while (isActive) {
+            while (isActive && !isEnding.get()) {
                 val sec = ((System.currentTimeMillis() - callStartMs) / 1000L).toInt()
-                val text = String.format(Locale.US, "%02d:%02d", sec / 60, sec % 60)
-                tvStatus.text = text
-                tvStatusVideo.text = text
+                setCallStatusText(String.format(Locale.US, "%02d:%02d", sec / 60, sec % 60))
                 delay(1000)
             }
         }
     }
 
-    private fun finishCallLocally(toast: String?) {
-        endingCall = true
-        timeoutJob?.cancel()
-        relayService?.setActiveCall(null)
-        if (!toast.isNullOrBlank()) {
-            Toast.makeText(this, toast, Toast.LENGTH_SHORT).show()
-        }
-        finish()
-    }
-
-    // --- Native Camera2 Preview (fixes black screen completely!) ---
+    // --- Native Camera2 Preview (strictly stopped & disposed on endCall) ---
 
     private fun startCameraThread() {
         if (cameraThread != null) return
@@ -577,14 +691,15 @@ class CallActivity : AppCompatActivity() {
     }
 
     private fun stopCameraThread() {
-        cameraThread?.quitSafely()
-        runCatching { cameraThread?.join(500) }
+        val thread = cameraThread ?: return
         cameraThread = null
         cameraHandler = null
+        runCatching { thread.quitSafely() }
+        runCatching { thread.join(350) }
     }
 
     private fun openCameraWhenReady() {
-        if (!isVideoEnabled) return
+        if (!isVideoEnabled || isEnding.get()) return
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
             != PackageManager.PERMISSION_GRANTED
         ) return
@@ -594,7 +709,7 @@ class CallActivity : AppCompatActivity() {
         } else {
             textureLocalPreview.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                 override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
-                    openCamera()
+                    if (!isEnding.get()) openCamera()
                 }
                 override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {}
                 override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
@@ -608,7 +723,7 @@ class CallActivity : AppCompatActivity() {
 
     @SuppressLint("MissingPermission")
     private fun openCamera() {
-        if (!isVideoEnabled || cameraDevice != null) return
+        if (!isVideoEnabled || cameraDevice != null || isEnding.get()) return
         startCameraThread()
         val mgr = getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return
         val desiredFacing = if (useFrontCamera) {
@@ -623,17 +738,21 @@ class CallActivity : AppCompatActivity() {
         runCatching {
             mgr.openCamera(camId, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
+                    if (isEnding.get() || !isVideoEnabled) {
+                        runCatching { camera.close() }
+                        return
+                    }
                     cameraDevice = camera
                     createPreviewSession(camera)
                 }
 
                 override fun onDisconnected(camera: CameraDevice) {
-                    camera.close()
+                    runCatching { camera.close() }
                     cameraDevice = null
                 }
 
                 override fun onError(camera: CameraDevice, error: Int) {
-                    camera.close()
+                    runCatching { camera.close() }
                     cameraDevice = null
                 }
             }, cameraHandler)
@@ -641,6 +760,7 @@ class CallActivity : AppCompatActivity() {
     }
 
     private fun createPreviewSession(camera: CameraDevice) {
+        if (isEnding.get()) return
         val st = textureLocalPreview.surfaceTexture ?: return
         st.setDefaultBufferSize(640, 480)
         val previewSurface = Surface(st)
@@ -654,6 +774,10 @@ class CallActivity : AppCompatActivity() {
                 listOf(previewSurface),
                 object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(session: CameraCaptureSession) {
+                        if (isEnding.get()) {
+                            runCatching { session.close() }
+                            return
+                        }
                         captureSession = session
                         runCatching {
                             session.setRepeatingRequest(reqBuilder.build(), null, cameraHandler)
@@ -668,15 +792,24 @@ class CallActivity : AppCompatActivity() {
     }
 
     private fun closeCamera() {
-        runCatching { captureSession?.close() }
+        val session = captureSession
         captureSession = null
-        runCatching { cameraDevice?.close() }
+        if (session != null) {
+            runCatching { session.stopRepeating() }
+            runCatching { session.abortCaptures() }
+            runCatching { session.close() }
+        }
+        val cam = cameraDevice
         cameraDevice = null
+        if (cam != null) {
+            runCatching { cam.close() }
+        }
     }
 
-    // --- Lightweight UDP JPEG Video Frame Streaming (LAN / Wi-Fi Direct, zero WebRTC) ---
+    // --- Lightweight UDP JPEG Video Frame Streaming (LAN / Wi-Fi Direct, zero WebRTC bloat) ---
 
     private fun startVideoUdpStreaming(remoteIp: String?) {
+        if (isEnding.get()) return
         if (!videoStreamActive.compareAndSet(false, true)) return
 
         runCatching {
@@ -687,23 +820,24 @@ class CallActivity : AppCompatActivity() {
             }
             videoSocket = socket
 
-            // Receive remote frames
             videoRecvJob = lifecycleScope.launch(Dispatchers.IO) {
                 val buf = ByteArray(64 * 1024)
-                while (isActive && videoStreamActive.get()) {
+                while (isActive && videoStreamActive.get() && !isEnding.get()) {
                     runCatching {
                         val pkt = DatagramPacket(buf, buf.size)
                         socket.receive(pkt)
-                        if (pkt.length > 100) {
+                        if (pkt.length > 100 && !isEnding.get()) {
                             val bmp = BitmapFactory.decodeByteArray(pkt.data, pkt.offset, pkt.length)
                             if (bmp != null) {
                                 runOnUiThread {
-                                    if (!isFinishing && !isDestroyed) {
+                                    if (!isEnding.get() && !isFinishing && !isDestroyed) {
                                         ivRemoteVideo.visibility = View.VISIBLE
                                         ivRemoteVideo.setImageBitmap(bmp)
                                         layoutAudioBackdrop.visibility = View.GONE
                                         layoutTopOverlay.visibility = View.VISIBLE
                                         markCallConnected()
+                                    } else {
+                                        bmp.recycle()
                                     }
                                 }
                             }
@@ -712,12 +846,11 @@ class CallActivity : AppCompatActivity() {
                 }
             }
 
-            // Send compact local preview frames when remote IP is known
             if (!remoteIp.isNullOrBlank()) {
                 val target = InetAddress.getByName(remoteIp)
                 videoSendJob = lifecycleScope.launch(Dispatchers.IO) {
                     val out = ByteArrayOutputStream()
-                    while (isActive && videoStreamActive.get()) {
+                    while (isActive && videoStreamActive.get() && !isEnding.get()) {
                         if (isVideoEnabled && textureLocalPreview.isAvailable) {
                             val bmp = textureLocalPreview.getBitmap(240, 320)
                             if (bmp != null) {
@@ -725,7 +858,7 @@ class CallActivity : AppCompatActivity() {
                                 val sendBmp = if (useFrontCamera) mirrorBitmap(bmp) else bmp
                                 sendBmp.compress(Bitmap.CompressFormat.JPEG, 52, out)
                                 val bytes = out.toByteArray()
-                                if (bytes.size <= 60_000) {
+                                if (bytes.size <= 60_000 && !isEnding.get()) {
                                     runCatching {
                                         socket.send(DatagramPacket(bytes, bytes.size, target, VIDEO_UDP_PORT))
                                     }
@@ -734,7 +867,7 @@ class CallActivity : AppCompatActivity() {
                                 bmp.recycle()
                             }
                         }
-                        delay(110) // ~9 fps lightweight stream
+                        delay(110)
                     }
                 }
             }
@@ -776,22 +909,34 @@ class CallActivity : AppCompatActivity() {
         private const val TAG = "AMAirSmsCall"
         const val EXTRA_PEER_ID = "peer_id"
         const val EXTRA_CONV_KEY = "conv_key"
+        const val EXTRA_CALL_ID = "call_id"
         const val EXTRA_PEER_NAME = "peer_name"
         const val EXTRA_IS_VIDEO = "is_video"
         const val EXTRA_IS_INCOMING = "is_incoming"
+        const val EXTRA_AUTO_ANSWER = "auto_answer"
         const val EXTRA_FROM_NOTIFICATION = "from_notification"
         private const val VIDEO_UDP_PORT = 45459
         private const val NO_RESPONSE_TIMEOUT_MS = 15_000L
         private const val CALL_TIMEOUT_MS = 45_000L
 
-        fun start(context: Context, peerId: String, peerName: String, isVideo: Boolean, isIncoming: Boolean) {
+        fun start(
+            context: Context,
+            peerId: String,
+            peerName: String,
+            isVideo: Boolean,
+            isIncoming: Boolean,
+            callId: String = UUID.randomUUID().toString(),
+            autoAnswer: Boolean = false
+        ) {
             val convKey = AppStore.getInstance(context).resolveConversationKey(peerId)
             val intent = Intent(context, CallActivity::class.java).apply {
                 putExtra(EXTRA_PEER_ID, peerId)
                 putExtra(EXTRA_CONV_KEY, convKey)
+                putExtra(EXTRA_CALL_ID, callId)
                 putExtra(EXTRA_PEER_NAME, peerName)
                 putExtra(EXTRA_IS_VIDEO, isVideo)
                 putExtra(EXTRA_IS_INCOMING, isIncoming)
+                putExtra(EXTRA_AUTO_ANSWER, autoAnswer)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             }
             context.startActivity(intent)

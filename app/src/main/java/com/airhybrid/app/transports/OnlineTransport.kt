@@ -322,11 +322,11 @@ class OnlineTransport(
         private const val DEFAULT_WS_ENDPOINT = "wss://relay.airhybrid.local/ws"
         private const val DEFAULT_HTTP_ENDPOINT = "https://relay.airhybrid.local/api"
         private const val CONNECT_TIMEOUT_MS = 2500
-        private const val READ_TIMEOUT_MS = 45000
+        private const val READ_TIMEOUT_MS = 30000
         private const val HTTP_TIMEOUT_MS = 1800
         private const val INITIAL_BACKOFF_MS = 1000L
-        private const val MAX_BACKOFF_MS = 30000L
-        private const val PING_INTERVAL_MS = 20000L
+        private const val MAX_BACKOFF_MS = 20000L
+        private const val PING_INTERVAL_MS = 12000L
         private const val MAX_FRAME_BYTES = 16 * 1024 * 1024L // 16 MB
         private const val OPCODE_TEXT = 0x1
         private const val OPCODE_CLOSE = 0x8

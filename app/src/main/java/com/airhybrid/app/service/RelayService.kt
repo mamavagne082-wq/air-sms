@@ -94,6 +94,16 @@ class RelayService : Service() {
     private var incomingRingtone: Ringtone? = null
     private var incomingVibrator: Vibrator? = null
     private var incomingRingTimeoutJob: Job? = null
+    private val seenCallOfferIds = ConcurrentHashMap<String, Long>()
+
+    sealed class CallEvent {
+        data class Ringing(val convKey: String, val callId: String, val route: RouteMode) : CallEvent()
+        data class Accepted(val convKey: String, val callId: String, val route: RouteMode) : CallEvent()
+        data class Ended(val convKey: String, val callId: String, val action: String) : CallEvent()
+    }
+
+    private val _callEvents = MutableSharedFlow<CallEvent>(extraBufferCapacity = 24)
+    val callEvents: SharedFlow<CallEvent> = _callEvents.asSharedFlow()
 
     // Events for bound UI (only packets addressed to THIS device owner!)
     private val _incomingMessages = MutableSharedFlow<ChatMessage>(extraBufferCapacity = 32)
@@ -233,21 +243,40 @@ class RelayService : Service() {
         when (intent?.action) {
             ACTION_DECLINE_CALL -> {
                 val peerId = intent.getStringExtra(CallActivity.EXTRA_PEER_ID).orEmpty()
+                val convKey = intent.getStringExtra(CallActivity.EXTRA_CONV_KEY).orEmpty()
+                val callId = intent.getStringExtra(CallActivity.EXTRA_CALL_ID).orEmpty()
                 val isVideo = intent.getBooleanExtra(CallActivity.EXTRA_IS_VIDEO, false)
                 stopIncomingCallAlert()
                 setActiveCall(null)
-                if (peerId.isNotEmpty()) {
-                    serviceScope.launch { sendCallControlAllTransports(peerId, "CALL_REJECT", isVideo) }
+                val target = convKey.ifBlank { peerId }
+                if (target.isNotEmpty()) {
+                    _callEvents.tryEmit(CallEvent.Ended(store.resolveConversationKey(target), callId, "CALL_REJECT"))
+                    serviceScope.launch {
+                        sendCallControlAllTransports(target, "CALL_REJECT", isVideo, callId)
+                    }
                 }
             }
             ACTION_ACCEPT_CALL -> {
                 val peerId = intent.getStringExtra(CallActivity.EXTRA_PEER_ID).orEmpty()
+                val convKey = intent.getStringExtra(CallActivity.EXTRA_CONV_KEY).orEmpty()
+                val callId = intent.getStringExtra(CallActivity.EXTRA_CALL_ID).orEmpty()
                 val peerName = intent.getStringExtra(CallActivity.EXTRA_PEER_NAME).orEmpty()
                 val isVideo = intent.getBooleanExtra(CallActivity.EXTRA_IS_VIDEO, false)
                 stopIncomingCallAlert()
-                if (peerId.isNotEmpty()) {
-                    serviceScope.launch { sendCallControlAllTransports(peerId, "CALL_ACCEPT", isVideo) }
-                    CallActivity.start(this, peerId, peerName.ifBlank { peerId.take(8) }, isVideo, isIncoming = true)
+                val target = convKey.ifBlank { peerId }
+                if (target.isNotEmpty()) {
+                    serviceScope.launch {
+                        sendCallControlAllTransports(target, "CALL_ACCEPT", isVideo, callId)
+                    }
+                    CallActivity.start(
+                        context = this,
+                        peerId = peerId.ifBlank { target },
+                        peerName = peerName.ifBlank { target.take(8) },
+                        isVideo = isVideo,
+                        isIncoming = true,
+                        callId = callId,
+                        autoAnswer = true
+                    )
                 }
             }
         }
@@ -305,11 +334,14 @@ class RelayService : Service() {
             }
         }
 
-        // Periodically keep LAN/Nearby/Mesh discovery warm WITHOUT tearing down active P2P links
+        // Lightweight heartbeat / reconnect monitor keeps online call signaling always alive
         serviceScope.launch {
             while (true) {
                 delay(AUTO_DISCOVERY_INTERVAL_MS)
                 runCatching {
+                    if (networkMonitor.hasInternet() && !onlineTransport.isConnected()) {
+                        onlineTransport.triggerReconnect()
+                    }
                     lanTransport.triggerDiscovery()
                     if (!nearbyMeshTransport.hasConnectedPeers()) {
                         nearbyMeshTransport.restartDiscovery()
@@ -327,6 +359,7 @@ class RelayService : Service() {
                 ephemeralRelayCache.entries.removeIf {
                     now - it.value.storedAt > RELAY_EXPIRY_MS || it.value.packet.ttl <= 0
                 }
+                seenCallOfferIds.entries.removeIf { now - it.value > 2 * 60 * 1000L }
                 routingEngine.pruneExpiredSeenIds()
             }
         }
@@ -590,21 +623,27 @@ class RelayService : Service() {
 
     /**
      * Reliable two-way call control (CALL_END / CALL_REJECT / CALL_ACCEPT / CALL_RINGING) sent across
-     * ALL active transports with an immediate retry so the remote call UI never hangs.
+     * ALL active transports in parallel with an immediate retry so the remote call UI never hangs.
      */
-    suspend fun sendCallControlAllTransports(peerIdOrKey: String, action: String, isVideo: Boolean = false) {
+    suspend fun sendCallControlAllTransports(
+        peerIdOrKey: String,
+        action: String,
+        isVideo: Boolean = false,
+        callId: String = ""
+    ) {
         val convKey = store.resolveConversationKey(peerIdOrKey)
         val targetWireId = store.getPeerByAnyId(convKey)?.id ?: peerIdOrKey
         val json = org.json.JSONObject().apply {
             put("action", action)
             put("convKey", convKey)
+            if (callId.isNotEmpty()) put("callId", callId)
             put("video", isVideo)
             put("ts", System.currentTimeMillis())
         }.toString()
-        Log.d(TAG_CALL, "SIGNAL_OUT action=$action peer=$convKey wire=$targetWireId")
+        Log.d(TAG_CALL, "SIGNAL_OUT action=$action peer=$convKey callId=$callId wire=$targetWireId")
         routingEngine.sendControlPacketAllTransports(targetWireId, PacketType.CALL_SIGNAL, json)
         if (action == "CALL_END" || action == "CALL_REJECT") {
-            delay(350)
+            delay(300)
             routingEngine.sendControlPacketAllTransports(targetWireId, PacketType.CALL_SIGNAL, json)
         }
     }
@@ -879,12 +918,24 @@ class RelayService : Service() {
                 val json = String(decryptedBytes, Charsets.UTF_8)
                 val obj = runCatching { org.json.JSONObject(json) }.getOrNull()
                 val action = obj?.optString("action").orEmpty()
+                val callId = obj?.optString("callId").orEmpty()
                 val isVideo = obj?.optBoolean("video", false) ?: false
-                Log.d(TAG_CALL, "SIGNAL_IN action=$action peer=$convKey route=$route")
+                Log.d(TAG_CALL, "SIGNAL_IN action=$action peer=$convKey callId=$callId route=$route")
 
                 when (action) {
                     "invite", "CALL_OFFER" -> {
-                        Log.d(TAG_CALL, "OFFER_RECEIVED from=$convKey video=$isVideo")
+                        val dedupKey = callId.ifBlank { "$convKey:${packet.messageId}" }
+                        val now = System.currentTimeMillis()
+                        val prevTs = seenCallOfferIds.putIfAbsent(dedupKey, now)
+                        if (prevTs != null && now - prevTs < 45_000L) {
+                            // Duplicate parallel offer (e.g., LAN + Online arrived together); still re-ACK ringing
+                            serviceScope.launch {
+                                sendCallControlAllTransports(packet.senderId, "CALL_RINGING", isVideo, callId)
+                            }
+                            return
+                        }
+                        runCatching { relayWakeLock?.acquire(15_000L) }
+                        Log.d(TAG_CALL, "OFFER_RECEIVED from=$convKey callId=$callId video=$isVideo route=$route")
                         store.addCallLog(
                             com.airhybrid.app.core.CallLogEntry(
                                 id = java.util.UUID.randomUUID().toString(),
@@ -895,24 +946,29 @@ class RelayService : Service() {
                                 routeMode = route
                             )
                         )
-                        // Immediately ACK ringing back to caller so caller knows phone is ringing
+                        // Immediately ACK ringing back across ALL channels (sub-100ms LAN / <500ms Online)
                         serviceScope.launch {
-                            sendCallControlAllTransports(packet.senderId, "CALL_RINGING", isVideo)
+                            sendCallControlAllTransports(packet.senderId, "CALL_RINGING", isVideo, callId)
                         }
                         showIncomingCallFullScreenNotification(
                             wirePeerId = packet.senderId,
                             convKey = convKey,
                             peerName = peer.displayTitle(),
-                            isVideo = isVideo
+                            isVideo = isVideo,
+                            callId = callId
                         )
                     }
-                    "CALL_RINGING" -> Log.d(TAG_CALL, "RINGING remote=$convKey")
+                    "CALL_RINGING" -> {
+                        Log.d(TAG_CALL, "RINGING remote=$convKey callId=$callId route=$route")
+                        _callEvents.tryEmit(CallEvent.Ringing(convKey, callId, route))
+                    }
                     "accept", "CALL_ACCEPT", "CALL_ANSWER" -> {
-                        Log.d(TAG_CALL, "CONNECTED remote=$convKey")
+                        Log.d(TAG_CALL, "CONNECTED remote=$convKey callId=$callId route=$route")
                         stopIncomingCallAlert()
+                        _callEvents.tryEmit(CallEvent.Accepted(convKey, callId, route))
                     }
                     "hangup", "reject", "CALL_END", "CALL_REJECT" -> {
-                        Log.d(TAG_CALL, "ENDED remote=$convKey action=$action")
+                        Log.d(TAG_CALL, "ENDED remote=$convKey callId=$callId action=$action")
                         stopIncomingCallAlert()
                         val active = _activeCall.value
                         if (active != null &&
@@ -920,6 +976,7 @@ class RelayService : Service() {
                         ) {
                             _activeCall.value = null
                         }
+                        _callEvents.tryEmit(CallEvent.Ended(convKey, callId, action))
                     }
                 }
                 _callSignals.tryEmit(convKey to json)
@@ -1126,15 +1183,18 @@ class RelayService : Service() {
         wirePeerId: String,
         convKey: String,
         peerName: String,
-        isVideo: Boolean
+        isVideo: Boolean,
+        callId: String = ""
     ) {
         stopIncomingCallAlert()
         val callIntent = Intent(this, CallActivity::class.java).apply {
             putExtra(CallActivity.EXTRA_PEER_ID, wirePeerId)
             putExtra(CallActivity.EXTRA_CONV_KEY, convKey)
+            putExtra(CallActivity.EXTRA_CALL_ID, callId)
             putExtra(CallActivity.EXTRA_PEER_NAME, peerName)
             putExtra(CallActivity.EXTRA_IS_VIDEO, isVideo)
             putExtra(CallActivity.EXTRA_IS_INCOMING, true)
+            putExtra(CallActivity.EXTRA_AUTO_ANSWER, false)
             putExtra(CallActivity.EXTRA_FROM_NOTIFICATION, true)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
@@ -1150,6 +1210,8 @@ class RelayService : Service() {
             Intent(this, RelayService::class.java).apply {
                 action = ACTION_ACCEPT_CALL
                 putExtra(CallActivity.EXTRA_PEER_ID, wirePeerId)
+                putExtra(CallActivity.EXTRA_CONV_KEY, convKey)
+                putExtra(CallActivity.EXTRA_CALL_ID, callId)
                 putExtra(CallActivity.EXTRA_PEER_NAME, peerName)
                 putExtra(CallActivity.EXTRA_IS_VIDEO, isVideo)
             },
@@ -1161,6 +1223,8 @@ class RelayService : Service() {
             Intent(this, RelayService::class.java).apply {
                 action = ACTION_DECLINE_CALL
                 putExtra(CallActivity.EXTRA_PEER_ID, wirePeerId)
+                putExtra(CallActivity.EXTRA_CONV_KEY, convKey)
+                putExtra(CallActivity.EXTRA_CALL_ID, callId)
                 putExtra(CallActivity.EXTRA_IS_VIDEO, isVideo)
             },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
@@ -1309,7 +1373,7 @@ class RelayService : Service() {
         const val ACTION_ACCEPT_CALL = "com.airhybrid.app.ACTION_ACCEPT_CALL"
         const val ACTION_DECLINE_CALL = "com.airhybrid.app.ACTION_DECLINE_CALL"
         private const val CLEANUP_INTERVAL_MS = 30_000L
-        private const val AUTO_DISCOVERY_INTERVAL_MS = 15_000L
+        private const val AUTO_DISCOVERY_INTERVAL_MS = 12_000L
         private const val FAST_RETRY_INTERVAL_MS = 2_000L
         private const val IDLE_FLUSH_INTERVAL_MS = 8_000L
         private const val RELAY_EXPIRY_MS = 5 * 60 * 1000L

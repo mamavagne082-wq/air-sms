@@ -11,20 +11,43 @@ import java.security.SecureRandom
 /**
  * Ultra-lightweight pure-JDK RFC 5389 STUN Binding probe (zero native .so bloat).
  * Works identically on armeabi-v7a (32-bit, Android 7+) and arm64-v8a (64-bit, Android 10–15).
- * Resolves the device's public reflexive IP:port via Google STUN servers for Online call signaling.
+ * Includes multiple public STUN servers + configurable TURN relay hook for Wi-Fi <-> Mobile Data.
  */
 object StunHelper {
 
     val STUN_SERVERS = listOf(
         "stun.l.google.com" to 19302,
-        "stun1.l.google.com" to 19302
+        "stun1.l.google.com" to 19302,
+        "stun.cloudflare.com" to 3478
     )
 
-    data class StunEndpoint(val publicIp: String, val publicPort: Int)
+    data class IceServerConfig(
+        val urls: List<String> = listOf(
+            "stun:stun.l.google.com:19302",
+            "stun:stun1.l.google.com:19302",
+            "stun:stun.cloudflare.com:3478"
+        ),
+        val turnUrl: String = DEFAULT_TURN_URL,
+        val turnUsername: String = DEFAULT_TURN_USERNAME,
+        val turnCredential: String = DEFAULT_TURN_CREDENTIAL,
+        val iceCandidatePoolSize: Int = 4,
+        val continualGathering: Boolean = true
+    ) {
+        fun hasTurnRelay(): Boolean = turnUrl.isNotBlank() && turnUsername.isNotBlank()
+    }
+
+    data class StunEndpoint(val publicIp: String, val publicPort: Int, val serverUsed: String)
+
+    // Optional TURN relay server credentials for strict symmetric NAT / CGNAT traversal.
+    private const val DEFAULT_TURN_URL = ""
+    private const val DEFAULT_TURN_USERNAME = ""
+    private const val DEFAULT_TURN_CREDENTIAL = ""
 
     private const val STUN_MAGIC_COOKIE = 0x2112A442
 
-    suspend fun discoverReflexiveAddress(timeoutMs: Int = 2000): StunEndpoint? =
+    fun currentIceConfig(): IceServerConfig = IceServerConfig()
+
+    suspend fun discoverReflexiveAddress(timeoutMs: Int = 1800): StunEndpoint? =
         withContext(Dispatchers.IO) {
             for ((host, port) in STUN_SERVERS) {
                 val res = probeSingleServer(host, port, timeoutMs)
@@ -51,12 +74,12 @@ object StunHelper {
                 val buf = ByteArray(512)
                 val resp = DatagramPacket(buf, buf.size)
                 socket.receive(resp)
-                parseBindingResponse(buf, resp.length)
+                parseBindingResponse(buf, resp.length, "stun:$host:$port")
             }
         }.getOrNull()
     }
 
-    private fun parseBindingResponse(data: ByteArray, length: Int): StunEndpoint? {
+    private fun parseBindingResponse(data: ByteArray, length: Int, server: String): StunEndpoint? {
         if (length < 20) return null
         val bb = ByteBuffer.wrap(data, 0, length)
         val msgType = bb.short.toInt() and 0xFFFF
@@ -83,7 +106,7 @@ object StunHelper {
                     val xAddr = bb.int
                     val addr = xAddr xor STUN_MAGIC_COOKIE
                     val ip = "${(addr ushr 24) and 0xFF}.${(addr ushr 16) and 0xFF}.${(addr ushr 8) and 0xFF}.${addr and 0xFF}"
-                    return StunEndpoint(ip, port)
+                    return StunEndpoint(ip, port, server)
                 }
             }
             // MAPPED-ADDRESS (0x0001) IPv4 fallback
@@ -96,7 +119,7 @@ object StunHelper {
                     val b2 = bb.get().toInt() and 0xFF
                     val b3 = bb.get().toInt() and 0xFF
                     val b4 = bb.get().toInt() and 0xFF
-                    return StunEndpoint("$b1.$b2.$b3.$b4", port)
+                    return StunEndpoint("$b1.$b2.$b3.$b4", port, server)
                 }
             }
             val padded = (attrLen + 3) and 3.inv()
