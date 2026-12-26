@@ -69,6 +69,19 @@
                 android:src="@drawable/ic_close"
                 app:tint="@color/white" />
         </LinearLayout>
+
+        <TextView
+            android:id="@+id/tvStoryMusicBadge"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_call_controls"
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="4dp"
+            android:textColor="@color/white"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
     </LinearLayout>
 
     <!-- Bottom quick reply box (routes into unified canonicalPeerId chat) -->

@@ -347,7 +347,6 @@ class LanTransport(
             put("id", localDeviceId)
             put("name", localDisplayName())
             put("username", localUsername())
-            put("email", localEmail())
             put("userId", localUserId())
             put("port", activePort)
             put("pubKey", localPublicKey)

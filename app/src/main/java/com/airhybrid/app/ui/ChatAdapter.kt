@@ -192,40 +192,12 @@ class ChatAdapter(
             val timeLabel = timeFormat.format(Date(msg.timestamp))
             tvTime.text = if (msg.edited && !msg.deleted) "edited • $timeLabel" else timeLabel
 
-            // 4-state status tick: Clock (PENDING) -> Single (SENT) -> Double Gray (DELIVERED) -> Blue Double (READ)
-            if (ivDelivered != null) {
-                if (msg.isOutgoing && !msg.deleted) {
-                    ivDelivered.visibility = View.VISIBLE
-                    when (msg.deliveryStatus) {
-                        MessageStatus.PENDING -> {
-                            ivDelivered.setImageResource(R.drawable.ic_clock)
-                            ivDelivered.imageTintList = ColorStateList.valueOf(
-                                ContextCompat.getColor(itemView.context, R.color.wa_text_secondary)
-                            )
-                        }
-                        MessageStatus.SENT -> {
-                            ivDelivered.setImageResource(R.drawable.ic_check)
-                            ivDelivered.imageTintList = ColorStateList.valueOf(
-                                ContextCompat.getColor(itemView.context, R.color.wa_text_secondary)
-                            )
-                        }
-                        MessageStatus.DELIVERED -> {
-                            ivDelivered.setImageResource(R.drawable.ic_double_check)
-                            ivDelivered.imageTintList = ColorStateList.valueOf(
-                                ContextCompat.getColor(itemView.context, R.color.wa_text_secondary)
-                            )
-                        }
-                        MessageStatus.READ -> {
-                            ivDelivered.setImageResource(R.drawable.ic_double_check)
-                            ivDelivered.imageTintList = ColorStateList.valueOf(
-                                ContextCompat.getColor(itemView.context, R.color.wa_blue_tick)
-                            )
-                        }
-                    }
-                } else {
-                    ivDelivered.visibility = View.GONE
-                }
-            }
+            // 4-state status tick via shared MessageStatusTickHelper (identical to Chats list row!)
+            MessageStatusTickHelper.bindTick(
+                imageView = ivDelivered,
+                status = msg.deliveryStatus,
+                isVisible = msg.isOutgoing && !msg.deleted
+            )
 
             ivImage.visibility = View.GONE
             layoutChip.visibility = View.GONE

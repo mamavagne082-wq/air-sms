@@ -1,0 +1,187 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#0B141A">
+
+    <!-- Top bar: X, New note, pill Share -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="60dp"
+        android:layout_gravity="top"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="12dp">
+
+        <ImageButton
+            android:id="@+id/btnNoteClose"
+            android:layout_width="42dp"
+            android:layout_height="42dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Close"
+            android:padding="10dp"
+            android:src="@drawable/ic_close"
+            app:tint="@color/white" />
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:text="New note"
+            android:textColor="@color/white"
+            android:textSize="18sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnNoteShare"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:background="@drawable/bg_chip_active"
+            android:backgroundTint="#25D366"
+            android:gravity="center"
+            android:paddingHorizontal="18dp"
+            android:text="Share"
+            android:textColor="#0B141A"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Center: Live floating thought bubble directly above large circular avatar -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:gravity="center_horizontal"
+        android:orientation="vertical"
+        android:paddingHorizontal="36dp">
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_input_bar"
+            android:backgroundTint="#202C33"
+            android:gravity="center_horizontal"
+            android:minWidth="160dp"
+            android:orientation="vertical"
+            android:paddingHorizontal="18dp"
+            android:paddingVertical="12dp">
+
+            <EditText
+                android:id="@+id/etNoteComposer"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@null"
+                android:gravity="center"
+                android:hint="Share a thought…"
+                android:inputType="textMultiLine|textCapSentences"
+                android:maxLength="60"
+                android:maxWidth="240dp"
+                android:minWidth="130dp"
+                android:textColor="@color/white"
+                android:textColorHint="#8696A0"
+                android:textSize="16sp" />
+
+            <TextView
+                android:id="@+id/tvNoteMusicChip"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:background="@drawable/bg_date_chip"
+                android:paddingHorizontal="10dp"
+                android:paddingVertical="3dp"
+                android:textColor="#53BDEB"
+                android:textSize="11sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+        </LinearLayout>
+
+        <!-- Small thought bubble connector dots -->
+        <View
+            android:layout_width="12dp"
+            android:layout_height="12dp"
+            android:layout_marginTop="-4dp"
+            android:layout_marginEnd="28dp"
+            android:background="@drawable/bg_avatar_circle"
+            android:backgroundTint="#202C33" />
+
+        <View
+            android:layout_width="7dp"
+            android:layout_height="7dp"
+            android:layout_marginTop="3dp"
+            android:layout_marginEnd="18dp"
+            android:background="@drawable/bg_avatar_circle"
+            android:backgroundTint="#202C33" />
+
+        <androidx.cardview.widget.CardView
+            android:layout_width="116dp"
+            android:layout_height="116dp"
+            android:layout_marginTop="8dp"
+            app:cardBackgroundColor="@color/wa_dark_accent"
+            app:cardCornerRadius="58dp"
+            app:cardElevation="4dp">
+
+            <TextView
+                android:id="@+id/tvNoteCompAvatar"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:gravity="center"
+                android:textColor="@color/white"
+                android:textSize="44sp"
+                android:textStyle="bold" />
+
+            <ImageView
+                android:id="@+id/ivNoteCompAvatar"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:contentDescription="Avatar"
+                android:scaleType="centerCrop"
+                android:visibility="gone" />
+        </androidx.cardview.widget.CardView>
+
+        <TextView
+            android:id="@+id/tvNoteCharCount"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="0/60"
+            android:textColor="#8696A0"
+            android:textSize="12sp" />
+
+        <!-- Add music pill button -->
+        <TextView
+            android:id="@+id/btnNoteAddMusic"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:layout_marginTop="18dp"
+            android:background="@drawable/bg_chip_inactive"
+            android:gravity="center"
+            android:paddingHorizontal="20dp"
+            android:text="🎵  Add music"
+            android:textColor="@color/white"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnNoteDelete"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:padding="8dp"
+            android:text="Delete current note"
+            android:textColor="@color/status_danger"
+            android:textSize="13sp"
+            android:visibility="gone" />
+    </LinearLayout>
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:layout_marginBottom="28dp"
+        android:gravity="center"
+        android:text="Shared with your contacts for 24 hours • Online only"
+        android:textColor="#8696A0"
+        android:textSize="12sp" />
+</FrameLayout>

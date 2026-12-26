@@ -211,6 +211,10 @@ class MainActivity : AppCompatActivity() {
 
     // Profile views
     private lateinit var tvProfileStatusBubble: TextView
+    private lateinit var tvProfileBioBody: TextView
+    private lateinit var tvCommunityCardSub: TextView
+    private lateinit var tvCommunityActionPill: TextView
+    private lateinit var cardGlobalCommunity: View
     private lateinit var tvProfileAvatar: TextView
     private lateinit var ivProfileAvatar: android.widget.ImageView
     private lateinit var tvProfileName: TextView
@@ -254,6 +258,37 @@ class MainActivity : AppCompatActivity() {
                     lifecycleScope.launch { svc.sendText(peerKey, text) }
                 }
             }
+        }
+    }
+
+    private val noteComposerLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val jsonStr = result.data?.getStringExtra(NoteComposerActivity.EXTRA_NOTE_JSON).orEmpty()
+            val note = jsonStr.takeIf { it.isNotBlank() }?.let {
+                runCatching { NoteEntry.fromJson(JSONObject(it)) }.getOrNull()
+            }
+            if (note != null) {
+                lifecycleScope.launch { relayService?.broadcastNoteOnlineOnly(note) }
+            }
+            renderNotesStrip(store.getActiveNotes())
+        }
+    }
+
+    private val storyComposerLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val jsonStr = result.data?.getStringExtra(StoryComposerActivity.EXTRA_STORY_JSON).orEmpty()
+            val story = jsonStr.takeIf { it.isNotBlank() }?.let {
+                runCatching { StoryEntry.fromJson(JSONObject(it)) }.getOrNull()
+            }
+            if (story != null) {
+                lifecycleScope.launch { relayService?.broadcastStoryOnlineOnly(story) }
+            }
+            renderNotesStrip(store.getActiveNotes())
+            refreshPeersList()
         }
     }
 
@@ -513,8 +548,58 @@ class MainActivity : AppCompatActivity() {
             store.notesFlow.collect { renderNotesStrip(it) }
         }
         lifecycleScope.launch {
-            store.storiesFlow.collect { renderStoriesList(it) }
+            store.storiesFlow.collect {
+                renderStoriesList(it)
+                renderNotesStrip(store.getActiveNotes())
+                refreshPeersList()
+            }
         }
+        lifecycleScope.launch {
+            store.communityMemberFlow.collect { updateCommunityCard() }
+        }
+    }
+
+    private fun updateCommunityCard() {
+        val online = isCurrentlyOnline()
+        cardGlobalCommunity.visibility = if (online) View.VISIBLE else View.GONE
+        if (store.isCommunityMember) {
+            tvCommunityCardSub.text = "Joined as ${store.communityAlias.ifBlank { store.displayName }} • Global chat"
+            tvCommunityActionPill.text = "Open"
+        } else {
+            tvCommunityCardSub.text = "Tap to join • Global chat • Online only"
+            tvCommunityActionPill.text = "Join"
+        }
+    }
+
+    private fun onGlobalCommunityCardClick() {
+        if (!isCurrentlyOnline()) {
+            Toast.makeText(this, "Internet connection required for AM Air Community.", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (store.isCommunityMember) {
+            startActivity(Intent(this, CommunityActivity::class.java))
+            return
+        }
+        val aliasInput = EditText(this).apply {
+            hint = "Optional anonymous alias (leave empty for name)"
+            setPadding(48, 28, 48, 12)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Join AM Air Community")
+            .setMessage(
+                "Rules: Be respectful • No spam or abuse • Privacy protected\n\n" +
+                    "Only your chosen Display Name/Alias and @username will be visible inside " +
+                    "(never your Gmail or phone number). You can leave anytime."
+            )
+            .setView(aliasInput)
+            .setPositiveButton("Agree & Join") { _, _ ->
+                store.communityAlias = aliasInput.text?.toString().orEmpty()
+                store.isCommunityMember = true
+                updateCommunityCard()
+                startActivity(Intent(this, CommunityActivity::class.java))
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
     }
 
     private fun renderNotesStrip(notes: List<NoteEntry>) {
@@ -722,6 +807,10 @@ class MainActivity : AppCompatActivity() {
         etAppLockPin = findViewById(R.id.etAppLockPin)
 
         tvProfileStatusBubble = findViewById(R.id.tvProfileStatusBubble)
+        tvProfileBioBody = findViewById(R.id.tvProfileBioBody)
+        tvCommunityCardSub = findViewById(R.id.tvCommunityCardSub)
+        tvCommunityActionPill = findViewById(R.id.tvCommunityActionPill)
+        cardGlobalCommunity = findViewById(R.id.cardGlobalCommunity)
         tvProfileAvatar = findViewById(R.id.tvProfileAvatar)
         ivProfileAvatar = findViewById(R.id.ivProfileAvatar)
         tvProfileName = findViewById(R.id.tvProfileName)
@@ -741,7 +830,6 @@ class MainActivity : AppCompatActivity() {
                     val info = buildList {
                         if (peer.username.isNotBlank()) add("@${peer.username}")
                         if (peer.userId.isNotBlank()) add("ID: ${peer.userId}")
-                        if (peer.email.isNotBlank()) add(peer.email)
                     }.joinToString(" • ")
                     AlertDialog.Builder(this)
                         .setTitle("Connect with ${peer.displayTitle()}?")
@@ -766,7 +854,25 @@ class MainActivity : AppCompatActivity() {
                     openChat(peer)
                 }
             },
-            onLongClick = { peer -> showPeerQuickDialog(peer) }
+            onLongClick = { peer -> showPeerQuickDialog(peer) },
+            onAvatarClick = { peer ->
+                if (!peer.isAccepted) {
+                    openChat(peer)
+                } else if (isCurrentlyOnline()) {
+                    val ck = peer.canonicalConversationKey()
+                    val story = store.getActiveStories().firstOrNull { !it.isMine && it.peerKey == ck }
+                    val note = store.getActiveNotes().firstOrNull { !it.isMine && it.peerKey == ck }
+                    if (story != null) {
+                        storyViewerLauncher.launch(StoryViewerActivity.createIntent(this, story.id))
+                    } else if (note != null) {
+                        showPeerNoteViewCard(peer, note)
+                    } else {
+                        openChat(peer)
+                    }
+                } else {
+                    openChat(peer)
+                }
+            }
         )
         rvPeers.layoutManager = LinearLayoutManager(this)
         rvPeers.adapter = peerAdapter
@@ -841,12 +947,7 @@ class MainActivity : AppCompatActivity() {
                 if (story != null) {
                     storyViewerLauncher.launch(StoryViewerActivity.createIntent(this, story.id))
                 } else if (note != null) {
-                    AlertDialog.Builder(this)
-                        .setTitle("${peer.displayTitle()}'s Note")
-                        .setMessage(note.text)
-                        .setPositiveButton("Reply") { _, _ -> openChat(peer) }
-                        .setNegativeButton("Close", null)
-                        .show()
+                    showPeerNoteViewCard(peer, note)
                 } else {
                     openChat(peer)
                 }
@@ -875,6 +976,8 @@ class MainActivity : AppCompatActivity() {
         // --- Home Header & Overflow Menu ---
         findViewById<View>(R.id.btnHomeCamera).setOnClickListener { openCameraShortcut() }
         findViewById<View>(R.id.btnHomeMenu).setOnClickListener { showHomeOverflowMenu(it) }
+        findViewById<View>(R.id.cardGlobalCommunity).setOnClickListener { onGlobalCommunityCardClick() }
+        findViewById<View>(R.id.cardProfileBio).setOnClickListener { showEditStatusDialog() }
         findViewById<View>(R.id.btnFabNewChat).setOnClickListener { showAddContactDialog(isGroup = false) }
         findViewById<View>(R.id.rowMyStatus).setOnClickListener { showEditStatusDialog() }
 
@@ -1331,10 +1434,28 @@ class MainActivity : AppCompatActivity() {
     // ==================== PROFILE & SETTINGS ====================
 
     private fun openProfileScreen() {
-        tvProfileStatusBubble.text = store.aboutStatus
+        tvProfileStatusBubble.text = "${store.emojiStatus} ${store.aboutStatus}"
+        tvProfileBioBody.text = store.aboutStatus.ifBlank { "Tap to write your bio…" }
         renderProfileAvatar()
         tvProfileName.text = store.displayName
         tvProfileUsername.text = "${store.emojiStatus} @${store.username}  •  ID: ${store.userId}"
+        // Style settings rows as premium grouped rounded cards
+        val rowIds = listOf(
+            R.id.rowSettingNetwork, R.id.rowSettingDevices, R.id.rowSettingAccount,
+            R.id.rowSettingPrivacy, R.id.rowSettingLists, R.id.rowSettingChats,
+            R.id.rowSettingNotifications, R.id.rowSettingStorage, R.id.rowSettingBattery,
+            R.id.rowSettingUpdates
+        )
+        rowIds.forEach { rid ->
+            findViewById<View?>(rid)?.let { row ->
+                row.setBackgroundResource(R.drawable.bg_input_bar)
+                row.backgroundTintList = ColorStateList.valueOf(android.graphics.Color.parseColor("#162026"))
+                (row.layoutParams as? android.view.ViewGroup.MarginLayoutParams)?.let { lp ->
+                    lp.bottomMargin = 10
+                    row.layoutParams = lp
+                }
+            }
+        }
         tvProfileUsername.setOnClickListener {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("AM Air sms ID", "@${store.username} | ID: ${store.userId}"))
@@ -1395,12 +1516,14 @@ class MainActivity : AppCompatActivity() {
             setPadding(48, 32, 48, 16)
         }
         AlertDialog.Builder(this)
-            .setTitle("Update status & emoji")
+            .setTitle("Edit Bio & Emoji Status")
             .setView(input)
             .setPositiveButton(R.string.save) { _, _ ->
                 store.aboutStatus = input.text?.toString().orEmpty()
                 tvProfileStatusBubble.text = "${store.emojiStatus} ${store.aboutStatus}"
+                tvProfileBioBody.text = store.aboutStatus
                 tvMyStatusText.text = "${store.emojiStatus} ${store.aboutStatus}"
+                lifecycleScope.launch { relayService?.syncMyBioOnlineOnly() }
             }
             .setNeutralButton("Emoji") { _, _ ->
                 AlertDialog.Builder(this)
@@ -1408,6 +1531,7 @@ class MainActivity : AppCompatActivity() {
                     .setItems(emojis) { _, idx ->
                         store.emojiStatus = emojis[idx]
                         tvProfileStatusBubble.text = "${store.emojiStatus} ${store.aboutStatus}"
+                        lifecycleScope.launch { relayService?.syncMyBioOnlineOnly() }
                         renderNotesStrip(store.getActiveNotes())
                     }
                     .show()
@@ -1676,24 +1800,45 @@ class MainActivity : AppCompatActivity() {
             ).show()
             return
         }
-        val options = arrayOf(
-            "✍ Add Note (24h floating bubble)",
-            "📷 Add Photo Story (24h)",
-            "🎨 Add Text Story (24h)",
-            "View / Edit Bio & Emoji Status"
-        )
+        val dialog = com.google.android.material.bottomsheet.BottomSheetDialog(this)
+        val sheetView = LayoutInflater.from(this).inflate(R.layout.sheet_note_or_story, null)
+        sheetView.findViewById<View>(R.id.cardSheetNote).setOnClickListener {
+            performHapticClockTick(it)
+            dialog.dismiss()
+            noteComposerLauncher.launch(Intent(this, NoteComposerActivity::class.java))
+        }
+        sheetView.findViewById<View>(R.id.cardSheetStory).setOnClickListener {
+            performHapticClockTick(it)
+            dialog.dismiss()
+            storyComposerLauncher.launch(Intent(this, StoryComposerActivity::class.java))
+        }
+        dialog.setContentView(sheetView)
+        dialog.show()
+    }
+
+    private fun showPeerNoteViewCard(peer: Peer, note: NoteEntry) {
+        val musicLine = if (note.musicTitle.isNotBlank()) {
+            "\n\n♪ ${note.musicTitle}${if (note.musicArtist.isNotBlank()) " • ${note.musicArtist}" else ""}"
+        } else ""
+        val replyInput = EditText(this).apply {
+            hint = "Reply to ${peer.displayTitle()}'s note…"
+            setPadding(48, 24, 48, 12)
+        }
         AlertDialog.Builder(this)
-            .setTitle("Your story & Note")
-            .setItems(options) { _, idx ->
-                when (idx) {
-                    0 -> showMyNoteDialog()
-                    1 -> storyPhotoLauncher.launch(
-                        androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                    )
-                    2 -> showPostTextStoryDialog()
-                    3 -> showEditStatusDialog()
+            .setTitle("💭 ${peer.displayTitle()}'s Note")
+            .setMessage("${note.text}$musicLine")
+            .setView(replyInput)
+            .setPositiveButton("Send Reply") { _, _ ->
+                val txt = replyInput.text?.toString()?.trim().orEmpty()
+                if (txt.isNotEmpty()) {
+                    lifecycleScope.launch {
+                        relayService?.sendText(peer.canonicalConversationKey(), "Note reply: $txt")
+                    }
+                    openChat(peer)
                 }
             }
+            .setNeutralButton("Open Chat") { _, _ -> openChat(peer) }
+            .setNegativeButton("Close", null)
             .show()
     }
 
@@ -1905,7 +2050,12 @@ class MainActivity : AppCompatActivity() {
             acceptedMatches + exactHidden
         }
 
-        peerAdapter.submitList(filtered)
+        val online = isCurrentlyOnline()
+        updateCommunityCard()
+        val storiesByKey = if (online) {
+            store.getActiveStories().filterNot { it.isMine }.associateBy { it.peerKey }
+        } else emptyMap()
+        peerAdapter.submitList(filtered, online = online, storiesByKey = storiesByKey)
         layoutEmptyPeers.visibility = if (filtered.isEmpty()) View.VISIBLE else View.GONE
         rvPeers.visibility = if (filtered.isEmpty()) View.GONE else View.VISIBLE
     }
@@ -1997,12 +2147,14 @@ class MainActivity : AppCompatActivity() {
         viewContactInfoDot.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, dotColor))
 
         tvContactInfoName.text = peer.displayTitle()
+        // Strict Telegram-style privacy: show ONLY @username (and bio/User ID) — NEVER Gmail or phone!
         val handleParts = buildList {
             if (peer.username.isNotBlank()) add("@${peer.username}")
-            if (peer.email.isNotBlank()) add(peer.email)
-            if (isEmpty()) add("ID: ${peer.id}")
+            if (peer.userId.isNotBlank()) add("ID: ${peer.userId}")
+            if (isEmpty()) add("ID: ${peer.id.take(8)}")
         }
-        tvContactInfoHandle.text = handleParts.joinToString(" • ")
+        val bioLine = peer.bio.takeIf { it.isNotBlank() }?.let { "\n$it" }.orEmpty()
+        tvContactInfoHandle.text = handleParts.joinToString(" • ") + bioLine
         tvContactInfoRoute.text = when (peer.route) {
             RouteMode.ONLINE -> "🟢 Online (Internet)"
             RouteMode.LAN -> "🔵 Local Router / LAN"

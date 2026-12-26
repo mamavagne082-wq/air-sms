@@ -38,6 +38,7 @@ class StoryViewerActivity : AppCompatActivity() {
     private lateinit var ivImage: ImageView
     private lateinit var tvText: TextView
     private lateinit var tvAuthor: TextView
+    private lateinit var tvMusicBadge: TextView
     private lateinit var pbProgress: ProgressBar
     private lateinit var etReply: EditText
     private lateinit var layoutReplyBar: View
@@ -51,6 +52,7 @@ class StoryViewerActivity : AppCompatActivity() {
         ivImage = findViewById(R.id.ivStoryImage)
         tvText = findViewById(R.id.tvStoryText)
         tvAuthor = findViewById(R.id.tvStoryAuthor)
+        tvMusicBadge = findViewById(R.id.tvStoryMusicBadge)
         pbProgress = findViewById(R.id.pbStoryProgress)
         etReply = findViewById(R.id.etStoryReply)
         layoutReplyBar = findViewById(R.id.layoutStoryReplyBar)
@@ -118,6 +120,12 @@ class StoryViewerActivity : AppCompatActivity() {
     private fun showStory() {
         val story = stories.getOrNull(currentIndex) ?: run { finish(); return }
         tvAuthor.text = if (story.isMine) "My Story" else story.authorName
+        if (story.musicTitle.isNotBlank()) {
+            tvMusicBadge.visibility = View.VISIBLE
+            tvMusicBadge.text = "♪ ${story.musicTitle}${if (story.musicArtist.isNotBlank()) " • ${story.musicArtist}" else ""}"
+        } else {
+            tvMusicBadge.visibility = View.GONE
+        }
         layoutReplyBar.visibility = if (story.isMine) View.GONE else View.VISIBLE
 
         val bg = runCatching { Color.parseColor(story.bgColorHex) }.getOrDefault(Color.parseColor("#103529"))

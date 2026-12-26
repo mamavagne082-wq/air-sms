@@ -41,7 +41,12 @@ enum class PacketType {
     STORY_SYNC,
     LOCATION,
     CONTACT_CARD,
-    SOS_BROADCAST
+    SOS_BROADCAST,
+    PROFILE_SYNC,
+    COMMUNITY_MSG,
+    COMMUNITY_POLL,
+    COMMUNITY_POLL_VOTE,
+    COMMUNITY_VOICE_SIGNAL
 }
 
 enum class AppTheme(val id: String, val label: String) {
@@ -65,7 +70,10 @@ data class NoteEntry(
     val text: String,
     val createdAt: Long = System.currentTimeMillis(),
     val avatarPath: String = "",
-    val isMine: Boolean = false
+    val isMine: Boolean = false,
+    val musicTitle: String = "",
+    val musicArtist: String = "",
+    val musicUri: String = ""
 ) {
     fun isExpired(): Boolean = System.currentTimeMillis() - createdAt > EXPIRY_MS
 
@@ -79,6 +87,9 @@ data class NoteEntry(
         put("createdAt", createdAt)
         put("avatarPath", avatarPath)
         put("isMine", isMine)
+        if (musicTitle.isNotEmpty()) put("musicTitle", musicTitle)
+        if (musicArtist.isNotEmpty()) put("musicArtist", musicArtist)
+        if (musicUri.isNotEmpty()) put("musicUri", musicUri)
     }
 
     companion object {
@@ -93,7 +104,10 @@ data class NoteEntry(
                 text = o.optString("text", ""),
                 createdAt = o.optLong("createdAt", System.currentTimeMillis()),
                 avatarPath = o.optString("avatarPath", ""),
-                isMine = o.optBoolean("isMine", false)
+                isMine = o.optBoolean("isMine", false),
+                musicTitle = o.optString("musicTitle", ""),
+                musicArtist = o.optString("musicArtist", ""),
+                musicUri = o.optString("musicUri", "")
             )
         }.getOrNull()
     }
@@ -108,7 +122,10 @@ data class StoryEntry(
     val bgColorHex: String = "#103529",
     val imagePath: String = "",
     val createdAt: Long = System.currentTimeMillis(),
-    val isMine: Boolean = false
+    val isMine: Boolean = false,
+    val musicTitle: String = "",
+    val musicArtist: String = "",
+    val fontStyle: String = "bold"
 ) {
     fun isExpired(): Boolean = System.currentTimeMillis() - createdAt > EXPIRY_MS
 
@@ -122,6 +139,9 @@ data class StoryEntry(
         put("imagePath", imagePath)
         put("createdAt", createdAt)
         put("isMine", isMine)
+        if (musicTitle.isNotEmpty()) put("musicTitle", musicTitle)
+        if (musicArtist.isNotEmpty()) put("musicArtist", musicArtist)
+        if (fontStyle.isNotEmpty()) put("fontStyle", fontStyle)
     }
 
     companion object {
@@ -136,7 +156,99 @@ data class StoryEntry(
                 bgColorHex = o.optString("bgColorHex", "#103529"),
                 imagePath = o.optString("imagePath", ""),
                 createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                isMine = o.optBoolean("isMine", false)
+                isMine = o.optBoolean("isMine", false),
+                musicTitle = o.optString("musicTitle", ""),
+                musicArtist = o.optString("musicArtist", ""),
+                fontStyle = o.optString("fontStyle", "bold")
+            )
+        }.getOrNull()
+    }
+}
+
+enum class CommunitySubRoom(val id: String, val label: String) {
+    GENERAL("general", "General"),
+    TECH("tech", "Tech & Gaming"),
+    HELP("help", "Help & Support"),
+    ANNOUNCEMENTS("announcements", "Announcements");
+
+    companion object {
+        fun fromId(id: String?): CommunitySubRoom =
+            values().firstOrNull { it.id == id } ?: GENERAL
+    }
+}
+
+data class CommunityMessage(
+    val id: String = UUID.randomUUID().toString(),
+    val roomId: String = CommunitySubRoom.GENERAL.id,
+    val senderPeerKey: String,
+    val senderDeviceId: String,
+    val senderAlias: String,
+    val senderUsername: String,
+    val senderUserId: String = "",
+    val senderRole: String = "", // "ADMIN", "MOD", or ""
+    val text: String,
+    val timestamp: Long = System.currentTimeMillis(),
+    val isMine: Boolean = false,
+    val reaction: String = "",
+    val replyPreview: String = "",
+    val isPoll: Boolean = false,
+    val pollOptions: List<String> = emptyList(),
+    val pollVotes: Map<String, Int> = emptyMap(), // voter canonicalPeerKey -> optionIndex
+    val deleted: Boolean = false
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("roomId", roomId)
+        put("senderPeerKey", senderPeerKey)
+        put("senderDeviceId", senderDeviceId)
+        put("senderAlias", senderAlias)
+        put("senderUsername", senderUsername)
+        put("senderUserId", senderUserId)
+        put("senderRole", senderRole)
+        put("text", text)
+        put("ts", timestamp)
+        put("isMine", isMine)
+        if (reaction.isNotEmpty()) put("reaction", reaction)
+        if (replyPreview.isNotEmpty()) put("replyPreview", replyPreview)
+        if (isPoll) {
+            put("isPoll", true)
+            put("pollOptions", org.json.JSONArray(pollOptions))
+            val vObj = JSONObject()
+            pollVotes.forEach { (k, v) -> vObj.put(k, v) }
+            put("pollVotes", vObj)
+        }
+        if (deleted) put("deleted", true)
+    }
+
+    companion object {
+        const val GROUP_ID = "community_global"
+        fun fromJson(o: JSONObject): CommunityMessage? = runCatching {
+            val opts = mutableListOf<String>()
+            o.optJSONArray("pollOptions")?.let { arr ->
+                for (i in 0 until arr.length()) opts.add(arr.getString(i))
+            }
+            val votes = mutableMapOf<String, Int>()
+            o.optJSONObject("pollVotes")?.let { vo ->
+                vo.keys().forEach { k -> votes[k] = vo.optInt(k, 0) }
+            }
+            CommunityMessage(
+                id = o.getString("id"),
+                roomId = o.optString("roomId", CommunitySubRoom.GENERAL.id),
+                senderPeerKey = o.optString("senderPeerKey", ""),
+                senderDeviceId = o.optString("senderDeviceId", ""),
+                senderAlias = o.optString("senderAlias", "Member"),
+                senderUsername = o.optString("senderUsername", ""),
+                senderUserId = o.optString("senderUserId", ""),
+                senderRole = o.optString("senderRole", ""),
+                text = o.optString("text", ""),
+                timestamp = o.optLong("ts", System.currentTimeMillis()),
+                isMine = o.optBoolean("isMine", false),
+                reaction = o.optString("reaction", ""),
+                replyPreview = o.optString("replyPreview", ""),
+                isPoll = o.optBoolean("isPoll", false),
+                pollOptions = opts,
+                pollVotes = votes,
+                deleted = o.optBoolean("deleted", false)
             )
         }.getOrNull()
     }
@@ -175,7 +287,7 @@ data class HybridPacket(
         obj.put("type", type.name)
         if (senderName.isNotEmpty()) obj.put("senderName", senderName)
         if (senderUsername.isNotEmpty()) obj.put("senderUsername", senderUsername)
-        if (senderEmail.isNotEmpty()) obj.put("senderEmail", senderEmail)
+        // Strict Telegram-style privacy: NEVER transmit senderEmail over the wire
         if (senderUserId.isNotEmpty()) obj.put("senderUserId", senderUserId)
         if (senderPublicKey.isNotEmpty()) obj.put("senderPublicKey", senderPublicKey)
         if (mimeType.isNotEmpty()) obj.put("mimeType", mimeType)
@@ -238,6 +350,7 @@ data class Peer(
     val lastMessageTime: Long = 0L,
     val lastMessageOutgoing: Boolean = false,
     val lastMessageDelivered: Boolean = false,
+    val lastMessageStatus: MessageStatus = if (lastMessageDelivered) MessageStatus.DELIVERED else MessageStatus.SENT,
     val isFavorite: Boolean = false,
     val isGroup: Boolean = false,
     val isAccepted: Boolean = false,
@@ -286,7 +399,7 @@ data class FriendRequestEntry(
         put("userId", userId)
         put("name", name)
         put("username", username)
-        put("email", email)
+        // Privacy: omit email from serialized peer-facing request entries
         put("avatarPath", avatarPath)
         put("ts", timestamp)
         put("isIncoming", isIncoming)

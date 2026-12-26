@@ -15,7 +15,7 @@ object QrHelper {
         deviceId: String,
         username: String,
         displayName: String,
-        email: String,
+        @Suppress("UNUSED_PARAMETER") email: String = "",
         userId: String = ""
     ): String = JSONObject().apply {
         put("proto", "AM_AIR_SMS_QR_V1")
@@ -23,7 +23,7 @@ object QrHelper {
         put("userId", userId)
         put("username", username)
         put("name", displayName)
-        put("email", email)
+        // Strict privacy: NEVER include Gmail/email or phone in peer-facing QR payload
     }.toString()
 
     fun parseUserQrPayload(raw: String): Peer? {
@@ -36,7 +36,6 @@ object QrHelper {
                 name = obj.optString("name", id.take(8)),
                 username = obj.optString("username", ""),
                 userId = obj.optString("userId", ""),
-                email = obj.optString("email", ""),
                 lastSeen = System.currentTimeMillis(),
                 isAccepted = false
             )

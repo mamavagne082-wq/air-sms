@@ -90,7 +90,6 @@ class AutoRoutingEngine(
             type = type,
             senderName = localDisplayName(),
             senderUsername = localUsername(),
-            senderEmail = localEmail(),
             senderUserId = localUserId(),
             senderPublicKey = localPublicKey,
             mimeType = mimeType,
@@ -151,7 +150,6 @@ class AutoRoutingEngine(
             type = type,
             senderName = localDisplayName(),
             senderUsername = localUsername(),
-            senderEmail = localEmail(),
             senderUserId = localUserId(),
             senderPublicKey = localPublicKey,
             mimeType = mimeType,
@@ -457,11 +455,15 @@ class AutoRoutingEngine(
                 onBlindRelayPacket(packet.nextHop())
             }
         } else {
-            // BLIND RELAY: Never buffer Notes/Stories/Typing/Ephemeral events on relay phones!
+            // BLIND RELAY: Never buffer Notes/Stories/Typing/Community/Ephemeral events on relay phones!
             if (packet.type == PacketType.NOTE_SYNC ||
                 packet.type == PacketType.STORY_SYNC ||
                 packet.type == PacketType.TYPING ||
-                packet.type == PacketType.READ_RECEIPT
+                packet.type == PacketType.READ_RECEIPT ||
+                packet.type == PacketType.COMMUNITY_MSG ||
+                packet.type == PacketType.COMMUNITY_POLL ||
+                packet.type == PacketType.COMMUNITY_POLL_VOTE ||
+                packet.type == PacketType.COMMUNITY_VOICE_SIGNAL
             ) {
                 return
             }

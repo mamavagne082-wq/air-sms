@@ -95,6 +95,24 @@
             android:exported="false"
             android:theme="@style/Theme.AirHybrid.Obsidian" />
 
+        <activity
+            android:name=".NoteComposerActivity"
+            android:exported="false"
+            android:theme="@style/Theme.AirHybrid.Obsidian"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".StoryComposerActivity"
+            android:exported="false"
+            android:theme="@style/Theme.AirHybrid.Obsidian"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".CommunityActivity"
+            android:exported="false"
+            android:theme="@style/Theme.AirHybrid.Midnight"
+            android:windowSoftInputMode="adjustResize" />
+
         <service
             android:name=".service.RelayService"
             android:enabled="true"

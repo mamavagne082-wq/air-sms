@@ -273,6 +273,117 @@ class AppStore private constructor(context: Context) {
         saveStories(remaining)
     }
 
+    // --- Opt-In Global Community ("AM Air Community" — strictly Online-only) ---
+
+    var isCommunityMember: Boolean
+        get() = prefs.getBoolean(KEY_COMMUNITY_MEMBER, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_COMMUNITY_MEMBER, value).apply()
+            sharedCommunityMemberFlow.value = value
+        }
+
+    var communityAlias: String
+        get() = prefs.getString(KEY_COMMUNITY_ALIAS, "").orEmpty()
+        set(value) {
+            prefs.edit().putString(KEY_COMMUNITY_ALIAS, value.trim().take(28)).apply()
+        }
+
+    var isCommunityMuted: Boolean
+        get() = prefs.getBoolean(KEY_COMMUNITY_MUTED, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_COMMUNITY_MUTED, value).apply()
+        }
+
+    var isCommunityAdmin: Boolean
+        get() = prefs.getBoolean(KEY_COMMUNITY_ADMIN, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_COMMUNITY_ADMIN, value).apply()
+        }
+
+    var communitySlowModeSec: Int
+        get() = prefs.getInt(KEY_COMMUNITY_SLOW_MODE, 0)
+        set(value) {
+            prefs.edit().putInt(KEY_COMMUNITY_SLOW_MODE, value.coerceAtLeast(0)).apply()
+        }
+
+    var communityRetentionHours: Int
+        get() = prefs.getInt(KEY_COMMUNITY_RETENTION_H, 168) // 7 days default
+        set(value) {
+            prefs.edit().putInt(KEY_COMMUNITY_RETENTION_H, value.coerceAtLeast(24)).apply()
+        }
+
+    val communityMemberFlow: StateFlow<Boolean> = sharedCommunityMemberFlow.asStateFlow()
+    val communityMessagesFlow: StateFlow<List<CommunityMessage>> = sharedCommunityMsgsFlow.asStateFlow()
+
+    @Synchronized
+    fun getCommunityMessages(): List<CommunityMessage> {
+        val raw = prefs.getString(KEY_COMMUNITY_MSGS, null) ?: return emptyList()
+        val cutoff = System.currentTimeMillis() - (communityRetentionHours * 3600_000L)
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    CommunityMessage.fromJson(arr.getJSONObject(i))?.let {
+                        if (it.timestamp >= cutoff) add(it)
+                    }
+                }
+            }.distinctBy { it.id }.sortedBy { it.timestamp }
+        }.getOrDefault(emptyList())
+    }
+
+    @Synchronized
+    fun addCommunityMessage(msg: CommunityMessage) {
+        if (!isCommunityMember && !msg.isMine) return
+        val list = getCommunityMessages().toMutableList()
+        val idx = list.indexOfFirst { it.id == msg.id }
+        if (idx >= 0) list[idx] = msg else list.add(msg)
+        saveCommunityMessages(list.takeLast(300))
+    }
+
+    @Synchronized
+    fun voteCommunityPoll(pollMsgId: String, voterKey: String, optionIndex: Int) {
+        val list = getCommunityMessages().map { m ->
+            if (m.id == pollMsgId && m.isPoll && optionIndex in m.pollOptions.indices) {
+                val nextVotes = m.pollVotes.toMutableMap().apply { put(voterKey, optionIndex) }
+                m.copy(pollVotes = nextVotes)
+            } else m
+        }
+        saveCommunityMessages(list)
+    }
+
+    @Synchronized
+    fun reactCommunityMessage(msgId: String, emoji: String) {
+        val list = getCommunityMessages().map {
+            if (it.id == msgId && !it.deleted) it.copy(reaction = emoji.take(8)) else it
+        }
+        saveCommunityMessages(list)
+    }
+
+    @Synchronized
+    fun deleteCommunityMessage(msgId: String) {
+        val list = getCommunityMessages().map {
+            if (it.id == msgId) it.copy(text = "Message removed by moderator", deleted = true, isPoll = false) else it
+        }
+        saveCommunityMessages(list)
+    }
+
+    @Synchronized
+    fun leaveCommunity(clearHistory: Boolean) {
+        isCommunityMember = false
+        communityAlias = ""
+        if (clearHistory) {
+            prefs.edit().remove(KEY_COMMUNITY_MSGS).apply()
+            sharedCommunityMsgsFlow.value = emptyList()
+        }
+    }
+
+    private fun saveCommunityMessages(list: List<CommunityMessage>) {
+        val arr = JSONArray()
+        list.forEach { arr.put(it.toJson()) }
+        prefs.edit().putString(KEY_COMMUNITY_MSGS, arr.toString()).apply()
+        sharedCommunityMsgsFlow.value = list
+    }
+
     private fun saveStories(list: List<StoryEntry>) {
         val arr = JSONArray()
         list.take(50).forEach { arr.put(it.toJson()) }
@@ -646,7 +757,8 @@ class AppStore private constructor(context: Context) {
                         lastMessagePreview = formatPreview(lastMsg),
                         lastMessageTime = lastMsg.timestamp,
                         lastMessageOutgoing = lastMsg.isOutgoing,
-                        lastMessageDelivered = lastMsg.delivered
+                        lastMessageDelivered = lastMsg.delivered,
+                        lastMessageStatus = lastMsg.deliveryStatus
                     )
                 }
             }
@@ -720,6 +832,8 @@ class AppStore private constructor(context: Context) {
         sharedOutgoingReqFlow.value = readRequestArray(KEY_OUTGOING_REQUESTS)
         sharedNotesFlow.value = getActiveNotes()
         sharedStoriesFlow.value = getActiveStories()
+        sharedCommunityMemberFlow.value = isCommunityMember
+        sharedCommunityMsgsFlow.value = if (isCommunityMember) getCommunityMessages() else emptyList()
     }
 
     @Synchronized
@@ -845,6 +959,16 @@ class AppStore private constructor(context: Context) {
                         lastMessageTime = obj.optLong("lastMsgTime", 0L),
                         lastMessageOutgoing = obj.optBoolean("lastOut", false),
                         lastMessageDelivered = obj.optBoolean("lastDeliv", false),
+                        lastMessageStatus = runCatching {
+                            MessageStatus.valueOf(
+                                obj.optString(
+                                    "lastStatus",
+                                    if (obj.optBoolean("lastDeliv", false)) "DELIVERED" else "SENT"
+                                )
+                            )
+                        }.getOrDefault(
+                            if (obj.optBoolean("lastDeliv", false)) MessageStatus.DELIVERED else MessageStatus.SENT
+                        ),
                         isFavorite = obj.optBoolean("fav", false),
                         isGroup = obj.optBoolean("group", false),
                         isAccepted = obj.optBoolean("accepted", prefKey == KEY_PEERS),
@@ -977,6 +1101,8 @@ class AppStore private constructor(context: Context) {
                 update.lastMessageOutgoing else base.lastMessageOutgoing,
             lastMessageDelivered = if (update.lastMessageTime >= base.lastMessageTime && update.lastMessageTime > 0L)
                 update.lastMessageDelivered else base.lastMessageDelivered,
+            lastMessageStatus = if (update.lastMessageTime >= base.lastMessageTime && update.lastMessageTime > 0L)
+                update.lastMessageStatus else base.lastMessageStatus,
             isFavorite = base.isFavorite || update.isFavorite,
             isGroup = base.isGroup || update.isGroup,
             isAccepted = forceAccepted || base.isAccepted || update.isAccepted,
@@ -1076,13 +1202,20 @@ class AppStore private constructor(context: Context) {
         val peers = readPeerArray(KEY_PEERS).map { p ->
             if (p.canonicalConversationKey() == convKey) {
                 if (last == null) {
-                    p.copy(lastMessagePreview = "", lastMessageTime = 0L, lastMessageOutgoing = false, lastMessageDelivered = false)
+                    p.copy(
+                        lastMessagePreview = "",
+                        lastMessageTime = 0L,
+                        lastMessageOutgoing = false,
+                        lastMessageDelivered = false,
+                        lastMessageStatus = MessageStatus.SENT
+                    )
                 } else {
                     p.copy(
                         lastMessagePreview = formatPreview(last),
                         lastMessageTime = last.timestamp,
                         lastMessageOutgoing = last.isOutgoing,
-                        lastMessageDelivered = last.delivered
+                        lastMessageDelivered = last.delivered,
+                        lastMessageStatus = last.deliveryStatus
                     )
                 }
             } else p
@@ -1207,6 +1340,7 @@ class AppStore private constructor(context: Context) {
                 put("lastMsgTime", p.lastMessageTime)
                 put("lastOut", p.lastMessageOutgoing)
                 put("lastDeliv", p.lastMessageDelivered)
+                put("lastStatus", p.lastMessageStatus.name)
                 put("fav", p.isFavorite)
                 put("group", p.isGroup)
                 put("accepted", p.isAccepted)
@@ -1290,6 +1424,7 @@ class AppStore private constructor(context: Context) {
                     lastMessageTime = last.timestamp,
                     lastMessageOutgoing = last.isOutgoing,
                     lastMessageDelivered = last.delivered,
+                    lastMessageStatus = last.deliveryStatus,
                     lastSeen = maxOf(p.lastSeen, stored.timestamp),
                     route = stored.routeMode
                 )
@@ -1522,10 +1657,19 @@ class AppStore private constructor(context: Context) {
         private const val KEY_BLOCK_SCREENSHOTS = "block_screenshots"
         private const val KEY_NOTES = "notes_24h"
         private const val KEY_STORIES = "stories_24h"
+        private const val KEY_COMMUNITY_MEMBER = "community_is_member"
+        private const val KEY_COMMUNITY_ALIAS = "community_alias"
+        private const val KEY_COMMUNITY_MUTED = "community_muted"
+        private const val KEY_COMMUNITY_ADMIN = "community_is_admin"
+        private const val KEY_COMMUNITY_SLOW_MODE = "community_slow_mode_sec"
+        private const val KEY_COMMUNITY_RETENTION_H = "community_retention_h"
+        private const val KEY_COMMUNITY_MSGS = "community_global_msgs"
         const val SAVED_MESSAGES_KEY = "saved_messages"
 
         private val sharedNotesFlow = MutableStateFlow<List<NoteEntry>>(emptyList())
         private val sharedStoriesFlow = MutableStateFlow<List<StoryEntry>>(emptyList())
+        private val sharedCommunityMemberFlow = MutableStateFlow(false)
+        private val sharedCommunityMsgsFlow = MutableStateFlow<List<CommunityMessage>>(emptyList())
 
         fun getInstance(context: Context): AppStore {
             return instance ?: synchronized(this) {

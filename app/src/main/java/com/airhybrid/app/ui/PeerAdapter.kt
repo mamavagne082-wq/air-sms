@@ -11,6 +11,7 @@ import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.RecyclerView
 import com.airhybrid.app.R
 import com.airhybrid.app.core.Peer
+import com.airhybrid.app.core.StoryEntry
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -18,14 +19,23 @@ import java.util.Locale
 
 class PeerAdapter(
     private val onClick: (Peer) -> Unit,
-    private val onLongClick: (Peer) -> Unit
+    private val onLongClick: (Peer) -> Unit,
+    private val onAvatarClick: (Peer) -> Unit = onClick
 ) : RecyclerView.Adapter<PeerAdapter.PeerViewHolder>() {
 
     private val items = mutableListOf<Peer>()
+    private var onlineStoriesByKey: Map<String, StoryEntry> = emptyMap()
+    private var isOnlineNow: Boolean = false
     private val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
     private val dateFormat = SimpleDateFormat("MM/dd/yy", Locale.getDefault())
 
-    fun submitList(peers: List<Peer>) {
+    fun submitList(
+        peers: List<Peer>,
+        online: Boolean = false,
+        storiesByKey: Map<String, StoryEntry> = emptyMap()
+    ) {
+        isOnlineNow = online
+        onlineStoriesByKey = if (online) storiesByKey else emptyMap()
         items.clear()
         items.addAll(peers)
         notifyDataSetChanged()
@@ -44,6 +54,8 @@ class PeerAdapter(
     override fun getItemCount(): Int = items.size
 
     inner class PeerViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
+        private val avatarTapWrap: View = itemView.findViewById(R.id.layoutPeerAvatarTap)
+        private val storyRing: View = itemView.findViewById(R.id.viewPeerStoryRing)
         private val avatar: TextView = itemView.findViewById(R.id.tvPeerAvatar)
         private val ivAvatar: ImageView = itemView.findViewById(R.id.ivPeerAvatar)
         private val name: TextView = itemView.findViewById(R.id.tvPeerName)
@@ -57,7 +69,11 @@ class PeerAdapter(
             val ctx = itemView.context
             val displayName = peer.displayTitle()
             avatar.text = displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
-            name.text = displayName
+            name.text = if (peer.emojiStatus.isNotBlank()) "$displayName ${peer.emojiStatus}" else displayName
+
+            val convKey = peer.canonicalConversationKey()
+            val hasStory = isOnlineNow && onlineStoriesByKey.containsKey(convKey)
+            storyRing.visibility = if (hasStory) View.VISIBLE else View.GONE
 
             // Render synced peer DP photo if available
             val avatarFile = peer.avatarPath.takeIf { it.isNotBlank() }?.let { File(it) }
@@ -86,19 +102,21 @@ class PeerAdapter(
                 else dateFormat.format(Date(ts))
             } else ""
 
+            // Single source of truth tick icon (exact match with ChatScreen!)
             val showTick = peer.lastMessageOutgoing && peer.lastMessagePreview.isNotBlank() && !peer.isBlocked
-            tick.visibility = if (showTick) View.VISIBLE else View.GONE
-            if (showTick) {
-                val tickColor = if (peer.lastMessageDelivered) R.color.wa_blue_tick else R.color.wa_text_secondary
-                tick.imageTintList = ColorStateList.valueOf(ContextCompat.getColor(ctx, tickColor))
-            }
+            MessageStatusTickHelper.bindTick(
+                imageView = tick,
+                status = peer.lastMessageStatus,
+                isVisible = showTick
+            )
 
+            // Strict privacy: NEVER display Gmail/email in peer list subtitle
             subtitle.text = when {
                 peer.isBlocked -> "Blocked"
-                !peer.isAccepted -> "Tap to add contact"
+                !peer.isAccepted -> "Tap to send request"
                 peer.lastMessagePreview.isNotBlank() -> peer.lastMessagePreview
                 peer.username.isNotBlank() -> "@${peer.username}"
-                peer.email.isNotBlank() -> peer.email
+                peer.userId.isNotBlank() -> "ID: ${peer.userId}"
                 else -> "Tap to chat"
             }
 
@@ -112,6 +130,8 @@ class PeerAdapter(
             }
 
             itemView.alpha = if (peer.isBlocked) 0.55f else 1.0f
+            // Messenger-style split tap: Avatar -> Story/Note (when Online), Name/Row -> Direct Chat
+            avatarTapWrap.setOnClickListener { onAvatarClick(peer) }
             itemView.setOnClickListener { onClick(peer) }
             itemView.setOnLongClickListener {
                 onLongClick(peer)

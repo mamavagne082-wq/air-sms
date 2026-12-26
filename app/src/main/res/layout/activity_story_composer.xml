@@ -1,0 +1,148 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/rootStoryComposer"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#0F172A">
+
+    <ImageView
+        android:id="@+id/ivStoryCompImage"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:contentDescription="Story preview"
+        android:scaleType="centerCrop"
+        android:visibility="gone" />
+
+    <!-- Editable center text -->
+    <EditText
+        android:id="@+id/etStoryCompText"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:layout_marginHorizontal="28dp"
+        android:background="@null"
+        android:gravity="center"
+        android:hint="Tap to type…"
+        android:inputType="textMultiLine|textCapSentences"
+        android:maxLength="220"
+        android:shadowColor="#99000000"
+        android:shadowRadius="8"
+        android:textColor="@color/white"
+        android:textColorHint="#B3FFFFFF"
+        android:textSize="28sp"
+        android:textStyle="bold" />
+
+    <!-- Sleek Music Sticker preview -->
+    <TextView
+        android:id="@+id/tvStoryCompMusicSticker"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center_horizontal|top"
+        android:layout_marginTop="96dp"
+        android:background="@drawable/bg_call_controls"
+        android:paddingHorizontal="16dp"
+        android:paddingVertical="7dp"
+        android:textColor="@color/white"
+        android:textSize="13sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
+    <!-- Top bar: Close + floating tools (Aa, Music, Color) -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="64dp"
+        android:layout_gravity="top"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="14dp"
+        android:paddingTop="8dp">
+
+        <ImageButton
+            android:id="@+id/btnStoryCompClose"
+            android:layout_width="42dp"
+            android:layout_height="42dp"
+            android:background="@drawable/bg_call_controls"
+            android:contentDescription="Close"
+            android:padding="10dp"
+            android:src="@drawable/ic_close"
+            app:tint="@color/white" />
+
+        <View
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1" />
+
+        <TextView
+            android:id="@+id/btnStoryFont"
+            android:layout_width="42dp"
+            android:layout_height="42dp"
+            android:layout_marginEnd="8dp"
+            android:background="@drawable/bg_call_controls"
+            android:gravity="center"
+            android:text="Aa"
+            android:textColor="@color/white"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnStoryMusic"
+            android:layout_width="42dp"
+            android:layout_height="42dp"
+            android:layout_marginEnd="8dp"
+            android:background="@drawable/bg_call_controls"
+            android:gravity="center"
+            android:text="🎵"
+            android:textSize="16sp" />
+
+        <TextView
+            android:id="@+id/btnStoryColor"
+            android:layout_width="42dp"
+            android:layout_height="42dp"
+            android:background="@drawable/bg_call_controls"
+            android:gravity="center"
+            android:text="🎨"
+            android:textSize="16sp" />
+    </LinearLayout>
+
+    <!-- Bottom bar: Photo / Text toggle + prominent Share to Story -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="16dp"
+        android:paddingBottom="28dp">
+
+        <TextView
+            android:id="@+id/btnStoryPickPhoto"
+            android:layout_width="wrap_content"
+            android:layout_height="46dp"
+            android:background="@drawable/bg_call_controls"
+            android:gravity="center"
+            android:paddingHorizontal="16dp"
+            android:text="📷 Photo"
+            android:textColor="@color/white"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <View
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1" />
+
+        <TextView
+            android:id="@+id/btnStoryPublish"
+            android:layout_width="wrap_content"
+            android:layout_height="46dp"
+            android:background="@drawable/bg_chip_active"
+            android:backgroundTint="#25D366"
+            android:gravity="center"
+            android:paddingHorizontal="24dp"
+            android:text="Share to Story"
+            android:textColor="#0B141A"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+</FrameLayout>

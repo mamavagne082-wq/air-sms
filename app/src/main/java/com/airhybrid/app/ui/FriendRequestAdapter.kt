@@ -66,10 +66,10 @@ class FriendRequestAdapter(
                 tvAvatar.visibility = View.VISIBLE
             }
 
+            // Strict Telegram-style privacy: show ONLY @username and User ID (never Gmail/phone)
             val metaParts = buildList {
                 if (entry.username.isNotBlank()) add("@${entry.username}")
                 if (entry.userId.isNotBlank()) add("ID: ${entry.userId}")
-                else if (entry.email.isNotBlank()) add(entry.email)
                 if (!isIncomingList) add("Pending")
             }
             tvSubtitle.text = metaParts.joinToString(" • ").ifBlank { "ID: ${entry.peerId.take(8)}" }

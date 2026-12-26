@@ -581,6 +581,45 @@ class RelayService : Service() {
         return sentAny
     }
 
+    suspend fun syncMyBioOnlineOnly() {
+        val payload = org.json.JSONObject().apply {
+            put("bio", store.aboutStatus)
+            put("emojiStatus", store.emojiStatus)
+            put("accentHex", store.accentBubbleHex)
+            put("name", store.displayName)
+            put("username", store.username)
+            put("userId", store.userId)
+        }.toString()
+        store.getPeers().filter { it.id != AppStore.SAVED_MESSAGES_KEY && !it.isGroup }.forEach { peer ->
+            routingEngine.sendDirectEphemeralControl(peer.id, PacketType.PROFILE_SYNC, payload)
+        }
+    }
+
+    suspend fun broadcastCommunityMessageOnlineOnly(msg: com.airhybrid.app.core.CommunityMessage): Boolean {
+        if (!networkMonitor.hasInternet() || !store.isCommunityMember) return false
+        val type = if (msg.isPoll) PacketType.COMMUNITY_POLL else PacketType.COMMUNITY_MSG
+        val json = msg.toJson().toString()
+        var sentAny = false
+        store.getPeers().filter { it.id != AppStore.SAVED_MESSAGES_KEY }.forEach { peer ->
+            if (routingEngine.sendOnlineOnlyControl(peer.id, type, json)) sentAny = true
+        }
+        return sentAny
+    }
+
+    suspend fun broadcastCommunityPollVoteOnlineOnly(pollId: String, optionIndex: Int): Boolean {
+        if (!networkMonitor.hasInternet() || !store.isCommunityMember) return false
+        val json = org.json.JSONObject().apply {
+            put("pollId", pollId)
+            put("optionIndex", optionIndex)
+            put("voterKey", store.username)
+        }.toString()
+        var sentAny = false
+        store.getPeers().filter { it.id != AppStore.SAVED_MESSAGES_KEY }.forEach { peer ->
+            if (routingEngine.sendOnlineOnlyControl(peer.id, PacketType.COMMUNITY_POLL_VOTE, json)) sentAny = true
+        }
+        return sentAny
+    }
+
     suspend fun sendMessageEdit(peerIdOrKey: String, messageId: String, newText: String) {
         val convKey = store.resolveConversationKey(peerIdOrKey)
         val targetWireId = store.getPeerByAnyId(convKey)?.id ?: peerIdOrKey
@@ -770,7 +809,6 @@ class RelayService : Service() {
             put("name", store.displayName)
             put("username", store.username)
             put("userId", store.userId)
-            put("email", store.userEmail)
             put("ts", System.currentTimeMillis())
         }.toString()
         routingEngine.sendControlPacketAllTransports(targetPeer.id, PacketType.FRIEND_REQUEST, payload)
@@ -784,7 +822,6 @@ class RelayService : Service() {
             put("name", store.displayName)
             put("username", store.username)
             put("userId", store.userId)
-            put("email", store.userEmail)
             put("ts", System.currentTimeMillis())
         }.toString()
         routingEngine.sendControlPacketAllTransports(acceptedPeer.id, PacketType.FRIEND_ACCEPT, payload)
@@ -1168,6 +1205,50 @@ class RelayService : Service() {
                 if (story != null && !story.isExpired()) {
                     store.upsertStory(story.copy(peerKey = convKey, isMine = false))
                 }
+            }
+
+            PacketType.PROFILE_SYNC -> {
+                val obj = runCatching { org.json.JSONObject(String(decryptedBytes, Charsets.UTF_8)) }.getOrNull() ?: return
+                val updated = peer.copy(
+                    bio = obj.optString("bio", peer.bio),
+                    emojiStatus = obj.optString("emojiStatus", peer.emojiStatus),
+                    accentHex = obj.optString("accentHex", peer.accentHex),
+                    name = obj.optString("name", peer.name)
+                )
+                if (peer.isAccepted) store.upsertPeer(updated) else store.upsertKnownPeerOnly(updated)
+                _peerUpdates.tryEmit(updated)
+            }
+
+            PacketType.COMMUNITY_MSG, PacketType.COMMUNITY_POLL -> {
+                // Strict Opt-In: if NOT joined, drop silently with ZERO storage or notification
+                if (!store.isCommunityMember) return
+                val obj = runCatching { org.json.JSONObject(String(decryptedBytes, Charsets.UTF_8)) }.getOrNull() ?: return
+                val cm = com.airhybrid.app.core.CommunityMessage.fromJson(obj) ?: return
+                store.addCommunityMessage(cm.copy(isMine = false))
+                val myMention = "@${store.username}".lowercase()
+                val myAlias = store.communityAlias.takeIf { it.isNotBlank() }?.let { "@$it".lowercase() }
+                val isMentioned = cm.text.lowercase().contains(myMention) ||
+                    (myAlias != null && cm.text.lowercase().contains(myAlias))
+                if (isMentioned || !store.isCommunityMuted) {
+                    showIncomingMessageNotification(
+                        com.airhybrid.app.core.CommunityMessage.GROUP_ID,
+                        if (isMentioned) "Mentioned in AM Air Community" else "AM Air Community",
+                        "${cm.senderAlias}: ${cm.text.take(60)}"
+                    )
+                }
+            }
+
+            PacketType.COMMUNITY_POLL_VOTE -> {
+                if (!store.isCommunityMember) return
+                val obj = runCatching { org.json.JSONObject(String(decryptedBytes, Charsets.UTF_8)) }.getOrNull() ?: return
+                val pollId = obj.optString("pollId").ifBlank { return }
+                val optionIndex = obj.optInt("optionIndex", -1)
+                val voterKey = obj.optString("voterKey", convKey)
+                store.voteCommunityPoll(pollId, voterKey, optionIndex)
+            }
+
+            PacketType.COMMUNITY_VOICE_SIGNAL -> {
+                // Reserved for drop-in Voice Lounge signaling (online-only, opt-in)
             }
 
             PacketType.LOCATION -> {
