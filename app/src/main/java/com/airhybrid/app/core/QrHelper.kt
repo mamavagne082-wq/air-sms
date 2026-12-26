@@ -15,10 +15,12 @@ object QrHelper {
         deviceId: String,
         username: String,
         displayName: String,
-        email: String
+        email: String,
+        userId: String = ""
     ): String = JSONObject().apply {
         put("proto", "AM_AIR_SMS_QR_V1")
         put("id", deviceId)
+        put("userId", userId)
         put("username", username)
         put("name", displayName)
         put("email", email)
@@ -33,9 +35,10 @@ object QrHelper {
                 id = id,
                 name = obj.optString("name", id.take(8)),
                 username = obj.optString("username", ""),
+                userId = obj.optString("userId", ""),
                 email = obj.optString("email", ""),
                 lastSeen = System.currentTimeMillis(),
-                isAccepted = true
+                isAccepted = false
             )
         }.getOrNull()
     }

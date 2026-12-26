@@ -25,6 +25,7 @@ class AutoRoutingEngine(
     private val localDisplayName: () -> String,
     private val localUsername: () -> String,
     private val localEmail: () -> String,
+    private val localUserId: () -> String = { "" },
     private val localPublicKey: String,
     private val networkMonitor: NetworkMonitor,
     private val onlineTransport: OnlineTransport,
@@ -90,6 +91,7 @@ class AutoRoutingEngine(
             senderName = localDisplayName(),
             senderUsername = localUsername(),
             senderEmail = localEmail(),
+            senderUserId = localUserId(),
             senderPublicKey = localPublicKey,
             mimeType = mimeType,
             fileName = fileName
@@ -150,6 +152,7 @@ class AutoRoutingEngine(
             senderName = localDisplayName(),
             senderUsername = localUsername(),
             senderEmail = localEmail(),
+            senderUserId = localUserId(),
             senderPublicKey = localPublicKey,
             mimeType = mimeType,
             fileName = fileName
@@ -189,21 +192,34 @@ class AutoRoutingEngine(
     suspend fun sendCallControlAllTransports(
         receiverId: String,
         signalJson: String
+    ) = sendControlPacketAllTransports(receiverId, PacketType.CALL_SIGNAL, signalJson)
+
+    suspend fun sendControlPacketAllTransports(
+        receiverId: String,
+        type: PacketType,
+        plainText: String
     ) = withContext(Dispatchers.IO) {
-        val encrypted = CryptoManager.encrypt(signalJson, keyProvider(receiverId, ""))
+        val encrypted = CryptoManager.encrypt(plainText, keyProvider(receiverId, ""))
         val packet = HybridPacket(
             senderId = localDeviceId,
             receiverId = receiverId,
             encryptedPayload = encrypted,
             ttl = HybridPacket.MAX_TTL,
-            type = PacketType.CALL_SIGNAL,
+            type = type,
             senderName = localDisplayName(),
             senderUsername = localUsername(),
             senderEmail = localEmail(),
+            senderUserId = localUserId(),
             senderPublicKey = localPublicKey
         )
         markSeen(packet.messageId)
-        if (networkMonitor.hasInternet()) {
+        if (type == PacketType.FRIEND_REQUEST ||
+            type == PacketType.FRIEND_ACCEPT ||
+            type == PacketType.FRIEND_REJECT
+        ) {
+            dtnBuffer.put(packet)
+        }
+        if (networkMonitor.hasInternet() && onlineTransport.isConnected()) {
             runCatching { onlineTransport.sendViaWebSocketOnly(packet) }
         }
         if (networkMonitor.isConnectedToWifiRouter()) {
@@ -211,6 +227,9 @@ class AutoRoutingEngine(
         }
         runCatching { nearbyMeshTransport.sendPacket(packet) }
         runCatching { meshTransport.broadcastEncryptedPacket(packet) }
+        if (networkMonitor.hasInternet() && !onlineTransport.isConnected()) {
+            runCatching { onlineTransport.sendHttpFallbackOnly(packet) }
+        }
     }
 
     suspend fun sendHandshake(receiverId: String): RouteMode = withContext(Dispatchers.IO) {
@@ -336,14 +355,17 @@ class AutoRoutingEngine(
 
         val myUsernameNorm = localUsername().trim().lowercase().removePrefix("@").replace(Regex("[^a-z0-9._]"), "")
         val myEmailNorm = localEmail().trim().lowercase()
+        val myUserIdNorm = localUserId().trim().lowercase()
         val myUserHash = if (myUsernameNorm.isNotEmpty()) AppStore.hashHandle(myUsernameNorm) else ""
         val myEmailHash = if (myEmailNorm.isNotEmpty()) AppStore.hashHandle(myEmailNorm) else ""
+        val myUserIdHash = if (myUserIdNorm.isNotEmpty()) AppStore.hashHandle(myUserIdNorm) else ""
         val recv = packet.receiverId.trim().lowercase().removePrefix("@")
 
         val isForMe = packet.receiverId == localDeviceId ||
             packet.receiverId == HybridPacket.BROADCAST_RECEIVER ||
             (myUsernameNorm.isNotEmpty() && (recv == myUsernameNorm || recv == myUserHash)) ||
-            (myEmailNorm.isNotEmpty() && (recv == myEmailNorm || recv == myEmailHash))
+            (myEmailNorm.isNotEmpty() && (recv == myEmailNorm || recv == myEmailHash)) ||
+            (myUserIdNorm.isNotEmpty() && (recv == myUserIdNorm || recv == myUserIdHash))
 
         if (isForMe) {
             if (isPeerBlocked(packet.senderId)) return

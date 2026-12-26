@@ -28,7 +28,10 @@ enum class PacketType {
     MESSAGE_DELETE,
     HAVE_IDS,
     FILE_CHUNK,
-    CHUNK_NACK
+    CHUNK_NACK,
+    FRIEND_REQUEST,
+    FRIEND_ACCEPT,
+    FRIEND_REJECT
 }
 
 enum class AppTheme(val id: String, val label: String) {
@@ -54,6 +57,7 @@ data class HybridPacket(
     val senderName: String = "",
     val senderUsername: String = "",
     val senderEmail: String = "",
+    val senderUserId: String = "",
     val senderPublicKey: String = "",
     val mimeType: String = "",
     val fileName: String = "",
@@ -76,6 +80,7 @@ data class HybridPacket(
         if (senderName.isNotEmpty()) obj.put("senderName", senderName)
         if (senderUsername.isNotEmpty()) obj.put("senderUsername", senderUsername)
         if (senderEmail.isNotEmpty()) obj.put("senderEmail", senderEmail)
+        if (senderUserId.isNotEmpty()) obj.put("senderUserId", senderUserId)
         if (senderPublicKey.isNotEmpty()) obj.put("senderPublicKey", senderPublicKey)
         if (mimeType.isNotEmpty()) obj.put("mimeType", mimeType)
         if (fileName.isNotEmpty()) obj.put("fileName", fileName)
@@ -107,6 +112,7 @@ data class HybridPacket(
                     senderName = obj.optString("senderName", ""),
                     senderUsername = obj.optString("senderUsername", ""),
                     senderEmail = obj.optString("senderEmail", ""),
+                    senderUserId = obj.optString("senderUserId", ""),
                     senderPublicKey = obj.optString("senderPublicKey", ""),
                     mimeType = obj.optString("mimeType", ""),
                     fileName = obj.optString("fileName", ""),
@@ -131,6 +137,7 @@ data class Peer(
     val unreadCount: Int = 0,
     val email: String = "",
     val username: String = "",
+    val userId: String = "",
     val lastMessagePreview: String = "",
     val lastMessageTime: Long = 0L,
     val lastMessageOutgoing: Boolean = false,
@@ -158,6 +165,50 @@ data class Peer(
     }
 
     fun canonicalKey(): String = canonicalConversationKey()
+}
+
+data class FriendRequestEntry(
+    val id: String,
+    val peerId: String,
+    val userId: String = "",
+    val name: String,
+    val username: String = "",
+    val email: String = "",
+    val avatarPath: String = "",
+    val timestamp: Long = System.currentTimeMillis(),
+    val isIncoming: Boolean = true,
+    val route: RouteMode = RouteMode.MESH
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("peerId", peerId)
+        put("userId", userId)
+        put("name", name)
+        put("username", username)
+        put("email", email)
+        put("avatarPath", avatarPath)
+        put("ts", timestamp)
+        put("isIncoming", isIncoming)
+        put("route", route.name)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject): FriendRequestEntry? = runCatching {
+            FriendRequestEntry(
+                id = o.getString("id"),
+                peerId = o.optString("peerId", o.getString("id")),
+                userId = o.optString("userId", ""),
+                name = o.optString("name", o.optString("username", "User")),
+                username = o.optString("username", ""),
+                email = o.optString("email", ""),
+                avatarPath = o.optString("avatarPath", ""),
+                timestamp = o.optLong("ts", System.currentTimeMillis()),
+                isIncoming = o.optBoolean("isIncoming", true),
+                route = runCatching { RouteMode.valueOf(o.optString("route", "MESH")) }
+                    .getOrDefault(RouteMode.MESH)
+            )
+        }.getOrNull()
+    }
 }
 
 data class CallLogEntry(

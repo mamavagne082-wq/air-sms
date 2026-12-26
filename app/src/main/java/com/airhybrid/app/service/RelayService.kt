@@ -8,11 +8,19 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.Ringtone
+import android.media.RingtoneManager
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.util.Log
 import androidx.core.app.NotificationCompat
+import com.airhybrid.app.CallActivity
 import com.airhybrid.app.MainActivity
 import com.airhybrid.app.R
 import com.airhybrid.app.core.AppStore
@@ -20,6 +28,7 @@ import com.airhybrid.app.core.AutoRoutingEngine
 import com.airhybrid.app.core.ChatMessage
 import com.airhybrid.app.core.ChunkManager
 import com.airhybrid.app.core.DtnRelayBuffer
+import com.airhybrid.app.core.FriendRequestEntry
 import com.airhybrid.app.core.HybridPacket
 import com.airhybrid.app.core.MessageStatus
 import com.airhybrid.app.core.NetworkMonitor
@@ -32,6 +41,7 @@ import com.airhybrid.app.transports.NearbyMeshTransport
 import com.airhybrid.app.transports.OnlineTransport
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -81,6 +91,9 @@ class RelayService : Service() {
     // Ephemeral blind-relay RAM cache only; wiped immediately once forwarded or expired.
     private val ephemeralRelayCache = ConcurrentHashMap<String, RelayEntry>()
     private var relayWakeLock: PowerManager.WakeLock? = null
+    private var incomingRingtone: Ringtone? = null
+    private var incomingVibrator: Vibrator? = null
+    private var incomingRingTimeoutJob: Job? = null
 
     // Events for bound UI (only packets addressed to THIS device owner!)
     private val _incomingMessages = MutableSharedFlow<ChatMessage>(extraBufferCapacity = 32)
@@ -144,6 +157,7 @@ class RelayService : Service() {
             localDisplayName = { store.displayName },
             localUsername = { store.username },
             localEmail = { store.userEmail },
+            localUserId = { store.userId },
             localPublicKey = store.publicKeyBase64,
             onPeerDiscovered = { peer -> handleDiscoveredPeer(peer) },
             onPacketReceived = { packet ->
@@ -156,6 +170,7 @@ class RelayService : Service() {
             localDeviceId = store.deviceId,
             localDisplayName = { store.displayName },
             localUsername = { store.username },
+            localUserId = { store.userId },
             onPeerDiscovered = { peer -> handleDiscoveredPeer(peer) },
             onPeerConnected = { endpointId ->
                 serviceScope.launch {
@@ -184,6 +199,7 @@ class RelayService : Service() {
             localDisplayName = { store.displayName },
             localUsername = { store.username },
             localEmail = { store.userEmail },
+            localUserId = { store.userId },
             localPublicKey = store.publicKeyBase64,
             networkMonitor = networkMonitor,
             onlineTransport = onlineTransport,
@@ -214,6 +230,27 @@ class RelayService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForegroundSafely()
         if (!started) startEngine()
+        when (intent?.action) {
+            ACTION_DECLINE_CALL -> {
+                val peerId = intent.getStringExtra(CallActivity.EXTRA_PEER_ID).orEmpty()
+                val isVideo = intent.getBooleanExtra(CallActivity.EXTRA_IS_VIDEO, false)
+                stopIncomingCallAlert()
+                setActiveCall(null)
+                if (peerId.isNotEmpty()) {
+                    serviceScope.launch { sendCallControlAllTransports(peerId, "CALL_REJECT", isVideo) }
+                }
+            }
+            ACTION_ACCEPT_CALL -> {
+                val peerId = intent.getStringExtra(CallActivity.EXTRA_PEER_ID).orEmpty()
+                val peerName = intent.getStringExtra(CallActivity.EXTRA_PEER_NAME).orEmpty()
+                val isVideo = intent.getBooleanExtra(CallActivity.EXTRA_IS_VIDEO, false)
+                stopIncomingCallAlert()
+                if (peerId.isNotEmpty()) {
+                    serviceScope.launch { sendCallControlAllTransports(peerId, "CALL_ACCEPT", isVideo) }
+                    CallActivity.start(this, peerId, peerName.ifBlank { peerId.take(8) }, isVideo, isIncoming = true)
+                }
+            }
+        }
         return START_STICKY
     }
 
@@ -221,6 +258,7 @@ class RelayService : Service() {
 
     override fun onDestroy() {
         started = false
+        stopIncomingCallAlert()
         ephemeralRelayCache.clear()
         runCatching {
             if (relayWakeLock?.isHeld == true) relayWakeLock?.release()
@@ -537,22 +575,111 @@ class RelayService : Service() {
         return initialMessage.copy(routeMode = result.route, deliveryStatus = finalStatus)
     }
 
-    suspend fun sendCallSignal(peerId: String, signalJson: String): RouteMode =
-        routingEngine.sendCallSignal(peerId, signalJson)
+    suspend fun sendCallSignal(peerIdOrKey: String, signalJson: String): RouteMode {
+        val convKey = store.resolveConversationKey(peerIdOrKey)
+        val targetWireId = store.getPeerByAnyId(convKey)?.id ?: peerIdOrKey
+        routingEngine.sendControlPacketAllTransports(targetWireId, PacketType.CALL_SIGNAL, signalJson)
+        return routingEngine.activeRoute.value
+    }
+
+    suspend fun sendCallSignalAllTransports(peerIdOrKey: String, signalJson: String) {
+        val convKey = store.resolveConversationKey(peerIdOrKey)
+        val targetWireId = store.getPeerByAnyId(convKey)?.id ?: peerIdOrKey
+        routingEngine.sendControlPacketAllTransports(targetWireId, PacketType.CALL_SIGNAL, signalJson)
+    }
 
     /**
-     * Reliable two-way call control (CALL_END / CALL_REJECT / CALL_ACCEPT) sent across
+     * Reliable two-way call control (CALL_END / CALL_REJECT / CALL_ACCEPT / CALL_RINGING) sent across
      * ALL active transports with an immediate retry so the remote call UI never hangs.
      */
-    suspend fun sendCallControlAllTransports(peerId: String, action: String, isVideo: Boolean = false) {
+    suspend fun sendCallControlAllTransports(peerIdOrKey: String, action: String, isVideo: Boolean = false) {
+        val convKey = store.resolveConversationKey(peerIdOrKey)
+        val targetWireId = store.getPeerByAnyId(convKey)?.id ?: peerIdOrKey
         val json = org.json.JSONObject().apply {
             put("action", action)
+            put("convKey", convKey)
             put("video", isVideo)
             put("ts", System.currentTimeMillis())
         }.toString()
-        routingEngine.sendCallControlAllTransports(peerId, json)
-        delay(350)
-        routingEngine.sendCallControlAllTransports(peerId, json)
+        Log.d(TAG_CALL, "SIGNAL_OUT action=$action peer=$convKey wire=$targetWireId")
+        routingEngine.sendControlPacketAllTransports(targetWireId, PacketType.CALL_SIGNAL, json)
+        if (action == "CALL_END" || action == "CALL_REJECT") {
+            delay(350)
+            routingEngine.sendControlPacketAllTransports(targetWireId, PacketType.CALL_SIGNAL, json)
+        }
+    }
+
+    // --- Friend / Message Requests (Facebook / Messenger Style) ---
+
+    suspend fun sendFriendRequest(targetPeer: Peer) {
+        val convKey = store.resolveConversationKey(
+            targetPeer.username.ifBlank { targetPeer.email.ifBlank { targetPeer.userId.ifBlank { targetPeer.id } } }
+        )
+        val entry = FriendRequestEntry(
+            id = convKey,
+            peerId = targetPeer.id,
+            userId = targetPeer.userId,
+            name = targetPeer.name.ifBlank { targetPeer.username.ifBlank { targetPeer.id.take(8) } },
+            username = targetPeer.username,
+            email = targetPeer.email,
+            avatarPath = targetPeer.avatarPath,
+            timestamp = System.currentTimeMillis(),
+            isIncoming = false,
+            route = routingEngine.activeRoute.value
+        )
+        store.upsertOutgoingRequest(entry)
+        store.upsertKnownPeerOnly(targetPeer.copy(isAccepted = false))
+
+        val payload = org.json.JSONObject().apply {
+            put("action", "FRIEND_REQUEST")
+            put("name", store.displayName)
+            put("username", store.username)
+            put("userId", store.userId)
+            put("email", store.userEmail)
+            put("ts", System.currentTimeMillis())
+        }.toString()
+        routingEngine.sendControlPacketAllTransports(targetPeer.id, PacketType.FRIEND_REQUEST, payload)
+    }
+
+    suspend fun acceptFriendRequest(entry: FriendRequestEntry): Peer {
+        val acceptedPeer = store.acceptIncomingRequest(entry)
+        cancelRequestNotification(entry.id)
+        val payload = org.json.JSONObject().apply {
+            put("action", "FRIEND_ACCEPT")
+            put("name", store.displayName)
+            put("username", store.username)
+            put("userId", store.userId)
+            put("email", store.userEmail)
+            put("ts", System.currentTimeMillis())
+        }.toString()
+        routingEngine.sendControlPacketAllTransports(acceptedPeer.id, PacketType.FRIEND_ACCEPT, payload)
+        syncMyAvatarToPeerAsync(acceptedPeer.id)
+        _peerUpdates.tryEmit(acceptedPeer)
+        return acceptedPeer
+    }
+
+    suspend fun rejectFriendRequest(entry: FriendRequestEntry) {
+        store.removeIncomingRequest(entry.id)
+        cancelRequestNotification(entry.id)
+        val payload = org.json.JSONObject().apply {
+            put("action", "FRIEND_REJECT")
+            put("ts", System.currentTimeMillis())
+        }.toString()
+        routingEngine.sendControlPacketAllTransports(entry.peerId, PacketType.FRIEND_REJECT, payload)
+    }
+
+    suspend fun cancelOutgoingRequest(entry: FriendRequestEntry) {
+        store.removeOutgoingRequest(entry.id)
+        val payload = org.json.JSONObject().apply {
+            put("action", "FRIEND_REJECT")
+            put("ts", System.currentTimeMillis())
+        }.toString()
+        routingEngine.sendControlPacketAllTransports(entry.peerId, PacketType.FRIEND_REJECT, payload)
+    }
+
+    fun cancelRequestNotification(idOrKey: String) {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        runCatching { nm.cancel(NOTIF_ID_REQ_BASE + (idOrKey.hashCode() and 0x0FFF)) }
     }
 
     fun resolveLanAddress(peerId: String): String? =
@@ -584,20 +711,24 @@ class RelayService : Service() {
     private fun handlePacketForMe(packet: HybridPacket, decryptedBytes: ByteArray, route: RouteMode) {
         val existing = store.getPeerByAnyId(packet.senderId)
             ?: packet.senderUsername.takeIf { it.isNotBlank() }?.let { store.getPeerByAnyId(it) }
+            ?: packet.senderUserId.takeIf { it.isNotBlank() }?.let { store.getPeerByAnyId(it) }
             ?: packet.senderEmail.takeIf { it.isNotBlank() }?.let { store.getPeerByAnyId(it) }
         val peer = Peer(
             id = packet.senderId,
             name = packet.senderName.ifBlank { existing?.name ?: packet.senderId.take(8) },
             username = packet.senderUsername.ifBlank { existing?.username.orEmpty() },
+            userId = packet.senderUserId.ifBlank { existing?.userId.orEmpty() },
             email = packet.senderEmail.ifBlank { existing?.email.orEmpty() },
             lastSeen = System.currentTimeMillis(),
             route = route,
             publicKeyBase64 = packet.senderPublicKey,
+            avatarPath = existing?.avatarPath.orEmpty(),
             isAccepted = existing?.isAccepted == true ||
                 packet.type == PacketType.TEXT ||
                 packet.type == PacketType.IMAGE ||
                 packet.type == PacketType.VOICE ||
-                packet.type == PacketType.FILE
+                packet.type == PacketType.FILE ||
+                packet.type == PacketType.FRIEND_ACCEPT
         )
         if (peer.isAccepted) {
             store.upsertPeer(peer)
@@ -696,15 +827,102 @@ class RelayService : Service() {
                 // Reserved for future selective chunk resend
             }
 
+            PacketType.FRIEND_REQUEST -> {
+                val obj = runCatching { org.json.JSONObject(String(decryptedBytes, Charsets.UTF_8)) }.getOrNull()
+                val reqName = obj?.optString("name").orEmpty().ifBlank { peer.name }
+                val reqUser = obj?.optString("username").orEmpty().ifBlank { peer.username }
+                val reqUid = obj?.optString("userId").orEmpty().ifBlank { peer.userId }
+                val reqEmail = obj?.optString("email").orEmpty().ifBlank { peer.email }
+                val entry = FriendRequestEntry(
+                    id = convKey,
+                    peerId = packet.senderId,
+                    userId = reqUid,
+                    name = reqName,
+                    username = reqUser,
+                    email = reqEmail,
+                    avatarPath = peer.avatarPath,
+                    timestamp = packet.timestamp,
+                    isIncoming = true,
+                    route = route
+                )
+                store.upsertIncomingRequest(entry)
+                val body = if (reqUser.isNotBlank()) {
+                    "$reqName (@$reqUser) wants to connect with you."
+                } else {
+                    "$reqName wants to connect with you."
+                }
+                showFriendRequestNotification(convKey, "New Friend Request", body, openChatInstead = false)
+            }
+
+            PacketType.FRIEND_ACCEPT -> {
+                val obj = runCatching { org.json.JSONObject(String(decryptedBytes, Charsets.UTF_8)) }.getOrNull()
+                val accName = obj?.optString("name").orEmpty().ifBlank { peer.displayTitle() }
+                store.removeOutgoingRequest(convKey)
+                store.removeIncomingRequest(convKey)
+                store.upsertPeer(peer.copy(name = accName, isAccepted = true))
+                syncMyAvatarToPeerAsync(packet.senderId)
+                _peerUpdates.tryEmit(peer)
+                showFriendRequestNotification(
+                    convKey,
+                    "Friend Request Accepted",
+                    "$accName accepted your request. Tap to chat!",
+                    openChatInstead = true
+                )
+            }
+
+            PacketType.FRIEND_REJECT -> {
+                store.removeOutgoingRequest(convKey)
+                store.removeIncomingRequest(convKey)
+            }
+
             PacketType.CALL_SIGNAL -> {
                 val json = String(decryptedBytes, Charsets.UTF_8)
-                val action = runCatching { org.json.JSONObject(json).optString("action") }.getOrDefault("")
-                if (action == "hangup" || action == "reject" || action == "CALL_END" || action == "CALL_REJECT") {
-                    if (_activeCall.value?.peerId == packet.senderId) {
-                        _activeCall.value = null
+                val obj = runCatching { org.json.JSONObject(json) }.getOrNull()
+                val action = obj?.optString("action").orEmpty()
+                val isVideo = obj?.optBoolean("video", false) ?: false
+                Log.d(TAG_CALL, "SIGNAL_IN action=$action peer=$convKey route=$route")
+
+                when (action) {
+                    "invite", "CALL_OFFER" -> {
+                        Log.d(TAG_CALL, "OFFER_RECEIVED from=$convKey video=$isVideo")
+                        store.addCallLog(
+                            com.airhybrid.app.core.CallLogEntry(
+                                id = java.util.UUID.randomUUID().toString(),
+                                peerId = convKey,
+                                peerName = peer.displayTitle(),
+                                isVideo = isVideo,
+                                isOutgoing = false,
+                                routeMode = route
+                            )
+                        )
+                        // Immediately ACK ringing back to caller so caller knows phone is ringing
+                        serviceScope.launch {
+                            sendCallControlAllTransports(packet.senderId, "CALL_RINGING", isVideo)
+                        }
+                        showIncomingCallFullScreenNotification(
+                            wirePeerId = packet.senderId,
+                            convKey = convKey,
+                            peerName = peer.displayTitle(),
+                            isVideo = isVideo
+                        )
+                    }
+                    "CALL_RINGING" -> Log.d(TAG_CALL, "RINGING remote=$convKey")
+                    "accept", "CALL_ACCEPT", "CALL_ANSWER" -> {
+                        Log.d(TAG_CALL, "CONNECTED remote=$convKey")
+                        stopIncomingCallAlert()
+                    }
+                    "hangup", "reject", "CALL_END", "CALL_REJECT" -> {
+                        Log.d(TAG_CALL, "ENDED remote=$convKey action=$action")
+                        stopIncomingCallAlert()
+                        val active = _activeCall.value
+                        if (active != null &&
+                            (active.peerId == packet.senderId || store.resolveConversationKey(active.peerId) == convKey)
+                        ) {
+                            _activeCall.value = null
+                        }
                     }
                 }
-                _callSignals.tryEmit(packet.senderId to json)
+                _callSignals.tryEmit(convKey to json)
             }
 
             PacketType.TEXT -> {
@@ -838,9 +1056,182 @@ class RelayService : Service() {
             ).apply {
                 description = getString(R.string.channel_messages_desc)
             }
+            val callSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            val callChannel = NotificationChannel(
+                CHANNEL_CALLS,
+                "Incoming Calls",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Full-screen ringing alerts for incoming audio and video calls"
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0, 700, 500, 700)
+                setSound(
+                    callSound,
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                )
+            }
+            val reqChannel = NotificationChannel(
+                CHANNEL_REQUESTS,
+                "Friend Requests",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Instant alerts for incoming friend and contact requests"
+                enableVibration(true)
+            }
             nm.createNotificationChannel(relayChannel)
             nm.createNotificationChannel(msgChannel)
+            nm.createNotificationChannel(callChannel)
+            nm.createNotificationChannel(reqChannel)
         }
+    }
+
+    private fun showFriendRequestNotification(
+        convKey: String,
+        title: String,
+        body: String,
+        openChatInstead: Boolean
+    ) {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            if (openChatInstead) {
+                putExtra(MainActivity.EXTRA_OPEN_PEER_ID, convKey)
+            } else {
+                putExtra(MainActivity.EXTRA_OPEN_TAB, "requests")
+            }
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pi = PendingIntent.getActivity(
+            this,
+            NOTIF_ID_REQ_BASE + (convKey.hashCode() and 0x0FFF),
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val notification = NotificationCompat.Builder(this, CHANNEL_REQUESTS)
+            .setSmallIcon(R.drawable.ic_person_add)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setContentIntent(pi)
+            .build()
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        runCatching { nm?.notify(NOTIF_ID_REQ_BASE + (convKey.hashCode() and 0x0FFF), notification) }
+    }
+
+    private fun showIncomingCallFullScreenNotification(
+        wirePeerId: String,
+        convKey: String,
+        peerName: String,
+        isVideo: Boolean
+    ) {
+        stopIncomingCallAlert()
+        val callIntent = Intent(this, CallActivity::class.java).apply {
+            putExtra(CallActivity.EXTRA_PEER_ID, wirePeerId)
+            putExtra(CallActivity.EXTRA_CONV_KEY, convKey)
+            putExtra(CallActivity.EXTRA_PEER_NAME, peerName)
+            putExtra(CallActivity.EXTRA_IS_VIDEO, isVideo)
+            putExtra(CallActivity.EXTRA_IS_INCOMING, true)
+            putExtra(CallActivity.EXTRA_FROM_NOTIFICATION, true)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        val fullScreenPi = PendingIntent.getActivity(
+            this,
+            NOTIF_ID_INCOMING_CALL,
+            callIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val acceptPi = PendingIntent.getService(
+            this,
+            NOTIF_ID_INCOMING_CALL + 1,
+            Intent(this, RelayService::class.java).apply {
+                action = ACTION_ACCEPT_CALL
+                putExtra(CallActivity.EXTRA_PEER_ID, wirePeerId)
+                putExtra(CallActivity.EXTRA_PEER_NAME, peerName)
+                putExtra(CallActivity.EXTRA_IS_VIDEO, isVideo)
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val declinePi = PendingIntent.getService(
+            this,
+            NOTIF_ID_INCOMING_CALL + 2,
+            Intent(this, RelayService::class.java).apply {
+                action = ACTION_DECLINE_CALL
+                putExtra(CallActivity.EXTRA_PEER_ID, wirePeerId)
+                putExtra(CallActivity.EXTRA_IS_VIDEO, isVideo)
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val label = if (isVideo) "Incoming video call" else "Incoming voice call"
+        val builder = NotificationCompat.Builder(this, CHANNEL_CALLS)
+            .setSmallIcon(R.drawable.ic_call)
+            .setContentTitle(peerName)
+            .setContentText(label)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setAutoCancel(true)
+            .setContentIntent(fullScreenPi)
+            .addAction(R.drawable.ic_call_end, "Decline", declinePi)
+            .addAction(R.drawable.ic_call, "Answer", acceptPi)
+            .setFullScreenIntent(fullScreenPi, true)
+
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        runCatching { nm?.notify(NOTIF_ID_INCOMING_CALL, builder.build()) }
+
+        // Start default ringtone + vibration until answered, declined, or 45s timeout
+        startIncomingCallAlert()
+        incomingRingTimeoutJob = serviceScope.launch {
+            delay(45_000L)
+            stopIncomingCallAlert()
+        }
+
+        // Also launch CallActivity directly when permitted (foreground or non-restricted OEMs)
+        val canFullScreen = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
+            (nm?.canUseFullScreenIntent() ?: true)
+        if (canFullScreen) {
+            runCatching { startActivity(callIntent) }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun startIncomingCallAlert() {
+        runCatching {
+            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            val rt = RingtoneManager.getRingtone(applicationContext, uri)
+            incomingRingtone = rt
+            rt?.play()
+        }
+        runCatching {
+            val vib = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+            } else {
+                getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+            incomingVibrator = vib
+            val pattern = longArrayOf(0, 700, 600)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vib?.vibrate(VibrationEffect.createWaveform(pattern, 0))
+            } else {
+                vib?.vibrate(pattern, 0)
+            }
+        }
+    }
+
+    fun stopIncomingCallAlert() {
+        incomingRingTimeoutJob?.cancel()
+        incomingRingTimeoutJob = null
+        runCatching { incomingRingtone?.stop() }
+        incomingRingtone = null
+        runCatching { incomingVibrator?.cancel() }
+        incomingVibrator = null
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        runCatching { nm?.cancel(NOTIF_ID_INCOMING_CALL) }
     }
 
     private fun startForegroundSafely() {
@@ -907,9 +1298,16 @@ class RelayService : Service() {
     )
 
     companion object {
+        private const val TAG_CALL = "AMAirSmsCall"
         private const val CHANNEL_RELAY = "airhybrid_relay"
         private const val CHANNEL_MESSAGES = "airhybrid_messages"
+        private const val CHANNEL_CALLS = "airhybrid_calls"
+        private const val CHANNEL_REQUESTS = "airhybrid_requests"
         private const val NOTIF_ID_RELAY = 1001
+        private const val NOTIF_ID_INCOMING_CALL = 2001
+        private const val NOTIF_ID_REQ_BASE = 3000
+        const val ACTION_ACCEPT_CALL = "com.airhybrid.app.ACTION_ACCEPT_CALL"
+        const val ACTION_DECLINE_CALL = "com.airhybrid.app.ACTION_DECLINE_CALL"
         private const val CLEANUP_INTERVAL_MS = 30_000L
         private const val AUTO_DISCOVERY_INTERVAL_MS = 15_000L
         private const val FAST_RETRY_INTERVAL_MS = 2_000L

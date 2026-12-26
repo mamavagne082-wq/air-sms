@@ -57,9 +57,11 @@ import com.airhybrid.app.core.Peer
 import com.airhybrid.app.core.QrHelper
 import com.airhybrid.app.core.ReleaseInfo
 import com.airhybrid.app.core.RouteMode
+import com.airhybrid.app.core.UpdateCheckResult
 import com.airhybrid.app.media.MediaEngine
 import com.airhybrid.app.service.RelayService
 import com.airhybrid.app.ui.ChatAdapter
+import com.airhybrid.app.ui.FriendRequestAdapter
 import com.airhybrid.app.ui.PeerAdapter
 import com.airhybrid.app.ui.ThemeManager
 import kotlinx.coroutines.Dispatchers
@@ -77,7 +79,7 @@ import java.util.Locale
 class MainActivity : AppCompatActivity() {
 
     private enum class ChatFilter { ALL, UNREAD, FAVORITES, GROUPS }
-    private enum class HomeTab { CHATS, UPDATES, COMMUNITIES, CALLS }
+    private enum class HomeTab { CHATS, UPDATES, REQUESTS, CALLS }
 
     private lateinit var store: AppStore
     private lateinit var mediaEngine: MediaEngine
@@ -122,16 +124,26 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvNavChatsBadge: TextView
     private lateinit var tabChats: View
     private lateinit var tabUpdates: View
-    private lateinit var tabCommunities: View
+    private lateinit var tabRequests: View
     private lateinit var tabCalls: View
     private lateinit var pillChats: View
     private lateinit var pillUpdates: View
-    private lateinit var pillCommunities: View
+    private lateinit var pillRequests: View
     private lateinit var pillCalls: View
     private lateinit var labelChats: TextView
     private lateinit var labelUpdates: TextView
-    private lateinit var labelCommunities: TextView
+    private lateinit var labelRequests: TextView
     private lateinit var labelCalls: TextView
+    private lateinit var tvNavRequestsBadge: TextView
+    private lateinit var tvIncomingReqCount: TextView
+    private lateinit var tvEmptyIncomingRequests: TextView
+    private lateinit var rvIncomingRequests: RecyclerView
+    private lateinit var layoutSentRequestsSection: View
+    private lateinit var rvOutgoingRequests: RecyclerView
+    private lateinit var incomingReqAdapter: FriendRequestAdapter
+    private lateinit var outgoingReqAdapter: FriendRequestAdapter
+    private var lastUpdateLaterAtMs = 0L
+    private var updateCheckInFlight = false
     private lateinit var chipAll: TextView
     private lateinit var chipUnread: TextView
     private lateinit var chipFavorites: TextView
@@ -349,6 +361,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleOpenChatIntent(intent: Intent?) {
+        val openTab = intent?.getStringExtra(EXTRA_OPEN_TAB)?.takeIf { it.isNotBlank() }
+        if (openTab != null) {
+            intent.removeExtra(EXTRA_OPEN_TAB)
+            if (store.isSignedIn && openTab == "requests") {
+                showHomeScreen()
+                selectTab(HomeTab.REQUESTS)
+            }
+        }
         val rawId = intent?.getStringExtra(EXTRA_OPEN_PEER_ID)?.takeIf { it.isNotBlank() } ?: return
         intent.removeExtra(EXTRA_OPEN_PEER_ID)
         if (!store.isSignedIn) return
@@ -378,6 +398,27 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
+            }
+        }
+        lifecycleScope.launch {
+            store.incomingRequestsFlow.collect { list ->
+                incomingReqAdapter.submitList(list)
+                val count = list.size
+                tvIncomingReqCount.text = count.toString()
+                tvEmptyIncomingRequests.visibility = if (count == 0) View.VISIBLE else View.GONE
+                rvIncomingRequests.visibility = if (count == 0) View.GONE else View.VISIBLE
+                if (count > 0) {
+                    tvNavRequestsBadge.visibility = View.VISIBLE
+                    tvNavRequestsBadge.text = if (count > 99) "99+" else count.toString()
+                } else {
+                    tvNavRequestsBadge.visibility = View.GONE
+                }
+            }
+        }
+        lifecycleScope.launch {
+            store.outgoingRequestsFlow.collect { list ->
+                outgoingReqAdapter.submitList(list)
+                layoutSentRequestsSection.visibility = if (list.isEmpty()) View.GONE else View.VISIBLE
             }
         }
     }
@@ -415,6 +456,7 @@ class MainActivity : AppCompatActivity() {
         }
         if (store.isSignedIn) {
             relayService?.triggerFindNearby()
+            checkForAppUpdateSilently()
         }
     }
 
@@ -467,16 +509,22 @@ class MainActivity : AppCompatActivity() {
 
         tabChats = findViewById(R.id.tabChats)
         tabUpdates = findViewById(R.id.tabUpdates)
-        tabCommunities = findViewById(R.id.tabCommunities)
+        tabRequests = findViewById(R.id.tabRequests)
         tabCalls = findViewById(R.id.tabCalls)
         pillChats = findViewById(R.id.pillChats)
         pillUpdates = findViewById(R.id.pillUpdates)
-        pillCommunities = findViewById(R.id.pillCommunities)
+        pillRequests = findViewById(R.id.pillRequests)
         pillCalls = findViewById(R.id.pillCalls)
         labelChats = findViewById(R.id.labelChats)
         labelUpdates = findViewById(R.id.labelUpdates)
-        labelCommunities = findViewById(R.id.labelCommunities)
+        labelRequests = findViewById(R.id.labelRequests)
         labelCalls = findViewById(R.id.labelCalls)
+        tvNavRequestsBadge = findViewById(R.id.tvNavRequestsBadge)
+        tvIncomingReqCount = findViewById(R.id.tvIncomingReqCount)
+        tvEmptyIncomingRequests = findViewById(R.id.tvEmptyIncomingRequests)
+        rvIncomingRequests = findViewById(R.id.rvIncomingRequests)
+        layoutSentRequestsSection = findViewById(R.id.layoutSentRequestsSection)
+        rvOutgoingRequests = findViewById(R.id.rvOutgoingRequests)
 
         chipAll = findViewById(R.id.chipAll)
         chipUnread = findViewById(R.id.chipUnread)
@@ -528,10 +576,23 @@ class MainActivity : AppCompatActivity() {
         peerAdapter = PeerAdapter(
             onClick = { peer ->
                 if (!peer.isAccepted) {
+                    val info = buildList {
+                        if (peer.username.isNotBlank()) add("@${peer.username}")
+                        if (peer.userId.isNotBlank()) add("ID: ${peer.userId}")
+                        if (peer.email.isNotBlank()) add(peer.email)
+                    }.joinToString(" • ")
                     AlertDialog.Builder(this)
-                        .setTitle("Add ${peer.name}?")
-                        .setMessage("Accept this contact to start messaging and calling.")
-                        .setPositiveButton("Add Contact") { _, _ ->
+                        .setTitle("Connect with ${peer.displayTitle()}?")
+                        .setMessage("${info.ifBlank { "ID: ${peer.id.take(8)}" }}\n\nSend a friend request so they can accept and chat with you.")
+                        .setPositiveButton("Send Request") { _, _ ->
+                            val svc = relayService
+                            if (svc != null) {
+                                lifecycleScope.launch { svc.sendFriendRequest(peer) }
+                                Toast.makeText(this, "Friend request sent to ${peer.displayTitle()}", Toast.LENGTH_SHORT).show()
+                                selectTab(HomeTab.REQUESTS)
+                            }
+                        }
+                        .setNeutralButton("Add directly") { _, _ ->
                             val accepted = peer.copy(isAccepted = true)
                             store.upsertPeer(accepted)
                             refreshPeersList()
@@ -547,6 +608,40 @@ class MainActivity : AppCompatActivity() {
         )
         rvPeers.layoutManager = LinearLayoutManager(this)
         rvPeers.adapter = peerAdapter
+
+        incomingReqAdapter = FriendRequestAdapter(
+            isIncomingList = true,
+            onAccept = { entry ->
+                val svc = relayService ?: return@FriendRequestAdapter
+                lifecycleScope.launch {
+                    val peer = svc.acceptFriendRequest(entry)
+                    Toast.makeText(this@MainActivity, "Connected with ${peer.displayTitle()}", Toast.LENGTH_SHORT).show()
+                    openChat(peer)
+                }
+            },
+            onRejectOrCancel = { entry ->
+                val svc = relayService ?: return@FriendRequestAdapter
+                lifecycleScope.launch {
+                    svc.rejectFriendRequest(entry)
+                    Toast.makeText(this@MainActivity, "Request deleted", Toast.LENGTH_SHORT).show()
+                }
+            }
+        )
+        rvIncomingRequests.layoutManager = LinearLayoutManager(this)
+        rvIncomingRequests.adapter = incomingReqAdapter
+
+        outgoingReqAdapter = FriendRequestAdapter(
+            isIncomingList = false,
+            onRejectOrCancel = { entry ->
+                val svc = relayService ?: return@FriendRequestAdapter
+                lifecycleScope.launch {
+                    svc.cancelOutgoingRequest(entry)
+                    Toast.makeText(this@MainActivity, "Request cancelled", Toast.LENGTH_SHORT).show()
+                }
+            }
+        )
+        rvOutgoingRequests.layoutManager = LinearLayoutManager(this)
+        rvOutgoingRequests.adapter = outgoingReqAdapter
 
         chatAdapter = ChatAdapter(
             onAttachmentClick = { msg -> handleAttachmentClick(msg) },
@@ -599,7 +694,7 @@ class MainActivity : AppCompatActivity() {
         // --- 4 Bottom Navigation Tabs ---
         findViewById<View>(R.id.navChats).setOnClickListener { selectTab(HomeTab.CHATS) }
         findViewById<View>(R.id.navUpdates).setOnClickListener { selectTab(HomeTab.UPDATES) }
-        findViewById<View>(R.id.navCommunities).setOnClickListener { selectTab(HomeTab.COMMUNITIES) }
+        findViewById<View>(R.id.navRequests).setOnClickListener { selectTab(HomeTab.REQUESTS) }
         findViewById<View>(R.id.navCalls).setOnClickListener { selectTab(HomeTab.CALLS) }
 
         // --- Chat Screen ---
@@ -895,25 +990,25 @@ class MainActivity : AppCompatActivity() {
         currentTab = tab
         tabChats.visibility = if (tab == HomeTab.CHATS) View.VISIBLE else View.GONE
         tabUpdates.visibility = if (tab == HomeTab.UPDATES) View.VISIBLE else View.GONE
-        tabCommunities.visibility = if (tab == HomeTab.COMMUNITIES) View.VISIBLE else View.GONE
+        tabRequests.visibility = if (tab == HomeTab.REQUESTS) View.VISIBLE else View.GONE
         tabCalls.visibility = if (tab == HomeTab.CALLS) View.VISIBLE else View.GONE
 
         pillChats.visibility = if (tab == HomeTab.CHATS) View.VISIBLE else View.INVISIBLE
         pillUpdates.visibility = if (tab == HomeTab.UPDATES) View.VISIBLE else View.INVISIBLE
-        pillCommunities.visibility = if (tab == HomeTab.COMMUNITIES) View.VISIBLE else View.INVISIBLE
+        pillRequests.visibility = if (tab == HomeTab.REQUESTS) View.VISIBLE else View.INVISIBLE
         pillCalls.visibility = if (tab == HomeTab.CALLS) View.VISIBLE else View.INVISIBLE
 
         val activeColor = ContextCompat.getColor(this, R.color.wa_text_primary)
         val idleColor = ContextCompat.getColor(this, R.color.wa_text_secondary)
         labelChats.setTextColor(if (tab == HomeTab.CHATS) activeColor else idleColor)
         labelUpdates.setTextColor(if (tab == HomeTab.UPDATES) activeColor else idleColor)
-        labelCommunities.setTextColor(if (tab == HomeTab.COMMUNITIES) activeColor else idleColor)
+        labelRequests.setTextColor(if (tab == HomeTab.REQUESTS) activeColor else idleColor)
         labelCalls.setTextColor(if (tab == HomeTab.CALLS) activeColor else idleColor)
 
         tvHomeTitle.text = when (tab) {
             HomeTab.CHATS -> getString(R.string.app_name)
             HomeTab.UPDATES -> "Updates"
-            HomeTab.COMMUNITIES -> "Communities"
+            HomeTab.REQUESTS -> "Requests"
             HomeTab.CALLS -> "Calls"
         }
 
@@ -986,7 +1081,7 @@ class MainActivity : AppCompatActivity() {
         tvProfileStatusBubble.text = store.aboutStatus
         renderProfileAvatar()
         tvProfileName.text = store.displayName
-        tvProfileUsername.text = "@${store.username}"
+        tvProfileUsername.text = "@${store.username}  •  ID: ${store.userId}"
         val mode = relayService?.activeRoute?.value ?: RouteMode.MESH
         val modeText = when (mode) {
             RouteMode.ONLINE -> "🟢 Online (Internet)"
@@ -994,8 +1089,12 @@ class MainActivity : AppCompatActivity() {
             RouteMode.MESH -> "🟠 Offline E2EE Mesh"
         }
         tvSettingNetworkSub.text = modeText
-        tvSettingDeviceSub.text = "ID: ${store.deviceId}"
+        tvSettingDeviceSub.text = "ID: ${store.userId} (${store.deviceId})"
         tvSettingAccountSub.text = store.userEmail.ifBlank { "Security notifications, Gmail" }
+        val curVer = runCatching {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "2.2.0"
+        }.getOrDefault("2.2.0")
+        tvSettingUpdatesSub.text = "Current version: v$curVer"
 
         layoutPeersScreen.visibility = View.GONE
         layoutChatScreen.visibility = View.GONE
@@ -1052,7 +1151,8 @@ class MainActivity : AppCompatActivity() {
             deviceId = store.deviceId,
             username = store.username,
             displayName = store.displayName,
-            email = store.userEmail
+            email = store.userEmail,
+            userId = store.userId
         )
         val qrBmp = QrHelper.generateQrBitmap(qrJson, 520)
         val container = android.widget.LinearLayout(this).apply {
@@ -1068,7 +1168,7 @@ class MainActivity : AppCompatActivity() {
             container.addView(iv)
         }
         val info = TextView(this).apply {
-            text = "${store.displayName}  •  @${store.username}\nID: ${store.deviceId}"
+            text = "${store.displayName}  •  @${store.username}\nUser ID: ${store.userId}\nDevice: ${store.deviceId}"
             gravity = android.view.Gravity.CENTER
             setPadding(0, 20, 0, 0)
             setTextColor(ContextCompat.getColor(this@MainActivity, R.color.wa_text_secondary))
@@ -1138,7 +1238,7 @@ class MainActivity : AppCompatActivity() {
     private fun showAccountDialog() {
         AlertDialog.Builder(this)
             .setTitle("Account")
-            .setMessage("Name: ${store.displayName}\nGmail: ${store.userEmail}\nUsername: @${store.username}\nID: ${store.deviceId}")
+            .setMessage("Name: ${store.displayName}\nGmail: ${store.userEmail}\nUsername: @${store.username}\nUser ID: ${store.userId}\nDevice: ${store.deviceId}")
             .setNegativeButton("Log Out") { _, _ ->
                 AlertDialog.Builder(this)
                     .setTitle("Log Out")
@@ -1240,11 +1340,12 @@ class MainActivity : AppCompatActivity() {
             val acceptedMatches = byFilter.filter { p ->
                 p.name.contains(q, ignoreCase = true) ||
                     p.username.contains(q, ignoreCase = true) ||
+                    p.userId.contains(q, ignoreCase = true) ||
                     p.email.contains(q, ignoreCase = true) ||
                     p.id.contains(q, ignoreCase = true) ||
                     p.lastMessagePreview.contains(q, ignoreCase = true)
             }
-            // Show unaccepted discovered peers ONLY on exact @username/email/id/name search
+            // Show unaccepted discovered peers on @username, exact User ID, email, or name search
             val exactHidden = store.searchKnownPeersByExactQuery(searchQuery)
                 .filter { kp -> acceptedMatches.none { it.canonicalKey() == kp.canonicalKey() } }
             acceptedMatches + exactHidden
@@ -1710,39 +1811,9 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        if (action == "invite") {
-            store.addCallLog(
-                CallLogEntry(
-                    id = java.util.UUID.randomUUID().toString(),
-                    peerId = peer.id,
-                    peerName = peer.name,
-                    isVideo = isVideo,
-                    isOutgoing = false,
-                    routeMode = relayService?.activeRoute?.value ?: RouteMode.MESH
-                )
-            )
-            incomingCallDialog?.dismiss()
-            incomingCallPeerId = peer.id
-            incomingCallDialog = AlertDialog.Builder(this)
-                .setTitle(if (isVideo) "Incoming video call" else "Incoming audio call")
-                .setMessage(peer.name)
-                .setCancelable(false)
-                .setPositiveButton("Answer") { _, _ ->
-                    incomingCallDialog = null
-                    incomingCallPeerId = null
-                    lifecycleScope.launch {
-                        relayService?.sendCallControlAllTransports(peer.id, "CALL_ACCEPT", isVideo)
-                    }
-                    CallActivity.start(this, peer.id, peer.name, isVideo = isVideo, isIncoming = true)
-                }
-                .setNegativeButton("Decline") { _, _ ->
-                    incomingCallDialog = null
-                    incomingCallPeerId = null
-                    lifecycleScope.launch {
-                        relayService?.sendCallControlAllTransports(peer.id, "CALL_REJECT", isVideo)
-                    }
-                }
-                .show()
+        if (action == "invite" || action == "CALL_OFFER") {
+            // Full-screen incoming call notification + ringtone is fired by RelayService!
+            return
         }
     }
 
@@ -2026,46 +2097,67 @@ class MainActivity : AppCompatActivity() {
 
         l1.text = if (isGroup) "Group name" else "Name"
         e1.hint = if (isGroup) "Friends Mesh" else "Friend"
-        l2.text = if (isGroup) "Group ID" else "@username, Gmail, or Device ID"
-        e2.hint = if (isGroup) "e.g. group01" else "@alamin3829 or friend@gmail.com"
+        l2.text = if (isGroup) "Group ID" else "@username, User ID, or Gmail"
+        e2.hint = if (isGroup) "e.g. group01" else "@alamin3829, 774242, or friend@gmail.com"
 
         AlertDialog.Builder(this)
-            .setTitle(if (isGroup) "New group" else getString(R.string.add_contact_title))
+            .setTitle(if (isGroup) "New group" else "Add Contact / Send Request")
             .setView(view)
-            .setPositiveButton(R.string.save) { _, _ ->
+            .setPositiveButton(if (isGroup) "Create" else "Send Request") { _, _ ->
                 val raw = e2.text?.toString()?.trim().orEmpty()
-                if (raw.isNotEmpty() && raw != store.deviceId) {
+                if (raw.isNotEmpty() && raw != store.deviceId && raw != store.userId) {
                     val isEmail = Patterns.EMAIL_ADDRESS.matcher(raw).matches()
-                    val isHandle = raw.startsWith("@")
-                    val normalized = if (isEmail || isHandle) raw.lowercase().removePrefix("@") else raw
+                    val isNumericUid = raw.all { it.isDigit() } && raw.length in 5..8
+                    val isHandle = raw.startsWith("@") || (!isEmail && !isNumericUid && raw.length <= 24)
+                    val normalized = raw.lowercase().removePrefix("@")
                     val existing = store.getPeerByAnyId(normalized)
                     if (existing != null) {
-                        val accepted = existing.copy(isAccepted = true, isGroup = isGroup || existing.isGroup)
-                        store.upsertPeer(accepted)
-                        refreshPeersList()
-                        if (!isGroup) openChat(accepted)
+                        if (existing.isAccepted || isGroup) {
+                            val accepted = existing.copy(isAccepted = true, isGroup = isGroup || existing.isGroup)
+                            store.upsertPeer(accepted)
+                            refreshPeersList()
+                            if (!isGroup) openChat(accepted)
+                        } else {
+                            relayService?.let { svc -> lifecycleScope.launch { svc.sendFriendRequest(existing) } }
+                            Toast.makeText(this, "Friend request sent to ${existing.displayTitle()}", Toast.LENGTH_SHORT).show()
+                            selectTab(HomeTab.REQUESTS)
+                        }
                         return@setPositiveButton
                     }
-                    val id = if (isEmail || isHandle) {
+                    val id = if (isEmail || isHandle || isNumericUid) {
                         AppStore.hashHandle(normalized)
                     } else raw
                     if (id == store.deviceId) return@setPositiveButton
                     val name = e1.text?.toString()?.trim().orEmpty().ifEmpty {
-                        if (isEmail) raw.substringBefore("@").replaceFirstChar { it.uppercaseChar() }
-                        else raw.removePrefix("@")
+                        when {
+                            isEmail -> raw.substringBefore("@").replaceFirstChar { it.uppercaseChar() }
+                            isNumericUid -> "User $raw"
+                            else -> raw.removePrefix("@")
+                        }
                     }
                     val peer = Peer(
                         id = id,
                         name = name,
                         lastSeen = System.currentTimeMillis(),
                         email = if (isEmail) raw.lowercase() else "",
-                        username = if (isHandle) normalized else "",
+                        username = if (isHandle && !isNumericUid) normalized else "",
+                        userId = if (isNumericUid) raw else "",
                         isGroup = isGroup,
-                        isAccepted = true
+                        isAccepted = isGroup
                     )
-                    store.upsertPeer(peer)
-                    refreshPeersList()
-                    if (!isGroup) openChat(peer)
+                    if (isGroup) {
+                        store.upsertPeer(peer)
+                        refreshPeersList()
+                    } else {
+                        val svc = relayService
+                        if (svc != null) {
+                            lifecycleScope.launch { svc.sendFriendRequest(peer) }
+                        } else {
+                            store.upsertPeer(peer.copy(isAccepted = true))
+                        }
+                        Toast.makeText(this, "Friend request sent to $name", Toast.LENGTH_SHORT).show()
+                        selectTab(HomeTab.REQUESTS)
+                    }
                 }
             }
             .setNegativeButton(R.string.cancel, null)
@@ -2079,34 +2171,53 @@ class MainActivity : AppCompatActivity() {
             packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0.0"
         }.getOrDefault("1.0.0")
         tvSettingUpdatesSub.text = "Checking for updates…"
+        Toast.makeText(this, "Checking for updates…", Toast.LENGTH_SHORT).show()
 
         lifecycleScope.launch {
-            val release = AppUpdater.checkForUpdate(currentVersion)
-            tvSettingUpdatesSub.text = "Current version: v$currentVersion"
-            if (release != null) {
-                showUpdateAvailableDialog(release)
-            } else {
-                Toast.makeText(
-                    this@MainActivity,
-                    "You're on the latest version (v$currentVersion)",
-                    Toast.LENGTH_SHORT
-                ).show()
+            when (val result = AppUpdater.checkForUpdateDetailed(currentVersion)) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    tvSettingUpdatesSub.text = "Update available: v${result.release.versionName}"
+                    showUpdateAvailableDialog(result.release)
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    tvSettingUpdatesSub.text = "Up to date (v${result.currentVersion})"
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("You're up to date")
+                        .setMessage("Current version: v${result.currentVersion}\nLatest release: v${result.latestVersion}")
+                        .setPositiveButton("OK", null)
+                        .show()
+                }
+                is UpdateCheckResult.Error -> {
+                    tvSettingUpdatesSub.text = "Current version: v$currentVersion"
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Update check failed")
+                        .setMessage(result.message)
+                        .setPositiveButton("OK", null)
+                        .show()
+                }
             }
         }
     }
 
     private fun checkForAppUpdateSilently() {
-        if (updateCheckDone) return
-        updateCheckDone = true
+        if (updateCheckInFlight) return
+        // Only apply a 5-minute cooldown if the user explicitly tapped "Later"
+        if (lastUpdateLaterAtMs > 0L && System.currentTimeMillis() - lastUpdateLaterAtMs < 5 * 60 * 1000L) {
+            return
+        }
         val currentVersion = runCatching {
             packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0.0"
         }.getOrDefault("1.0.0")
 
+        updateCheckInFlight = true
         lifecycleScope.launch {
-            delay(2500)
-            val release = AppUpdater.checkForUpdate(currentVersion) ?: return@launch
-            if (!isFinishing && !isDestroyed) {
-                showUpdateAvailableDialog(release)
+            try {
+                val res = AppUpdater.checkForUpdateDetailed(currentVersion)
+                if (res is UpdateCheckResult.UpdateAvailable && !isFinishing && !isDestroyed) {
+                    showUpdateAvailableDialog(res.release)
+                }
+            } finally {
+                updateCheckInFlight = false
             }
         }
     }
@@ -2118,8 +2229,13 @@ class MainActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("Update available: v${release.versionName}$sizeText")
             .setMessage(release.releaseNotes.ifBlank { "Bug fixes and performance improvements." })
-            .setPositiveButton("Update now") { _, _ -> startApkUpdateDownload(release) }
-            .setNegativeButton("Later", null)
+            .setPositiveButton("Update now") { _, _ ->
+                lastUpdateLaterAtMs = 0L
+                startApkUpdateDownload(release)
+            }
+            .setNegativeButton("Later") { _, _ ->
+                lastUpdateLaterAtMs = System.currentTimeMillis()
+            }
             .show()
     }
 
@@ -2205,6 +2321,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_OPEN_PEER_ID = "open_peer_id"
+        const val EXTRA_OPEN_TAB = "open_tab"
         private const val MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024
     }
 }

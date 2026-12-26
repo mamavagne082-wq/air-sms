@@ -301,7 +301,7 @@
                 app:tint="?attr/ahTextPrimary" />
         </LinearLayout>
 
-        <!-- Main Body Area (switches between Chats / Updates / Communities / Calls) -->
+        <!-- Main Body Area (switches between Chats / Updates / Requests / Calls) -->
         <FrameLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
@@ -560,41 +560,99 @@
                 </LinearLayout>
             </LinearLayout>
 
-            <!-- TAB 3: COMMUNITIES -->
-            <LinearLayout
-                android:id="@+id/tabCommunities"
+            <!-- TAB 3: REQUESTS (Facebook / Messenger style Friend & Message Requests) -->
+            <androidx.core.widget.NestedScrollView
+                android:id="@+id/tabRequests"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                android:gravity="center"
-                android:orientation="vertical"
-                android:padding="32dp"
+                android:fillViewport="true"
                 android:visibility="gone">
 
-                <ImageView
-                    android:layout_width="72dp"
-                    android:layout_height="72dp"
-                    android:contentDescription="@null"
-                    android:src="@drawable/ic_communities"
-                    app:tint="@color/wa_dark_accent" />
-
-                <TextView
-                    android:layout_width="wrap_content"
+                <LinearLayout
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="16dp"
-                    android:text="Stay connected with a community"
-                    android:textColor="?attr/ahTextPrimary"
-                    android:textSize="18sp"
-                    android:textStyle="bold" />
+                    android:orientation="vertical"
+                    android:paddingBottom="96dp">
 
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:gravity="center"
-                    android:text="AM Air sms communities bridge nearby offline mesh peers and online groups automatically."
-                    android:textColor="?attr/ahTextSecondary"
-                    android:textSize="13sp" />
-            </LinearLayout>
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingHorizontal="16dp"
+                        android:paddingTop="14dp"
+                        android:paddingBottom="6dp">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="Incoming Requests"
+                            android:textColor="?attr/ahTextPrimary"
+                            android:textSize="16sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvIncomingReqCount"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="0"
+                            android:textColor="@color/wa_dark_accent"
+                            android:textSize="14sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/tvEmptyIncomingRequests"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center"
+                        android:paddingHorizontal="28dp"
+                        android:paddingVertical="36dp"
+                        android:text="No friend or message requests yet.\nSearch by @username or User ID to connect."
+                        android:textColor="?attr/ahTextSecondary"
+                        android:textSize="13sp" />
+
+                    <androidx.recyclerview.widget.RecyclerView
+                        android:id="@+id/rvIncomingRequests"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:nestedScrollingEnabled="false"
+                        android:visibility="gone" />
+
+                    <LinearLayout
+                        android:id="@+id/layoutSentRequestsSection"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:layout_marginHorizontal="16dp"
+                            android:layout_marginTop="12dp"
+                            android:background="?attr/ahDivider" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:paddingHorizontal="16dp"
+                            android:paddingTop="14dp"
+                            android:paddingBottom="6dp"
+                            android:text="Sent Requests"
+                            android:textColor="?attr/ahTextSecondary"
+                            android:textSize="14sp"
+                            android:textStyle="bold" />
+
+                        <androidx.recyclerview.widget.RecyclerView
+                            android:id="@+id/rvOutgoingRequests"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:nestedScrollingEnabled="false" />
+                    </LinearLayout>
+                </LinearLayout>
+            </androidx.core.widget.NestedScrollView>
 
             <!-- TAB 4: CALLS -->
             <LinearLayout
@@ -756,9 +814,9 @@
                     android:textSize="12sp" />
             </LinearLayout>
 
-            <!-- Communities -->
+            <!-- Requests (replaces Communities) -->
             <LinearLayout
-                android:id="@+id/navCommunities"
+                android:id="@+id/navRequests"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
                 android:layout_weight="1"
@@ -770,7 +828,7 @@
                     android:layout_height="32dp">
 
                     <View
-                        android:id="@+id/pillCommunities"
+                        android:id="@+id/pillRequests"
                         android:layout_width="match_parent"
                         android:layout_height="match_parent"
                         android:background="@drawable/bg_chip_active"
@@ -780,17 +838,34 @@
                         android:layout_width="22dp"
                         android:layout_height="22dp"
                         android:layout_gravity="center"
-                        android:contentDescription="Communities"
-                        android:src="@drawable/ic_communities"
+                        android:contentDescription="Requests"
+                        android:src="@drawable/ic_person_add"
                         app:tint="?attr/ahTextPrimary" />
+
+                    <TextView
+                        android:id="@+id/tvNavRequestsBadge"
+                        android:layout_width="wrap_content"
+                        android:layout_height="17dp"
+                        android:layout_gravity="top|end"
+                        android:layout_marginTop="1dp"
+                        android:layout_marginEnd="6dp"
+                        android:background="@drawable/bg_avatar_circle"
+                        android:backgroundTint="#E53935"
+                        android:gravity="center"
+                        android:minWidth="17dp"
+                        android:paddingHorizontal="4dp"
+                        android:textColor="@color/white"
+                        android:textSize="10sp"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
                 </FrameLayout>
 
                 <TextView
-                    android:id="@+id/labelCommunities"
+                    android:id="@+id/labelRequests"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:text="Communities"
+                    android:text="Requests"
                     android:textColor="?attr/ahTextSecondary"
                     android:textSize="12sp" />
             </LinearLayout>

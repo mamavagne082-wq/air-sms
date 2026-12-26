@@ -23,80 +23,147 @@ data class ReleaseInfo(
     val apkSizeBytes: Long
 )
 
+sealed class UpdateCheckResult {
+    data class UpdateAvailable(val release: ReleaseInfo, val currentVersion: String) : UpdateCheckResult()
+    data class UpToDate(val currentVersion: String, val latestVersion: String) : UpdateCheckResult()
+    data class Error(val message: String, val currentVersion: String) : UpdateCheckResult()
+}
+
 /**
- * Lightweight GitHub Releases auto-updater (pure JDK HttpURLConnection, zero extra libraries).
+ * Cache-bypassing GitHub Releases auto-updater (pure JDK HttpURLConnection, zero extra libraries).
  * Checks: https://api.github.com/repos/mamavagne082-wq/air-sms/releases/latest
  */
 object AppUpdater {
 
     private const val LATEST_RELEASE_API =
         "https://api.github.com/repos/mamavagne082-wq/air-sms/releases/latest"
-    private const val CONNECT_TIMEOUT_MS = 6000
-    private const val READ_TIMEOUT_MS = 10000
+    private const val CONNECT_TIMEOUT_MS = 7000
+    private const val READ_TIMEOUT_MS = 12000
     private const val DOWNLOAD_TIMEOUT_MS = 60000
 
-    suspend fun checkForUpdate(currentVersion: String): ReleaseInfo? = withContext(Dispatchers.IO) {
-        var conn: HttpURLConnection? = null
-        try {
-            conn = (URL(LATEST_RELEASE_API).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                setRequestProperty("Accept", "application/vnd.github+json")
-                setRequestProperty("User-Agent", "AM-Air-sms-Android/$currentVersion")
-            }
-            if (conn.responseCode !in 200..299) return@withContext null
+    suspend fun checkForUpdate(currentVersion: String): ReleaseInfo? {
+        return (checkForUpdateDetailed(currentVersion) as? UpdateCheckResult.UpdateAvailable)?.release
+    }
 
-            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val json = JSONObject(body)
-            val tag = json.optString("tag_name", "").trim()
-            if (tag.isEmpty()) return@withContext null
+    suspend fun checkForUpdateDetailed(currentVersion: String): UpdateCheckResult =
+        withContext(Dispatchers.IO) {
+            var conn: HttpURLConnection? = null
+            try {
+                val urlStr = "$LATEST_RELEASE_API?t=${System.currentTimeMillis()}"
+                conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    useCaches = false
+                    defaultUseCaches = false
+                    connectTimeout = CONNECT_TIMEOUT_MS
+                    readTimeout = READ_TIMEOUT_MS
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                    setRequestProperty("Cache-Control", "no-cache, no-store, must-revalidate")
+                    setRequestProperty("Pragma", "no-cache")
+                    setRequestProperty("Expires", "0")
+                    setRequestProperty("User-Agent", "AM-Air-sms-Android/$currentVersion")
+                }
 
-            val remoteVersion = normalizeVersion(tag)
-            val localVersion = normalizeVersion(currentVersion)
-            if (compareVersions(remoteVersion, localVersion) <= 0) {
-                return@withContext null
-            }
+                val code = conn.responseCode
+                if (code == 403 || code == 429) {
+                    return@withContext UpdateCheckResult.Error(
+                        "GitHub API rate limit reached (HTTP $code). Try again shortly.",
+                        currentVersion
+                    )
+                }
+                if (code !in 200..299) {
+                    return@withContext UpdateCheckResult.Error(
+                        "Update server returned HTTP $code",
+                        currentVersion
+                    )
+                }
 
-            val assets = json.optJSONArray("assets") ?: return@withContext null
-            var bestUrl = ""
-            var bestName = ""
-            var bestSize = 0L
+                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val json = JSONObject(body)
+                val tag = json.optString("tag_name", "").trim()
+                if (tag.isEmpty()) {
+                    return@withContext UpdateCheckResult.Error(
+                        "Latest release tag missing on GitHub",
+                        currentVersion
+                    )
+                }
 
-            val preferredAbi = if (Build.SUPPORTED_ABIS.any { it.contains("arm64") }) {
-                "arm64-v8a"
-            } else {
-                "armeabi-v7a"
-            }
-            for (i in 0 until assets.length()) {
-                val asset = assets.getJSONObject(i)
-                val name = asset.optString("name", "")
-                val url = asset.optString("browser_download_url", "")
-                if (name.endsWith(".apk", ignoreCase = true) && url.isNotEmpty()) {
-                    if (bestUrl.isEmpty() || name.contains(preferredAbi, ignoreCase = true)) {
-                        bestUrl = url
-                        bestName = name
-                        bestSize = asset.optLong("size", 0L)
+                val remoteVersion = normalizeVersion(tag)
+                val localVersion = normalizeVersion(currentVersion)
+                if (compareVersions(remoteVersion, localVersion) <= 0) {
+                    return@withContext UpdateCheckResult.UpToDate(localVersion, remoteVersion)
+                }
+
+                val assets = json.optJSONArray("assets")
+                if (assets == null || assets.length() == 0) {
+                    return@withContext UpdateCheckResult.Error(
+                        "Release v$remoteVersion has no APK attached yet",
+                        currentVersion
+                    )
+                }
+
+                val preferredAbi = if (Build.SUPPORTED_ABIS.any { it.contains("arm64") }) {
+                    "arm64-v8a"
+                } else {
+                    "armeabi-v7a"
+                }
+
+                var exactUrl = ""
+                var exactName = ""
+                var exactSize = 0L
+                var fallbackUrl = ""
+                var fallbackName = ""
+                var fallbackSize = 0L
+
+                for (i in 0 until assets.length()) {
+                    val asset = assets.getJSONObject(i)
+                    val name = asset.optString("name", "")
+                    val url = asset.optString("browser_download_url", "")
+                    val size = asset.optLong("size", 0L)
+                    if (name.endsWith(".apk", ignoreCase = true) && url.isNotEmpty()) {
+                        if (name.contains(preferredAbi, ignoreCase = true)) {
+                            exactUrl = url
+                            exactName = name
+                            exactSize = size
+                            break
+                        } else if (fallbackUrl.isEmpty()) {
+                            fallbackUrl = url
+                            fallbackName = name
+                            fallbackSize = size
+                        }
                     }
                 }
+
+                val bestUrl = exactUrl.ifEmpty { fallbackUrl }
+                val bestName = exactName.ifEmpty { fallbackName }
+                val bestSize = if (exactUrl.isNotEmpty()) exactSize else fallbackSize
+
+                if (bestUrl.isEmpty()) {
+                    return@withContext UpdateCheckResult.Error(
+                        "No compatible APK found in v$remoteVersion",
+                        currentVersion
+                    )
+                }
+
+                UpdateCheckResult.UpdateAvailable(
+                    release = ReleaseInfo(
+                        versionName = remoteVersion,
+                        tagName = tag,
+                        releaseNotes = json.optString("body", "").trim(),
+                        apkDownloadUrl = bestUrl,
+                        apkFileName = bestName,
+                        apkSizeBytes = bestSize
+                    ),
+                    currentVersion = localVersion
+                )
+            } catch (e: Exception) {
+                UpdateCheckResult.Error(
+                    e.localizedMessage?.takeIf { it.isNotBlank() } ?: "Unable to check for updates",
+                    currentVersion
+                )
+            } finally {
+                conn?.disconnect()
             }
-
-            if (bestUrl.isEmpty()) return@withContext null
-
-            ReleaseInfo(
-                versionName = remoteVersion,
-                tagName = tag,
-                releaseNotes = json.optString("body", "").trim(),
-                apkDownloadUrl = bestUrl,
-                apkFileName = bestName,
-                apkSizeBytes = bestSize
-            )
-        } catch (_: Exception) {
-            null
-        } finally {
-            conn?.disconnect()
         }
-    }
 
     suspend fun downloadApk(
         context: Context,
@@ -116,8 +183,10 @@ object AppUpdater {
             while (redirects < 5) {
                 conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                     instanceFollowRedirects = true
+                    useCaches = false
                     connectTimeout = CONNECT_TIMEOUT_MS
                     readTimeout = DOWNLOAD_TIMEOUT_MS
+                    setRequestProperty("Cache-Control", "no-cache")
                     setRequestProperty("User-Agent", "AM-Air-sms-Android")
                 }
                 val code = conn.responseCode
@@ -207,12 +276,12 @@ object AppUpdater {
         }.getOrDefault(false)
     }
 
-    private fun normalizeVersion(raw: String): String =
-        raw.trim().removePrefix("v").removePrefix("V").substringBefore("-")
+    fun normalizeVersion(raw: String): String =
+        raw.trim().removePrefix("v").removePrefix("V").substringBefore("-").substringBefore("+")
 
-    private fun compareVersions(a: String, b: String): Int {
-        val partsA = a.split(".").map { it.toIntOrNull() ?: 0 }
-        val partsB = b.split(".").map { it.toIntOrNull() ?: 0 }
+    fun compareVersions(a: String, b: String): Int {
+        val partsA = normalizeVersion(a).split(".").map { it.toIntOrNull() ?: 0 }
+        val partsB = normalizeVersion(b).split(".").map { it.toIntOrNull() ?: 0 }
         val maxLen = maxOf(partsA.size, partsB.size)
         for (i in 0 until maxLen) {
             val va = partsA.getOrElse(i) { 0 }

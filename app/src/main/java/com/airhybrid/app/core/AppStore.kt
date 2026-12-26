@@ -35,6 +35,11 @@ class AppStore private constructor(context: Context) {
             prefs.edit().putString(KEY_DEVICE_ID, it).apply()
         }
     }
+    val userId: String by lazy {
+        prefs.getString(KEY_USER_ID, null)?.takeIf { it.isNotBlank() } ?: deriveShortUserId(deviceId).also {
+            prefs.edit().putString(KEY_USER_ID, it).apply()
+        }
+    }
     val publicKeyBase64: String by lazy { CryptoManager.encodePublicKey(identityKeyPair.public) }
 
     var displayName: String
@@ -139,6 +144,8 @@ class AppStore private constructor(context: Context) {
     // --- Reactive StateFlows (shared process-wide) ---
 
     val peersFlow: StateFlow<List<Peer>> = sharedPeersFlow.asStateFlow()
+    val incomingRequestsFlow: StateFlow<List<FriendRequestEntry>> = sharedIncomingReqFlow.asStateFlow()
+    val outgoingRequestsFlow: StateFlow<List<FriendRequestEntry>> = sharedOutgoingReqFlow.asStateFlow()
 
     fun messagesFlow(peerIdOrKey: String): StateFlow<List<ChatMessage>> {
         val convKey = resolveConversationKey(peerIdOrKey)
@@ -198,6 +205,11 @@ class AppStore private constructor(context: Context) {
         }
 
         bind(peer.id)
+        if (peer.userId.isNotBlank()) {
+            val cleanUid = peer.userId.trim().lowercase()
+            bind(cleanUid)
+            bind(hashHandle(cleanUid))
+        }
         if (peer.username.isNotBlank()) {
             val cleanU = peer.username.trim().lowercase().removePrefix("@").replace(Regex("[^a-z0-9._]"), "")
             bind(cleanU)
@@ -255,9 +267,11 @@ class AppStore private constructor(context: Context) {
     private fun peerMatchesToken(peer: Peer, norm: String): Boolean {
         val cleanUser = peer.username.trim().lowercase().removePrefix("@").replace(Regex("[^a-z0-9._]"), "")
         val cleanEmail = peer.email.trim().lowercase()
+        val cleanUid = peer.userId.trim().lowercase()
         val cleanName = peer.name.trim().lowercase().replace(Regex("\\s+"), "")
         return peer.canonicalConversationKey() == norm ||
             peer.id.trim().lowercase() == norm ||
+            (cleanUid.isNotEmpty() && (cleanUid == norm || hashHandle(cleanUid) == norm)) ||
             (cleanUser.isNotEmpty() && (cleanUser == norm || hashHandle(cleanUser) == norm)) ||
             (cleanEmail.isNotEmpty() && (cleanEmail == norm || hashHandle(cleanEmail) == norm)) ||
             (cleanName.isNotEmpty() && cleanName == norm) ||
@@ -332,6 +346,7 @@ class AppStore private constructor(context: Context) {
         if (!needsV2 && !needsV3) {
             // Ensure flows are hydrated on fresh process boot
             emitPeers(rawAll)
+            hydrateRequestFlows()
             return
         }
 
@@ -435,6 +450,7 @@ class AppStore private constructor(context: Context) {
         editor.apply()
 
         savePeers(updatedPeers, emit = true)
+        hydrateRequestFlows()
     }
 
     private fun pickBestMessageVersion(a: ChatMessage, b: ChatMessage): ChatMessage {
@@ -482,9 +498,113 @@ class AppStore private constructor(context: Context) {
         return getKnownPeers().filter { kp ->
             kp.username.lowercase() == q ||
                 kp.email.lowercase() == q ||
+                kp.userId.lowercase() == q ||
                 kp.id.lowercase() == q ||
                 kp.name.lowercase() == q
         }
+    }
+
+    // --- Friend / Message Requests (Facebook / Messenger style, deduplicated by canonicalPeerId) ---
+
+    private fun hydrateRequestFlows() {
+        sharedIncomingReqFlow.value = readRequestArray(KEY_INCOMING_REQUESTS)
+        sharedOutgoingReqFlow.value = readRequestArray(KEY_OUTGOING_REQUESTS)
+    }
+
+    @Synchronized
+    fun getIncomingRequests(): List<FriendRequestEntry> = readRequestArray(KEY_INCOMING_REQUESTS)
+
+    @Synchronized
+    fun getOutgoingRequests(): List<FriendRequestEntry> = readRequestArray(KEY_OUTGOING_REQUESTS)
+
+    private fun readRequestArray(prefKey: String): List<FriendRequestEntry> {
+        val raw = prefs.getString(prefKey, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    FriendRequestEntry.fromJson(arr.getJSONObject(i))?.let { add(it) }
+                }
+            }.distinctBy { resolveConversationKey(it.id) }
+                .sortedByDescending { it.timestamp }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun saveRequestArray(prefKey: String, list: List<FriendRequestEntry>) {
+        val arr = JSONArray()
+        list.sortedByDescending { it.timestamp }.forEach { arr.put(it.toJson()) }
+        prefs.edit().putString(prefKey, arr.toString()).apply()
+        if (prefKey == KEY_INCOMING_REQUESTS) {
+            sharedIncomingReqFlow.value = list.sortedByDescending { it.timestamp }
+        } else {
+            sharedOutgoingReqFlow.value = list.sortedByDescending { it.timestamp }
+        }
+    }
+
+    @Synchronized
+    fun upsertIncomingRequest(entry: FriendRequestEntry): FriendRequestEntry {
+        val convKey = resolveConversationKey(entry.username.ifBlank { entry.email.ifBlank { entry.userId.ifBlank { entry.peerId } } })
+        val normalized = entry.copy(id = convKey, isIncoming = true)
+        val existing = readRequestArray(KEY_INCOMING_REQUESTS).toMutableList()
+        val idx = existing.indexOfFirst { it.id == convKey || it.peerId == entry.peerId }
+        if (idx >= 0) existing[idx] = normalized.copy(
+            userId = normalized.userId.ifBlank { existing[idx].userId },
+            avatarPath = normalized.avatarPath.ifBlank { existing[idx].avatarPath }
+        ) else existing.add(0, normalized)
+        saveRequestArray(KEY_INCOMING_REQUESTS, existing)
+        return normalized
+    }
+
+    @Synchronized
+    fun removeIncomingRequest(idOrKey: String) {
+        val convKey = resolveConversationKey(idOrKey)
+        val remaining = readRequestArray(KEY_INCOMING_REQUESTS).filterNot {
+            it.id == convKey || it.id == idOrKey || it.peerId == idOrKey
+        }
+        saveRequestArray(KEY_INCOMING_REQUESTS, remaining)
+    }
+
+    @Synchronized
+    fun upsertOutgoingRequest(entry: FriendRequestEntry): FriendRequestEntry {
+        val convKey = resolveConversationKey(entry.username.ifBlank { entry.email.ifBlank { entry.userId.ifBlank { entry.peerId } } })
+        val normalized = entry.copy(id = convKey, isIncoming = false)
+        val existing = readRequestArray(KEY_OUTGOING_REQUESTS).toMutableList()
+        val idx = existing.indexOfFirst { it.id == convKey || it.peerId == entry.peerId }
+        if (idx >= 0) existing[idx] = normalized else existing.add(0, normalized)
+        saveRequestArray(KEY_OUTGOING_REQUESTS, existing)
+        return normalized
+    }
+
+    @Synchronized
+    fun removeOutgoingRequest(idOrKey: String) {
+        val convKey = resolveConversationKey(idOrKey)
+        val remaining = readRequestArray(KEY_OUTGOING_REQUESTS).filterNot {
+            it.id == convKey || it.id == idOrKey || it.peerId == idOrKey
+        }
+        saveRequestArray(KEY_OUTGOING_REQUESTS, remaining)
+    }
+
+    @Synchronized
+    fun acceptIncomingRequest(entry: FriendRequestEntry): Peer {
+        removeIncomingRequest(entry.id)
+        removeOutgoingRequest(entry.id)
+        val existing = getPeerByAnyId(entry.id) ?: getPeerByAnyId(entry.peerId)
+        val peer = Peer(
+            id = existing?.id?.takeIf { it.isNotBlank() } ?: entry.peerId,
+            name = entry.name.ifBlank { existing?.name ?: entry.username },
+            username = entry.username.ifBlank { existing?.username.orEmpty() },
+            userId = entry.userId.ifBlank { existing?.userId.orEmpty() },
+            email = entry.email.ifBlank { existing?.email.orEmpty() },
+            avatarPath = entry.avatarPath.ifBlank { existing?.avatarPath.orEmpty() },
+            publicKeyBase64 = existing?.publicKeyBase64.orEmpty(),
+            lanIp = existing?.lanIp.orEmpty(),
+            meshEndpointId = existing?.meshEndpointId.orEmpty(),
+            lastSeen = System.currentTimeMillis(),
+            route = entry.route,
+            isAccepted = true
+        )
+        upsertPeer(peer)
+        return getPeerByAnyId(peer.canonicalConversationKey()) ?: peer
     }
 
     private fun readPeerArray(prefKey: String): List<Peer> {
@@ -509,6 +629,7 @@ class AppStore private constructor(context: Context) {
                         unreadCount = obj.optInt("unread", 0),
                         email = obj.optString("email", ""),
                         username = obj.optString("username", ""),
+                        userId = obj.optString("userId", ""),
                         lastMessagePreview = obj.optString("lastPreview", ""),
                         lastMessageTime = obj.optLong("lastMsgTime", 0L),
                         lastMessageOutgoing = obj.optBoolean("lastOut", false),
@@ -630,6 +751,7 @@ class AppStore private constructor(context: Context) {
             unreadCount = maxOf(base.unreadCount, update.unreadCount),
             email = base.email.ifBlank { update.email },
             username = base.username.ifBlank { update.username },
+            userId = base.userId.ifBlank { update.userId },
             lastMessagePreview = if (update.lastMessageTime >= base.lastMessageTime && update.lastMessagePreview.isNotBlank())
                 update.lastMessagePreview else base.lastMessagePreview.ifBlank { update.lastMessagePreview },
             lastMessageTime = maxOf(base.lastMessageTime, update.lastMessageTime),
@@ -857,6 +979,7 @@ class AppStore private constructor(context: Context) {
                 put("unread", p.unreadCount)
                 put("email", p.email)
                 put("username", p.username)
+                put("userId", p.userId)
                 put("lastPreview", p.lastMessagePreview)
                 put("lastMsgTime", p.lastMessageTime)
                 put("lastOut", p.lastMessageOutgoing)
@@ -1058,6 +1181,7 @@ class AppStore private constructor(context: Context) {
     companion object {
         private const val PREFS_NAME = "airhybrid_prefs"
         private const val KEY_DEVICE_ID = "device_id"
+        private const val KEY_USER_ID = "short_user_id"
         private const val KEY_DISPLAY_NAME = "display_name"
         private const val KEY_USER_EMAIL = "user_email"
         private const val KEY_USERNAME = "username"
@@ -1082,12 +1206,26 @@ class AppStore private constructor(context: Context) {
         private var instance: AppStore? = null
 
         private val sharedPeersFlow = MutableStateFlow<List<Peer>>(emptyList())
+        private val sharedIncomingReqFlow = MutableStateFlow<List<FriendRequestEntry>>(emptyList())
+        private val sharedOutgoingReqFlow = MutableStateFlow<List<FriendRequestEntry>>(emptyList())
         private val sharedMessageFlows = ConcurrentHashMap<String, MutableStateFlow<List<ChatMessage>>>()
+
+        private const val KEY_INCOMING_REQUESTS = "incoming_friend_requests"
+        private const val KEY_OUTGOING_REQUESTS = "outgoing_friend_requests"
 
         fun getInstance(context: Context): AppStore {
             return instance ?: synchronized(this) {
                 instance ?: AppStore(context.applicationContext).also { instance = it }
             }
+        }
+
+        fun deriveShortUserId(deviceId: String): String {
+            val hash = CryptoManager.sha256("uid:$deviceId".toByteArray(Charsets.UTF_8))
+            val num = ((hash[0].toInt() and 0x7F) shl 24) or
+                ((hash[1].toInt() and 0xFF) shl 16) or
+                ((hash[2].toInt() and 0xFF) shl 8) or
+                (hash[3].toInt() and 0xFF)
+            return (100_000 + (num % 900_000)).toString()
         }
 
         fun hashHandle(normalized: String): String {

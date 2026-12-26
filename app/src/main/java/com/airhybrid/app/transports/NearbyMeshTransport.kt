@@ -37,6 +37,7 @@ class NearbyMeshTransport(
     private val localDeviceId: String,
     private val localDisplayName: () -> String,
     private val localUsername: () -> String,
+    private val localUserId: () -> String = { "" },
     private val onPeerDiscovered: (Peer) -> Unit,
     private val onPeerConnected: (String) -> Unit,
     private val onPacketReceived: (HybridPacket) -> Unit
@@ -136,9 +137,10 @@ class NearbyMeshTransport(
     }
 
     private fun buildEndpointMeta(): String {
-        val name = localDisplayName().take(18).replace("|", "")
-        val user = localUsername().take(18).replace("|", "")
-        return "$localDeviceId|$user|$name"
+        val name = localDisplayName().take(16).replace("|", "")
+        val user = localUsername().take(16).replace("|", "")
+        val uid = localUserId().take(10).replace("|", "")
+        return "$localDeviceId|$user|$name|$uid"
     }
 
     private fun parseEndpointMeta(endpointId: String, raw: String): Peer {
@@ -146,10 +148,12 @@ class NearbyMeshTransport(
         val id = parts.getOrNull(0)?.takeIf { it.isNotBlank() } ?: "nb_$endpointId"
         val user = parts.getOrNull(1).orEmpty()
         val name = parts.getOrNull(2)?.takeIf { it.isNotBlank() } ?: user.ifBlank { "Nearby" }
+        val uid = parts.getOrNull(3).orEmpty()
         return Peer(
             id = id,
             name = name,
             username = user,
+            userId = uid,
             lastSeen = System.currentTimeMillis(),
             route = RouteMode.MESH,
             meshEndpointId = endpointId
