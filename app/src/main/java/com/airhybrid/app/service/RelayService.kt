@@ -95,6 +95,7 @@ class RelayService : Service() {
     private var incomingVibrator: Vibrator? = null
     private var incomingRingTimeoutJob: Job? = null
     private val seenCallOfferIds = ConcurrentHashMap<String, Long>()
+    private val seenSosIds = ConcurrentHashMap<String, Long>()
 
     sealed class CallEvent {
         data class Ringing(val convKey: String, val callId: String, val route: RouteMode) : CallEvent()
@@ -811,6 +812,124 @@ class RelayService : Service() {
         routingEngine.sendControlPacketAllTransports(entry.peerId, PacketType.FRIEND_REJECT, payload)
     }
 
+    fun meshRadarStats(): String {
+        val lanCount = lanTransport.getDiscoveredPeers().size
+        val nearbyCount = nearbyMeshTransport.connectedCount()
+        val dtnCount = dtnBuffer.getAllIds().size
+        val avgHops = dtnBuffer.getAllPackets().let { list ->
+            if (list.isEmpty()) 0.0 else list.map { it.hopCount }.average()
+        }
+        val throttled = store.isBatterySaverThrottled()
+        return buildString {
+            append("• LAN peers reachable: $lanCount\n")
+            append("• Nearby P2P_CLUSTER links: $nearbyCount\n")
+            append("• DTN Relay buffer (TTL=25): $dtnCount packets\n")
+            append("• Average relay hops: ${String.format(java.util.Locale.US, "%.1f", avgHops)}\n")
+            append("• Battery Saver Relay (<15%): ${if (throttled) "ACTIVE (SOS prioritized)" else "OFF"}")
+        }
+    }
+
+    suspend fun sendLocation(peerIdOrKey: String, lat: Double, lng: Double, label: String): ChatMessage {
+        val convKey = store.resolveConversationKey(peerIdOrKey)
+        val payload = org.json.JSONObject().apply {
+            put("lat", lat)
+            put("lng", lng)
+            put("label", label.ifBlank { "Shared Location" })
+        }.toString()
+        val messageId = java.util.UUID.randomUUID().toString()
+        val msg = ChatMessage(
+            id = messageId,
+            peerId = convKey,
+            senderId = store.deviceId,
+            isOutgoing = true,
+            type = PacketType.LOCATION,
+            text = payload,
+            timestamp = System.currentTimeMillis(),
+            routeMode = routingEngine.activeRoute.value,
+            deliveryStatus = MessageStatus.PENDING
+        )
+        store.appendMessage(msg)
+        val targetWireId = store.getPeerByAnyId(convKey)?.id ?: peerIdOrKey
+        val res = routingEngine.sendMessageWithResult(
+            messageId = messageId,
+            senderId = store.deviceId,
+            receiverId = targetWireId,
+            plainText = payload,
+            sharedKey = store.deriveSessionKey(targetWireId),
+            type = PacketType.LOCATION
+        )
+        if (res.deliveredToTransport) store.updateMessageStatus(convKey, messageId, MessageStatus.SENT, res.route)
+        return msg.copy(routeMode = res.route)
+    }
+
+    suspend fun sendContactCard(peerIdOrKey: String, contact: Peer): ChatMessage {
+        val convKey = store.resolveConversationKey(peerIdOrKey)
+        val payload = org.json.JSONObject().apply {
+            put("name", contact.displayTitle())
+            put("username", contact.username)
+            put("userId", contact.userId.ifBlank { contact.id.take(8) })
+            put("id", contact.id)
+        }.toString()
+        val messageId = java.util.UUID.randomUUID().toString()
+        val msg = ChatMessage(
+            id = messageId,
+            peerId = convKey,
+            senderId = store.deviceId,
+            isOutgoing = true,
+            type = PacketType.CONTACT_CARD,
+            text = payload,
+            timestamp = System.currentTimeMillis(),
+            routeMode = routingEngine.activeRoute.value,
+            deliveryStatus = MessageStatus.PENDING
+        )
+        store.appendMessage(msg)
+        val targetWireId = store.getPeerByAnyId(convKey)?.id ?: peerIdOrKey
+        val res = routingEngine.sendMessageWithResult(
+            messageId = messageId,
+            senderId = store.deviceId,
+            receiverId = targetWireId,
+            plainText = payload,
+            sharedKey = store.deriveSessionKey(targetWireId),
+            type = PacketType.CONTACT_CARD
+        )
+        if (res.deliveredToTransport) store.updateMessageStatus(convKey, messageId, MessageStatus.SENT, res.route)
+        return msg.copy(routeMode = res.route)
+    }
+
+    suspend fun sendSosBroadcast(messageText: String, lat: Double?, lng: Double?) {
+        val sosId = java.util.UUID.randomUUID().toString()
+        seenSosIds[sosId] = System.currentTimeMillis()
+        val payload = org.json.JSONObject().apply {
+            put("sosId", sosId)
+            put("name", store.displayName)
+            put("username", store.username)
+            put("userId", store.userId)
+            put("text", messageText.ifBlank { "Emergency! I need help." })
+            if (lat != null && lng != null) {
+                put("lat", lat)
+                put("lng", lng)
+            }
+            put("ts", System.currentTimeMillis())
+        }.toString()
+        val packet = HybridPacket(
+            messageId = sosId,
+            senderId = store.deviceId,
+            receiverId = HybridPacket.BROADCAST_RECEIVER,
+            encryptedPayload = com.airhybrid.app.core.CryptoManager.encrypt(
+                payload,
+                store.deriveSessionKey(HybridPacket.BROADCAST_RECEIVER)
+            ),
+            ttl = HybridPacket.MAX_TTL,
+            type = PacketType.SOS_BROADCAST,
+            senderName = store.displayName,
+            senderUsername = store.username,
+            senderUserId = store.userId,
+            senderPublicKey = store.publicKeyBase64
+        )
+        dtnBuffer.put(packet)
+        routingEngine.sendRawPacketOverBestMesh(packet)
+    }
+
     fun cancelRequestNotification(idOrKey: String) {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         runCatching { nm.cancel(NOTIF_ID_REQ_BASE + (idOrKey.hashCode() and 0x0FFF)) }
@@ -1051,6 +1170,51 @@ class RelayService : Service() {
                 }
             }
 
+            PacketType.LOCATION -> {
+                val jsonText = String(decryptedBytes, Charsets.UTF_8)
+                val msg = ChatMessage(
+                    id = packet.messageId,
+                    peerId = convKey,
+                    senderId = packet.senderId,
+                    isOutgoing = false,
+                    type = PacketType.LOCATION,
+                    text = jsonText,
+                    timestamp = packet.timestamp,
+                    routeMode = route,
+                    delivered = true
+                )
+                deliverIncomingMessage(msg, peer.displayTitle(), "📍 Shared Location", convKey)
+                sendAckAsync(packet.senderId, packet.messageId)
+            }
+
+            PacketType.CONTACT_CARD -> {
+                val jsonText = String(decryptedBytes, Charsets.UTF_8)
+                val msg = ChatMessage(
+                    id = packet.messageId,
+                    peerId = convKey,
+                    senderId = packet.senderId,
+                    isOutgoing = false,
+                    type = PacketType.CONTACT_CARD,
+                    text = jsonText,
+                    timestamp = packet.timestamp,
+                    routeMode = route,
+                    delivered = true
+                )
+                deliverIncomingMessage(msg, peer.displayTitle(), "👤 Contact Card", convKey)
+                sendAckAsync(packet.senderId, packet.messageId)
+            }
+
+            PacketType.SOS_BROADCAST -> {
+                val obj = runCatching { org.json.JSONObject(String(decryptedBytes, Charsets.UTF_8)) }.getOrNull() ?: return
+                val sosId = obj.optString("sosId", packet.messageId)
+                if (seenSosIds.putIfAbsent(sosId, System.currentTimeMillis()) != null) return
+                val senderName = obj.optString("name", peer.displayTitle())
+                val msgText = obj.optString("text", "Emergency! I need help.")
+                val lat = if (obj.has("lat")) obj.optDouble("lat") else null
+                val lng = if (obj.has("lng")) obj.optDouble("lng") else null
+                showSosAlertNotification(sosId, senderName, obj.optString("username"), msgText, lat, lng)
+            }
+
             PacketType.CALL_SIGNAL -> {
                 val json = String(decryptedBytes, Charsets.UTF_8)
                 val obj = runCatching { org.json.JSONObject(json) }.getOrNull()
@@ -1202,6 +1366,8 @@ class RelayService : Service() {
     private fun handleBlindRelay(packet: HybridPacket) {
         if (packet.ttl <= 0) return
         if (ephemeralRelayCache.containsKey(packet.messageId)) return
+        // Auto-Relay Battery Saver: throttle non-emergency relays below 15% battery
+        if (packet.type != PacketType.SOS_BROADCAST && store.isBatterySaverThrottled()) return
 
         if (ephemeralRelayCache.size >= MAX_RELAY_CACHE) {
             val oldest = ephemeralRelayCache.entries.minByOrNull { it.value.storedAt }?.key
@@ -1276,11 +1442,60 @@ class RelayService : Service() {
                 description = "Instant alerts for incoming friend and contact requests"
                 enableVibration(true)
             }
+            val sosChannel = NotificationChannel(
+                CHANNEL_SOS,
+                "Emergency SOS Alerts",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "High-priority offline mesh emergency alerts"
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0, 800, 300, 800, 300, 800)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            }
             nm.createNotificationChannel(relayChannel)
             nm.createNotificationChannel(msgChannel)
             nm.createNotificationChannel(callChannel)
             nm.createNotificationChannel(reqChannel)
+            nm.createNotificationChannel(sosChannel)
         }
+    }
+
+    private fun showSosAlertNotification(
+        sosId: String,
+        senderName: String,
+        username: String,
+        text: String,
+        lat: Double?,
+        lng: Double?
+    ) {
+        val intent = if (lat != null && lng != null) {
+            Intent(Intent.ACTION_VIEW, android.net.Uri.parse("geo:$lat,$lng?q=$lat,$lng(SOS:$senderName)"))
+        } else {
+            Intent(this, MainActivity::class.java)
+        }.apply { flags = Intent.FLAG_ACTIVITY_NEW_TASK }
+        val pi = PendingIntent.getActivity(
+            this,
+            NOTIF_ID_SOS_BASE + (sosId.hashCode() and 0x0FFF),
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val coordText = if (lat != null && lng != null) {
+            "\n📍 ${String.format(java.util.Locale.US, "%.5f, %.5f", lat, lng)}"
+        } else ""
+        val who = if (username.isNotBlank()) "$senderName (@$username)" else senderName
+        val n = NotificationCompat.Builder(this, CHANNEL_SOS)
+            .setSmallIcon(R.drawable.ic_lock)
+            .setContentTitle("🚨 SOS EMERGENCY — $who")
+            .setContentText("$text$coordText")
+            .setStyle(NotificationCompat.BigTextStyle().bigText("$text$coordText"))
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        runCatching { nm?.notify(NOTIF_ID_SOS_BASE + (sosId.hashCode() and 0x0FFF), n) }
     }
 
     private fun showFriendRequestNotification(
@@ -1504,9 +1719,11 @@ class RelayService : Service() {
         private const val CHANNEL_MESSAGES = "airhybrid_messages"
         private const val CHANNEL_CALLS = "airhybrid_calls"
         private const val CHANNEL_REQUESTS = "airhybrid_requests"
+        private const val CHANNEL_SOS = "airhybrid_sos"
         private const val NOTIF_ID_RELAY = 1001
         private const val NOTIF_ID_INCOMING_CALL = 2001
         private const val NOTIF_ID_REQ_BASE = 3000
+        private const val NOTIF_ID_SOS_BASE = 4000
         const val ACTION_ACCEPT_CALL = "com.airhybrid.app.ACTION_ACCEPT_CALL"
         const val ACTION_DECLINE_CALL = "com.airhybrid.app.ACTION_DECLINE_CALL"
         private const val CLEANUP_INTERVAL_MS = 30_000L

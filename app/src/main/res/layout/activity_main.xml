@@ -862,14 +862,15 @@
                     android:textStyle="bold" />
             </LinearLayout>
 
-            <!-- Updates -->
+            <!-- Updates (Removed from bottom bar per UX — Bio/Status moved to Profile, Stories/Notes in top strip) -->
             <LinearLayout
                 android:id="@+id/navUpdates"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
-                android:layout_weight="1"
+                android:layout_weight="0"
                 android:gravity="center"
-                android:orientation="vertical">
+                android:orientation="vertical"
+                android:visibility="gone">
 
                 <FrameLayout
                     android:layout_width="60dp"
@@ -2440,6 +2441,48 @@
                     android:background="#080E12" />
 
                 <!-- Block / Unblock -->
+                <!-- Disappearing Messages -->
+                <LinearLayout
+                    android:id="@+id/rowInfoDisappear"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="?attr/selectableItemBackground"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="20dp"
+                    android:paddingVertical="14dp">
+
+                    <ImageView
+                        android:layout_width="22dp"
+                        android:layout_height="22dp"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_clock"
+                        app:tint="@color/wa_text_secondary" />
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="18dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Disappearing messages"
+                            android:textColor="@color/wa_text_primary"
+                            android:textSize="16sp" />
+
+                        <TextView
+                            android:id="@+id/tvInfoDisappearSub"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Off"
+                            android:textColor="@color/wa_text_secondary"
+                            android:textSize="13sp" />
+                    </LinearLayout>
+                </LinearLayout>
+
                 <LinearLayout
                     android:id="@+id/rowInfoBlock"
                     android:layout_width="match_parent"
@@ -2570,6 +2613,83 @@
             android:padding="7dp"
             android:src="@drawable/ic_call_end"
             app:tint="@color/white" />
+    </LinearLayout>
+
+    <!-- App Lock Security Overlay (4-Digit PIN + Device Biometric / Credential) -->
+    <LinearLayout
+        android:id="@+id/layoutAppLockScreen"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#0B141A"
+        android:clickable="true"
+        android:elevation="24dp"
+        android:focusable="true"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:padding="32dp"
+        android:visibility="gone">
+
+        <ImageView
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_lock"
+            app:tint="@color/wa_dark_accent" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="AM Air sms Locked"
+            android:textColor="@color/white"
+            android:textSize="22sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="Enter your 4-digit PIN to unlock"
+            android:textColor="@color/wa_text_secondary"
+            android:textSize="13sp" />
+
+        <EditText
+            android:id="@+id/etAppLockPin"
+            android:layout_width="180dp"
+            android:layout_height="52dp"
+            android:layout_marginTop="24dp"
+            android:background="@drawable/bg_date_chip"
+            android:gravity="center"
+            android:hint="• • • •"
+            android:inputType="numberPassword"
+            android:letterSpacing="0.4"
+            android:maxLength="4"
+            android:textColor="@color/white"
+            android:textColorHint="@color/wa_text_secondary"
+            android:textSize="20sp" />
+
+        <TextView
+            android:id="@+id/btnAppLockUnlock"
+            android:layout_width="180dp"
+            android:layout_height="44dp"
+            android:layout_marginTop="16dp"
+            android:background="@drawable/bg_chip_active"
+            android:backgroundTint="@color/wa_fab_green"
+            android:gravity="center"
+            android:text="Unlock"
+            android:textColor="#0B141A"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnAppLockBiometric"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:padding="8dp"
+            android:text="Use Fingerprint / Screen Lock"
+            android:textColor="@color/wa_dark_accent"
+            android:textSize="14sp" />
     </LinearLayout>
 
 </FrameLayout>

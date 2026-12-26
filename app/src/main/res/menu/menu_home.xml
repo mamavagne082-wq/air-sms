@@ -2,10 +2,11 @@
 <menu xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:id="@+id/home_saved_messages" android:title="Saved Messages" />
     <item android:id="@+id/home_new_group" android:title="New group" />
-    <item android:id="@+id/home_broadcast" android:title="Broadcast lists" />
+    <item android:id="@+id/home_sos_broadcast" android:title="🚨 SOS Emergency Broadcast" />
     <item android:id="@+id/home_linked_devices" android:title="Linked devices" />
     <item android:id="@+id/home_starred" android:title="Starred" />
     <item android:id="@+id/home_read_all" android:title="Read all" />
     <item android:id="@+id/home_appearance" android:title="Chat Appearance" />
+    <item android:id="@+id/home_mesh_radar" android:title="Mesh Radar" />
     <item android:id="@+id/home_settings" android:title="Settings" />
 </menu>

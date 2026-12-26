@@ -288,6 +288,32 @@ class ChatAdapter(
                     }
                 }
 
+                PacketType.LOCATION -> {
+                    val obj = runCatching { org.json.JSONObject(msg.text) }.getOrNull()
+                    val lat = obj?.optDouble("lat", 0.0) ?: 0.0
+                    val lng = obj?.optDouble("lng", 0.0) ?: 0.0
+                    val label = obj?.optString("label").orEmpty().ifBlank { "Shared Location" }
+                    layoutChip.visibility = View.VISIBLE
+                    ivIcon.setImageResource(R.drawable.ic_lock)
+                    tvAttachmentName.text = "📍 $label (${String.format(Locale.US, "%.4f, %.4f", lat, lng)})"
+                    layoutChip.setOnClickListener { onAttachmentClick(msg) }
+                }
+
+                PacketType.CONTACT_CARD -> {
+                    val obj = runCatching { org.json.JSONObject(msg.text) }.getOrNull()
+                    val name = obj?.optString("name", "Contact").orEmpty()
+                    val user = obj?.optString("username").orEmpty()
+                    val uid = obj?.optString("userId").orEmpty()
+                    layoutChip.visibility = View.VISIBLE
+                    ivIcon.setImageResource(R.drawable.ic_person_add)
+                    tvAttachmentName.text = buildString {
+                        append("👤 ").append(name)
+                        if (user.isNotBlank()) append(" (@$user)")
+                        if (uid.isNotBlank()) append(" • ID:$uid")
+                    }
+                    layoutChip.setOnClickListener { onAttachmentClick(msg) }
+                }
+
                 PacketType.FILE -> {
                     layoutChip.visibility = View.VISIBLE
                     ivIcon.setImageResource(R.drawable.ic_file)

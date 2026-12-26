@@ -199,8 +199,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvContactInfoRoute: TextView
     private lateinit var tvInfoNicknameSub: TextView
     private lateinit var tvInfoMediaSub: TextView
+    private lateinit var tvInfoDisappearSub: TextView
     private lateinit var tvInfoBlockLabel: TextView
     private lateinit var tvSettingUpdatesSub: TextView
+
+    // App Lock views
+    private lateinit var layoutAppLockScreen: View
+    private lateinit var etAppLockPin: EditText
+    private var lastBackgroundAtMs = 0L
+    private var appUnlocked = false
 
     // Profile views
     private lateinit var tvProfileStatusBubble: TextView
@@ -260,6 +267,16 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) saveCustomWallpaperFromUri(uri)
+    }
+
+    private val deviceUnlockLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            appUnlocked = true
+            layoutAppLockScreen.visibility = View.GONE
+            etAppLockPin.setText("")
+        }
     }
 
     private val transcribeLauncher = registerForActivityResult(
@@ -390,6 +407,9 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         store = AppStore.getInstance(this)
         store.runStartupMigrationIfNeeded()
+        if (store.blockScreenshots) {
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        }
         ThemeManager.applyTheme(this, store.currentTheme)
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
@@ -404,6 +424,11 @@ class MainActivity : AppCompatActivity() {
 
         if (store.isSignedIn) {
             showHomeScreen()
+            if (store.appLockEnabled) {
+                showAppLockOverlay()
+            } else {
+                appUnlocked = true
+            }
             requestRuntimePermissions()
             ensureOfflineRadiosEnabled(promptLocation = false)
             checkBatteryOptimization()
@@ -493,14 +518,26 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderNotesStrip(notes: List<NoteEntry>) {
+        val online = isCurrentlyOnline()
         val myNote = notes.firstOrNull { it.isMine }
-        val others = notes.filterNot { it.isMine }
+        val others = if (online) notes.filterNot { it.isMine } else emptyList()
+        val allStories = if (online) store.getActiveStories() else emptyList()
+        val myStory = allStories.firstOrNull { it.isMine }
+        val otherStories = allStories.filterNot { it.isMine }
+        val activeFriends = if (online) {
+            store.getPeers().filter { it.id != AppStore.SAVED_MESSAGES_KEY && !it.isGroup }
+        } else emptyList()
+
         noteAdapter.submit(
+            online = online,
             myName = store.displayName,
             myEmojiStatus = store.emojiStatus,
             myAvatar = store.profileAvatarPath,
             myNote = myNote,
-            otherNotes = others
+            myStory = myStory,
+            activeFriends = activeFriends,
+            otherNotes = others,
+            otherStories = otherStories
         )
     }
 
@@ -552,13 +589,24 @@ class MainActivity : AppCompatActivity() {
             AppUpdater.launchApkInstaller(this, apk)
         }
         if (store.isSignedIn) {
+            if (store.appLockEnabled && !appUnlocked) {
+                showAppLockOverlay()
+            } else if (store.appLockEnabled && lastBackgroundAtMs > 0L) {
+                val elapsed = System.currentTimeMillis() - lastBackgroundAtMs
+                if (elapsed >= store.appLockTimeoutMs) {
+                    appUnlocked = false
+                    showAppLockOverlay()
+                }
+            }
             relayService?.triggerFindNearby()
+            renderNotesStrip(store.getActiveNotes())
             checkForAppUpdateSilently()
         }
     }
 
     override fun onStop() {
         super.onStop()
+        lastBackgroundAtMs = System.currentTimeMillis()
         if (serviceBound) {
             relayService?.activeChatPeerId = null
             cancelServiceFlows()
@@ -666,8 +714,12 @@ class MainActivity : AppCompatActivity() {
         tvContactInfoRoute = findViewById(R.id.tvContactInfoRoute)
         tvInfoNicknameSub = findViewById(R.id.tvInfoNicknameSub)
         tvInfoMediaSub = findViewById(R.id.tvInfoMediaSub)
+        tvInfoDisappearSub = findViewById(R.id.tvInfoDisappearSub)
         tvInfoBlockLabel = findViewById(R.id.tvInfoBlockLabel)
         tvSettingUpdatesSub = findViewById(R.id.tvSettingUpdatesSub)
+
+        layoutAppLockScreen = findViewById(R.id.layoutAppLockScreen)
+        etAppLockPin = findViewById(R.id.etAppLockPin)
 
         tvProfileStatusBubble = findViewById(R.id.tvProfileStatusBubble)
         tvProfileAvatar = findViewById(R.id.tvProfileAvatar)
@@ -784,16 +836,20 @@ class MainActivity : AppCompatActivity() {
         }).attachToRecyclerView(rvMessages)
 
         noteAdapter = NoteAdapter(
-            onMyNoteClick = { showMyNoteDialog() },
-            onPeerNoteClick = { note ->
-                AlertDialog.Builder(this)
-                    .setTitle("${note.authorName}'s Note")
-                    .setMessage(note.text)
-                    .setPositiveButton("Message") { _, _ ->
-                        store.getPeerByAnyId(note.peerKey)?.let { openChat(it) }
-                    }
-                    .setNegativeButton("Close", null)
-                    .show()
+            onMyNoteClick = { showUnifiedNoteOrStorySheet() },
+            onPeerStoryOrNoteClick = { peer, story, note ->
+                if (story != null) {
+                    storyViewerLauncher.launch(StoryViewerActivity.createIntent(this, story.id))
+                } else if (note != null) {
+                    AlertDialog.Builder(this)
+                        .setTitle("${peer.displayTitle()}'s Note")
+                        .setMessage(note.text)
+                        .setPositiveButton("Reply") { _, _ -> openChat(peer) }
+                        .setNegativeButton("Close", null)
+                        .show()
+                } else {
+                    openChat(peer)
+                }
             }
         )
         rvNotesStrip.layoutManager = LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
@@ -893,7 +949,10 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<View>(R.id.rowInfoNickname).setOnClickListener { showSetNicknameDialog() }
         findViewById<View>(R.id.rowInfoMedia).setOnClickListener { showMediaSummaryDialog() }
+        findViewById<View>(R.id.rowInfoDisappear).setOnClickListener { showDisappearingTimerDialog() }
         findViewById<View>(R.id.rowInfoBlock).setOnClickListener { toggleBlockCurrentPeer() }
+        findViewById<View>(R.id.btnAppLockUnlock).setOnClickListener { verifyAppLockInput() }
+        findViewById<View>(R.id.btnAppLockBiometric).setOnClickListener { launchDeviceCredentialUnlock() }
         findViewById<View>(R.id.rowInfoClearChat).setOnClickListener {
             val peer = currentPeer ?: return@setOnClickListener
             store.clearChat(peer.id)
@@ -922,7 +981,7 @@ class MainActivity : AppCompatActivity() {
             currentPeer?.let { startLocalCall(it, isVideo = true) }
         }
         findViewById<View>(R.id.btnChatMenu).setOnClickListener { showChatOverflowMenu(it) }
-        findViewById<View>(R.id.btnAttach).setOnClickListener { filePickerLauncher.launch(arrayOf("*/*")) }
+        findViewById<View>(R.id.btnAttach).setOnClickListener { showAttachmentBottomSheet() }
         findViewById<View>(R.id.btnChatCamera).setOnClickListener { openCameraShortcut() }
         findViewById<View>(R.id.btnEmoji).setOnClickListener {
             etMessage.append("😊")
@@ -1245,11 +1304,8 @@ class MainActivity : AppCompatActivity() {
                     openChat(store.getOrCreateSavedMessagesPeer())
                     true
                 }
-                R.id.home_new_group -> { showAddContactDialog(isGroup = true); true }
-                R.id.home_broadcast -> {
-                    Toast.makeText(this, "Messages auto-relay over the mesh when offline", Toast.LENGTH_SHORT).show()
-                    true
-                }
+                R.id.home_new_group -> { showCreateGroupDialog(); true }
+                R.id.home_sos_broadcast -> { showSosConfirmDialog(); true }
                 R.id.home_linked_devices -> { showQrIdDialog(); true }
                 R.id.home_starred -> { selectFilter(ChatFilter.FAVORITES); true }
                 R.id.home_read_all -> {
@@ -1259,6 +1315,10 @@ class MainActivity : AppCompatActivity() {
                 }
                 R.id.home_appearance -> {
                     showChatAppearanceDialog()
+                    true
+                }
+                R.id.home_mesh_radar -> {
+                    showMeshRadarDialog()
                     true
                 }
                 R.id.home_settings -> { openProfileScreen(); true }
@@ -1469,14 +1529,289 @@ class MainActivity : AppCompatActivity() {
 
     private fun showPrivacyDialog() {
         val blockedCount = store.getBlockedPeerIds().size
+        val lockState = if (store.appLockEnabled) "ON" else "OFF"
+        val shotState = if (store.blockScreenshots) "ON" else "OFF"
+        val options = arrayOf(
+            "App Lock (PIN / Fingerprint): $lockState",
+            "App Lock Timeout",
+            "Block Screenshots (FLAG_SECURE): $shotState",
+            "Mesh Radar Diagnostics",
+            "Encryption Info ($blockedCount blocked)"
+        )
         AlertDialog.Builder(this)
-            .setTitle("Privacy & Encryption")
-            .setMessage(
-                "End-to-end encryption: AES-256-GCM + ECDH (secp256r1)\n" +
-                    "Blocked accounts: $blockedCount\n" +
-                    "Blind relay cache: RAM only (auto-deleted after forwarding)"
-            )
+            .setTitle("Privacy & Security")
+            .setItems(options) { _, idx ->
+                when (idx) {
+                    0 -> toggleOrSetupAppLock()
+                    1 -> showAppLockTimeoutDialog()
+                    2 -> {
+                        val next = !store.blockScreenshots
+                        store.blockScreenshots = next
+                        if (next) {
+                            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                        } else {
+                            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                        }
+                        Toast.makeText(this, if (next) "Screenshots blocked" else "Screenshots allowed", Toast.LENGTH_SHORT).show()
+                    }
+                    3 -> showMeshRadarDialog()
+                    4 -> AlertDialog.Builder(this)
+                        .setTitle("Privacy & Encryption")
+                        .setMessage("End-to-end encryption: AES-256-GCM + ECDH (secp256r1)\nBlocked accounts: $blockedCount\nBlind relay cache: RAM only")
+                        .setPositiveButton("OK", null)
+                        .show()
+                }
+            }
+            .show()
+    }
+
+    private fun toggleOrSetupAppLock() {
+        if (store.appLockEnabled) {
+            store.appLockEnabled = false
+            appUnlocked = true
+            Toast.makeText(this, "App Lock disabled", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val input = EditText(this).apply {
+            hint = "Enter 4-digit PIN"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            filters = arrayOf(android.text.InputFilter.LengthFilter(4))
+            setPadding(48, 32, 48, 16)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Set 4-Digit App Lock PIN")
+            .setView(input)
+            .setPositiveButton("Enable") { _, _ ->
+                val pin = input.text?.toString().orEmpty()
+                if (pin.length == 4) {
+                    store.setAppLockPin(pin)
+                    store.appLockEnabled = true
+                    appUnlocked = true
+                    Toast.makeText(this, "App Lock enabled", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this, "Enter exactly 4 digits", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun showAppLockTimeoutDialog() {
+        val labels = arrayOf("Immediately", "After 1 minute", "After 5 minutes")
+        val vals = longArrayOf(0L, 60_000L, 300_000L)
+        AlertDialog.Builder(this)
+            .setTitle("App Lock Timeout")
+            .setItems(labels) { _, idx ->
+                store.appLockTimeoutMs = vals[idx]
+                Toast.makeText(this, "Lock timeout: ${labels[idx]}", Toast.LENGTH_SHORT).show()
+            }
+            .show()
+    }
+
+    private fun showAppLockOverlay() {
+        layoutAppLockScreen.visibility = View.VISIBLE
+        etAppLockPin.setText("")
+    }
+
+    private fun verifyAppLockInput() {
+        val entered = etAppLockPin.text?.toString().orEmpty()
+        if (store.verifyAppLockPin(entered)) {
+            appUnlocked = true
+            layoutAppLockScreen.visibility = View.GONE
+            etAppLockPin.setText("")
+        } else {
+            etAppLockPin.error = "Wrong PIN"
+            etAppLockPin.setText("")
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun launchDeviceCredentialUnlock() {
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager ?: return
+        val intent = km.createConfirmDeviceCredentialIntent("Unlock AM Air sms", "Confirm your screen lock")
+        if (intent != null) {
+            runCatching { deviceUnlockLauncher.launch(intent) }
+        } else {
+            Toast.makeText(this, "No screen lock configured — use your 4-digit PIN", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun showMeshRadarDialog() {
+        val stats = relayService?.meshRadarStats() ?: "Relay service starting…"
+        AlertDialog.Builder(this)
+            .setTitle("Mesh Radar Diagnostics")
+            .setMessage(stats)
             .setPositiveButton("OK", null)
+            .show()
+    }
+
+    private fun showSosConfirmDialog() {
+        val input = EditText(this).apply {
+            setText("Emergency! I need help.")
+            setPadding(48, 32, 48, 16)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("🚨 SOS Emergency Broadcast")
+            .setMessage("Broadcasts your Name, ID, message & GPS coordinates to ALL nearby devices (LAN + Offline Mesh, TTL = 25) even without internet or SIM signal.")
+            .setView(input)
+            .setPositiveButton("SEND SOS NOW") { _, _ ->
+                val svc = relayService ?: return@setPositiveButton
+                val loc = getLastBestLocation()
+                val text = input.text?.toString()?.trim().orEmpty().ifBlank { "Emergency! I need help." }
+                lifecycleScope.launch {
+                    svc.sendSosBroadcast(text, loc?.latitude, loc?.longitude)
+                    Toast.makeText(this@MainActivity, "🚨 SOS Broadcast sent across Mesh & LAN!", Toast.LENGTH_LONG).show()
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun showUnifiedNoteOrStorySheet() {
+        if (!isCurrentlyOnline()) {
+            Toast.makeText(
+                this,
+                "Internet connection required to view or post Stories & Notes. Offline mode supports SMS & Calls only.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        val options = arrayOf(
+            "✍ Add Note (24h floating bubble)",
+            "📷 Add Photo Story (24h)",
+            "🎨 Add Text Story (24h)",
+            "View / Edit Bio & Emoji Status"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Your story & Note")
+            .setItems(options) { _, idx ->
+                when (idx) {
+                    0 -> showMyNoteDialog()
+                    1 -> storyPhotoLauncher.launch(
+                        androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                    2 -> showPostTextStoryDialog()
+                    3 -> showEditStatusDialog()
+                }
+            }
+            .show()
+    }
+
+    private fun showAttachmentBottomSheet() {
+        val options = arrayOf(
+            "📍 Share Location (GPS)",
+            "🖼 Photo / Document / File",
+            "👤 Share Contact Card"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Share")
+            .setItems(options) { _, idx ->
+                when (idx) {
+                    0 -> shareCurrentLocation()
+                    1 -> filePickerLauncher.launch(arrayOf("*/*"))
+                    2 -> showShareContactCardPicker()
+                }
+            }
+            .show()
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun getLastBestLocation(): android.location.Location? {
+        val fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val coarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!fine && !coarse) return null
+        val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+        return listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)
+            .mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }
+            .maxByOrNull { it.time }
+    }
+
+    private fun shareCurrentLocation() {
+        val peer = currentPeer ?: return
+        val convKey = currentConversationKey ?: store.resolveConversationKey(peer.id)
+        val fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val coarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!fine && !coarse) {
+            permissionsLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION))
+            return
+        }
+        val loc = getLastBestLocation()
+        if (loc == null) {
+            Toast.makeText(this, "Turn on Location (GPS) to share your coordinates", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val svc = relayService ?: return
+        lifecycleScope.launch {
+            svc.sendLocation(convKey, loc.latitude, loc.longitude, "My Location")
+        }
+    }
+
+    private fun showShareContactCardPicker() {
+        val peer = currentPeer ?: return
+        val convKey = currentConversationKey ?: store.resolveConversationKey(peer.id)
+        val contacts = store.getPeers().filter { it.id != AppStore.SAVED_MESSAGES_KEY && !it.isGroup }
+        if (contacts.isEmpty()) {
+            Toast.makeText(this, "No contacts to share yet", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val labels = contacts.map { "${it.displayTitle()} (@${it.username.ifBlank { it.id.take(6) }})" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Share Contact Card")
+            .setItems(labels) { _, idx ->
+                val svc = relayService ?: return@setItems
+                lifecycleScope.launch { svc.sendContactCard(convKey, contacts[idx]) }
+            }
+            .show()
+    }
+
+    private fun showCreateGroupDialog() {
+        val contacts = store.getPeers().filter { it.id != AppStore.SAVED_MESSAGES_KEY && !it.isGroup }
+        val checked = BooleanArray(contacts.size)
+        val nameInput = EditText(this).apply {
+            hint = "Group name (e.g. Friends Mesh)"
+            setPadding(48, 28, 48, 16)
+        }
+        if (contacts.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle("New Group")
+                .setView(nameInput)
+                .setPositiveButton("Create") { _, _ ->
+                    val grp = store.createGroupChat(nameInput.text?.toString().orEmpty(), emptyList())
+                    refreshPeersList()
+                    openChat(grp)
+                }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+            return
+        }
+        val labels = contacts.map { it.displayTitle() }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("New Group — Select Members")
+            .setView(nameInput)
+            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
+                checked[which] = isChecked
+            }
+            .setPositiveButton("Create") { _, _ ->
+                val selected = contacts.filterIndexed { i, _ -> checked[i] }
+                val grp = store.createGroupChat(nameInput.text?.toString().orEmpty(), selected)
+                refreshPeersList()
+                openChat(grp)
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun showDisappearingTimerDialog() {
+        val peer = currentPeer ?: return
+        val labels = arrayOf("Off", "24 hours", "7 days")
+        val durations = longArrayOf(0L, 24L * 60 * 60 * 1000, 7L * 24 * 60 * 60 * 1000)
+        AlertDialog.Builder(this)
+            .setTitle("Disappearing messages")
+            .setItems(labels) { _, idx ->
+                store.setDisappearingTimer(peer.id, durations[idx])
+                tvInfoDisappearSub.text = labels[idx]
+                Toast.makeText(this, "Disappearing timer: ${labels[idx]}", Toast.LENGTH_SHORT).show()
+            }
             .show()
     }
 
@@ -1603,7 +1938,8 @@ class MainActivity : AppCompatActivity() {
         tvChatPeerName.text = displayName
         tvBlockedBanner.visibility = if (store.isBlocked(convKey)) View.VISIBLE else View.GONE
 
-        // Live reactive StateFlow subscription — guarantees identical real-time timeline from Home OR Notification
+        // Prune disappearing messages + emit read receipt
+        store.pruneDisappearingMessages(convKey)
         clearReplyBar()
         refreshPinnedBanner(convKey)
         applySavedChatWallpaper()
@@ -1675,6 +2011,11 @@ class MainActivity : AppCompatActivity() {
         tvInfoNicknameSub.text = peer.nickname.ifBlank { "Tap to set local nickname" }
         val photoCount = store.getMessages(peer.id).count { it.type == PacketType.IMAGE && !it.deleted }
         tvInfoMediaSub.text = "$photoCount photo${if (photoCount == 1) "" else "s"}"
+        tvInfoDisappearSub.text = when (peer.disappearMs) {
+            24L * 60 * 60 * 1000 -> "24 hours"
+            7L * 24 * 60 * 60 * 1000 -> "7 days"
+            else -> "Off"
+        }
         tvInfoBlockLabel.text = if (store.isBlocked(peer.id)) "Unblock contact" else "Block contact"
 
         layoutChatScreen.visibility = View.GONE
@@ -2256,6 +2597,30 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleAttachmentClick(msg: ChatMessage) {
+        if (msg.type == PacketType.LOCATION) {
+            val obj = runCatching { JSONObject(msg.text) }.getOrNull() ?: return
+            val lat = obj.optDouble("lat", 0.0)
+            val lng = obj.optDouble("lng", 0.0)
+            val label = obj.optString("label", "Shared Location")
+            val uri = Uri.parse("geo:$lat,$lng?q=$lat,$lng($label)")
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+                .onFailure { Toast.makeText(this, "No map app found ($lat, $lng)", Toast.LENGTH_SHORT).show() }
+            return
+        }
+        if (msg.type == PacketType.CONTACT_CARD) {
+            val obj = runCatching { JSONObject(msg.text) }.getOrNull() ?: return
+            val id = obj.optString("id").ifBlank { return }
+            val peer = Peer(
+                id = id,
+                name = obj.optString("name", "Contact"),
+                username = obj.optString("username"),
+                userId = obj.optString("userId"),
+                isAccepted = true
+            )
+            store.upsertPeer(peer)
+            openChat(peer)
+            return
+        }
         if (msg.attachmentPath.isBlank()) return
         val file = File(msg.attachmentPath)
         if (!file.exists()) {

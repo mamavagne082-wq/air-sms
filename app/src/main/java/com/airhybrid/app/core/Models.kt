@@ -38,7 +38,10 @@ enum class PacketType {
     MSG_REACTION,
     PIN_MESSAGE,
     NOTE_SYNC,
-    STORY_SYNC
+    STORY_SYNC,
+    LOCATION,
+    CONTACT_CARD,
+    SOS_BROADCAST
 }
 
 enum class AppTheme(val id: String, val label: String) {
@@ -244,7 +247,9 @@ data class Peer(
     val nickname: String = "",
     val emojiStatus: String = "",
     val accentHex: String = "",
-    val bio: String = ""
+    val bio: String = "",
+    val memberIds: List<String> = emptyList(),
+    val disappearMs: Long = 0L
 ) {
     fun displayTitle(): String = nickname.ifBlank { name.ifBlank { username.ifBlank { id.take(8) } } }
 
@@ -337,7 +342,8 @@ data class ChatMessage(
     val replyToMsgId: String = "",
     val replyToPreview: String = "",
     val isPinned: Boolean = false,
-    val transcript: String = ""
+    val transcript: String = "",
+    val senderDisplayName: String = ""
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -360,6 +366,7 @@ data class ChatMessage(
         if (replyToPreview.isNotEmpty()) put("replyToPreview", replyToPreview)
         if (isPinned) put("pinned", true)
         if (transcript.isNotEmpty()) put("transcript", transcript)
+        if (senderDisplayName.isNotEmpty()) put("senderDisplayName", senderDisplayName)
     }
 
     companion object {
@@ -389,7 +396,8 @@ data class ChatMessage(
                     replyToMsgId = obj.optString("replyToMsgId", ""),
                     replyToPreview = obj.optString("replyToPreview", ""),
                     isPinned = obj.optBoolean("pinned", false),
-                    transcript = obj.optString("transcript", "")
+                    transcript = obj.optString("transcript", ""),
+                    senderDisplayName = obj.optString("senderDisplayName", "")
                 )
             } catch (_: Exception) {
                 null

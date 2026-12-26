@@ -98,6 +98,97 @@ class AppStore private constructor(context: Context) {
             prefs.edit().putString(KEY_WALLPAPER_PATH, value.trim()).apply()
         }
 
+    // --- Security & Privacy Suite (App Lock PIN, Timeout, FLAG_SECURE) ---
+
+    var appLockEnabled: Boolean
+        get() = prefs.getBoolean(KEY_APP_LOCK_ENABLED, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_APP_LOCK_ENABLED, value).apply()
+        }
+
+    var appLockTimeoutMs: Long
+        get() = prefs.getLong(KEY_APP_LOCK_TIMEOUT, 0L)
+        set(value) {
+            prefs.edit().putLong(KEY_APP_LOCK_TIMEOUT, value).apply()
+        }
+
+    var blockScreenshots: Boolean
+        get() = prefs.getBoolean(KEY_BLOCK_SCREENSHOTS, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_BLOCK_SCREENSHOTS, value).apply()
+        }
+
+    fun setAppLockPin(pin4: String) {
+        val hash = CryptoManager.sha256("pin:$pin4".toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        prefs.edit().putString(KEY_APP_LOCK_PIN_HASH, hash).apply()
+    }
+
+    fun hasAppLockPin(): Boolean = !prefs.getString(KEY_APP_LOCK_PIN_HASH, null).isNullOrBlank()
+
+    fun verifyAppLockPin(pin4: String): Boolean {
+        val saved = prefs.getString(KEY_APP_LOCK_PIN_HASH, null) ?: return false
+        val hash = CryptoManager.sha256("pin:$pin4".toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return saved == hash
+    }
+
+    fun isBatterySaverThrottled(): Boolean {
+        return runCatching {
+            val bm = appContext.getSystemService(Context.BATTERY_SERVICE) as? android.os.BatteryManager
+            val pct = bm?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: 100
+            val charging = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                bm?.isCharging == true
+            } else false
+            pct in 1..14 && !charging
+        }.getOrDefault(false)
+    }
+
+    @Synchronized
+    fun setDisappearingTimer(peerIdOrKey: String, durationMs: Long) {
+        val convKey = resolveConversationKey(peerIdOrKey)
+        val peers = readPeerArray(KEY_PEERS).map {
+            if (it.canonicalConversationKey() == convKey || it.id == peerIdOrKey) {
+                it.copy(disappearMs = durationMs)
+            } else it
+        }
+        savePeers(peers)
+        pruneDisappearingMessages(convKey)
+    }
+
+    @Synchronized
+    fun pruneDisappearingMessages(peerIdOrKey: String) {
+        val convKey = resolveConversationKey(peerIdOrKey)
+        val peer = getPeerByAnyId(convKey) ?: return
+        val ttl = peer.disappearMs
+        if (ttl <= 0L) return
+        val now = System.currentTimeMillis()
+        val msgs = readMessagesDirect(convKey)
+        val kept = msgs.filter { now - it.timestamp <= ttl }
+        if (kept.size != msgs.size) {
+            saveMessages(convKey, kept)
+            refreshPeerPreviewFromMessages(convKey, kept)
+        }
+    }
+
+    @Synchronized
+    fun createGroupChat(name: String, memberPeers: List<Peer>): Peer {
+        val groupId = "grp_${java.util.UUID.randomUUID().toString().take(10)}"
+        val memberIds = (memberPeers.map { it.id } + deviceId).distinct()
+        val groupPeer = Peer(
+            id = groupId,
+            name = name.trim().take(32).ifEmpty { "New Group" },
+            username = groupId,
+            lastSeen = System.currentTimeMillis(),
+            route = RouteMode.MESH,
+            isGroup = true,
+            isAccepted = true,
+            memberIds = memberIds
+        )
+        upsertPeer(groupPeer)
+        return groupPeer
+    }
+
     // --- Saved Messages (Telegram-style self-chat stored privately on-device) ---
 
     fun getOrCreateSavedMessagesPeer(): Peer {
@@ -763,7 +854,11 @@ class AppStore private constructor(context: Context) {
                         nickname = obj.optString("nickname", ""),
                         emojiStatus = obj.optString("emojiStatus", ""),
                         accentHex = obj.optString("accentHex", ""),
-                        bio = obj.optString("bio", "")
+                        bio = obj.optString("bio", ""),
+                        memberIds = obj.optJSONArray("members")?.let { mArr ->
+                            buildList { for (j in 0 until mArr.length()) add(mArr.getString(j)) }
+                        } ?: emptyList(),
+                        disappearMs = obj.optLong("disappearMs", 0L)
                     )
                     val convKey = p.canonicalConversationKey()
                     add(p.copy(isBlocked = blocked.contains(id) || blocked.contains(convKey)))
@@ -891,7 +986,9 @@ class AppStore private constructor(context: Context) {
             nickname = update.nickname.ifBlank { base.nickname },
             emojiStatus = update.emojiStatus.ifBlank { base.emojiStatus },
             accentHex = update.accentHex.ifBlank { base.accentHex },
-            bio = update.bio.ifBlank { base.bio }
+            bio = update.bio.ifBlank { base.bio },
+            memberIds = if (update.memberIds.isNotEmpty()) update.memberIds else base.memberIds,
+            disappearMs = if (update.disappearMs > 0L) update.disappearMs else base.disappearMs
         )
     }
 
@@ -1120,6 +1217,8 @@ class AppStore private constructor(context: Context) {
                 put("emojiStatus", p.emojiStatus)
                 put("accentHex", p.accentHex)
                 put("bio", p.bio)
+                if (p.memberIds.isNotEmpty()) put("members", JSONArray(p.memberIds))
+                if (p.disappearMs > 0L) put("disappearMs", p.disappearMs)
             })
         }
         return arr.toString()
@@ -1417,6 +1516,10 @@ class AppStore private constructor(context: Context) {
         private const val KEY_ACCENT_HEX = "accent_bubble_hex"
         private const val KEY_WALLPAPER_ID = "chat_wallpaper_id"
         private const val KEY_WALLPAPER_PATH = "custom_wallpaper_path"
+        private const val KEY_APP_LOCK_ENABLED = "app_lock_enabled"
+        private const val KEY_APP_LOCK_PIN_HASH = "app_lock_pin_hash"
+        private const val KEY_APP_LOCK_TIMEOUT = "app_lock_timeout_ms"
+        private const val KEY_BLOCK_SCREENSHOTS = "block_screenshots"
         private const val KEY_NOTES = "notes_24h"
         private const val KEY_STORIES = "stories_24h"
         const val SAVED_MESSAGES_KEY = "saved_messages"

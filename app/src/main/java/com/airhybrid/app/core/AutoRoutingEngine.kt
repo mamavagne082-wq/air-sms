@@ -215,7 +215,8 @@ class AutoRoutingEngine(
         markSeen(packet.messageId)
         if (type == PacketType.FRIEND_REQUEST ||
             type == PacketType.FRIEND_ACCEPT ||
-            type == PacketType.FRIEND_REJECT
+            type == PacketType.FRIEND_REJECT ||
+            type == PacketType.SOS_BROADCAST
         ) {
             dtnBuffer.put(packet)
         }
@@ -331,14 +332,17 @@ class AutoRoutingEngine(
                 }
             }
 
-            // Store compact SMS / ACK / Voice in DTN buffer for epidemic multi-hop forwarding.
-            // STRICT RULE: Never store Notes, Stories, Typing, Reactions, or Read Receipts in DTN!
-            if (packet.type == PacketType.TEXT ||
-                packet.type == PacketType.ACK ||
-                packet.type == PacketType.FILE_CHUNK
-            ) {
-                dtnBuffer.put(packet)
-            }
+        // Store compact SMS / ACK / Voice / Location / Contact / SOS in DTN buffer.
+        // STRICT RULE: Never store Notes, Stories, Typing, Reactions, or Read Receipts in DTN!
+        if (packet.type == PacketType.TEXT ||
+            packet.type == PacketType.ACK ||
+            packet.type == PacketType.FILE_CHUNK ||
+            packet.type == PacketType.LOCATION ||
+            packet.type == PacketType.CONTACT_CARD ||
+            packet.type == PacketType.SOS_BROADCAST
+        ) {
+            dtnBuffer.put(packet)
+        }
 
             _activeRoute.value = computeBestRoute()
             DispatchResult(mode, sent)
