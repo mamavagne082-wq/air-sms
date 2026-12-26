@@ -377,7 +377,6 @@ class RelayService : Service() {
         if (activeChatPeerId != msg.peerId) {
             store.incrementUnread(msg.peerId)
             showIncomingMessageNotification(msg.peerId, senderName, preview)
-            FloatingChatService.updateBadge(this, store.getTotalUnread())
         }
         _incomingMessages.tryEmit(msg)
     }

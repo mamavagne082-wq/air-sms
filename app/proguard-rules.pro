@@ -16,7 +16,6 @@
 # Keep Android entry points
 -keep public class com.airhybrid.app.MainActivity { *; }
 -keep public class com.airhybrid.app.service.RelayService { *; }
--keep public class com.airhybrid.app.service.FloatingChatService { *; }
 
 # Coroutines
 -dontwarn kotlinx.coroutines.debug.**

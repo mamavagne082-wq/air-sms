@@ -164,16 +164,6 @@
                 app:tint="?attr/ahTextPrimary" />
 
             <ImageButton
-                android:id="@+id/btnFloatingToggle"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/menu_floating_head"
-                android:padding="9dp"
-                android:src="@drawable/ic_bubble"
-                app:tint="?attr/ahTextPrimary" />
-
-            <ImageButton
                 android:id="@+id/btnProfile"
                 android:layout_width="40dp"
                 android:layout_height="40dp"

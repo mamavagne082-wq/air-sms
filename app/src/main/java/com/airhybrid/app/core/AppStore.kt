@@ -70,9 +70,9 @@ class AppStore(context: Context) {
     }
 
     var floatingHeadEnabled: Boolean
-        get() = prefs.getBoolean(KEY_FLOATING_HEAD, false)
-        set(value) {
-            prefs.edit().putBoolean(KEY_FLOATING_HEAD, value).apply()
+        get() = false
+        set(_) {
+            prefs.edit().putBoolean(KEY_FLOATING_HEAD, false).apply()
         }
 
     private fun loadOrCreateIdentity(): KeyPair {

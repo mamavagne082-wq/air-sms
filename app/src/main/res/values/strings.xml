@@ -21,7 +21,6 @@
     <string name="menu_audio_call">Audio call</string>
     <string name="menu_video_call">Video call</string>
     <string name="menu_screen_share">Share screen</string>
-    <string name="menu_floating_head">Floating chat head</string>
     <string name="menu_block_user">Block user</string>
     <string name="menu_unblock_user">Unblock user</string>
     <string name="menu_clear_chat">Clear chat</string>

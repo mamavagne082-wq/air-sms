@@ -49,7 +49,6 @@ import com.airhybrid.app.core.Peer
 import com.airhybrid.app.core.ReleaseInfo
 import com.airhybrid.app.core.RouteMode
 import com.airhybrid.app.media.MediaEngine
-import com.airhybrid.app.service.FloatingChatService
 import com.airhybrid.app.service.RelayService
 import com.airhybrid.app.ui.ChatAdapter
 import com.airhybrid.app.ui.PeerAdapter
@@ -296,7 +295,6 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.btnThemeToggle).setOnClickListener { toggleDarkLightMode() }
         findViewById<View>(R.id.btnTheme).setOnClickListener { showThemePicker() }
         findViewById<View>(R.id.btnProfile).setOnClickListener { showProfileDialog() }
-        findViewById<View>(R.id.btnFloatingToggle).setOnClickListener { toggleFloatingChatHead() }
         findViewById<View>(R.id.btnAddPeer).setOnClickListener { showAddContactDialog() }
 
         // Live searchable chats & contacts
@@ -374,7 +372,6 @@ class MainActivity : AppCompatActivity() {
         serviceCollectJobs += lifecycleScope.launch {
             svc.activeRoute.collect { mode ->
                 updateStatusDots(mode)
-                FloatingChatService.updateRoute(this@MainActivity, mode)
             }
         }
 
@@ -443,7 +440,6 @@ class MainActivity : AppCompatActivity() {
         peerAdapter.submitList(filtered)
         layoutEmptyPeers.visibility = if (filtered.isEmpty()) View.VISIBLE else View.GONE
         rvPeers.visibility = if (filtered.isEmpty()) View.GONE else View.VISIBLE
-        FloatingChatService.updateBadge(this, store.getTotalUnread())
     }
 
     private fun showAuthScreen() {
@@ -461,9 +457,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun startRelayAnchor() {
         RelayService.start(this)
-        if (store.floatingHeadEnabled && Settings.canDrawOverlays(this)) {
-            FloatingChatService.show(this)
-        }
     }
 
     private fun launchGmailAccountPicker() {
@@ -602,7 +595,6 @@ class MainActivity : AppCompatActivity() {
         currentPeer = store.getPeer(peer.id) ?: peer
         relayService?.activeChatPeerId = peer.id
         store.clearUnread(peer.id)
-        FloatingChatService.updateBadge(this, store.getTotalUnread())
 
         val displayName = currentPeer!!.name.ifBlank { currentPeer!!.id.take(8) }
         tvChatAvatar.text = displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
@@ -926,10 +918,6 @@ class MainActivity : AppCompatActivity() {
                     requestScreenShare()
                     true
                 }
-                R.id.action_floating_head -> {
-                    toggleFloatingChatHead()
-                    true
-                }
                 R.id.action_toggle_block -> {
                     val nextBlocked = !store.isBlocked(peer.id)
                     store.setBlocked(peer.id, nextBlocked)
@@ -1066,29 +1054,6 @@ class MainActivity : AppCompatActivity() {
             }
             .setNegativeButton(R.string.cancel, null)
             .show()
-    }
-
-    private fun toggleFloatingChatHead() {
-        if (!Settings.canDrawOverlays(this)) {
-            val intent = Intent(
-                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                Uri.parse("package:$packageName")
-            )
-            startActivity(intent)
-            Toast.makeText(this, "Allow overlay permission for chat head", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val next = !store.floatingHeadEnabled
-        store.floatingHeadEnabled = next
-        if (next) {
-            FloatingChatService.show(this)
-            FloatingChatService.updateBadge(this, store.getTotalUnread())
-            relayService?.activeRoute?.value?.let { FloatingChatService.updateRoute(this, it) }
-            Toast.makeText(this, "Chat head enabled", Toast.LENGTH_SHORT).show()
-        } else {
-            FloatingChatService.hide(this)
-            Toast.makeText(this, "Chat head disabled", Toast.LENGTH_SHORT).show()
-        }
     }
 
     private fun requestRuntimePermissions() {

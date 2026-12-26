@@ -4,9 +4,6 @@
         android:id="@+id/action_screen_share"
         android:title="@string/menu_screen_share" />
     <item
-        android:id="@+id/action_floating_head"
-        android:title="@string/menu_floating_head" />
-    <item
         android:id="@+id/action_toggle_block"
         android:title="@string/menu_block_user" />
     <item
