@@ -76,13 +76,13 @@ class FriendRequestAdapter(
 
             if (isIncomingList) {
                 btnAccept.visibility = View.VISIBLE
-                btnAccept.text = "Confirm"
-                btnDelete.text = "Delete"
+                btnAccept.text = "Follow Back"
+                btnDelete.text = "Remove"
                 btnAccept.setOnClickListener { onAccept(entry) }
                 btnDelete.setOnClickListener { onRejectOrCancel(entry) }
             } else {
                 btnAccept.visibility = View.GONE
-                btnDelete.text = "Cancel request"
+                btnDelete.text = "Following"
                 btnDelete.setOnClickListener { onRejectOrCancel(entry) }
             }
         }

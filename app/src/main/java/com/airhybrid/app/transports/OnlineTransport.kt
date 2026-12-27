@@ -1,9 +1,12 @@
 package com.airhybrid.app.transports
 
+import android.util.Base64
 import android.util.Log
 import com.airhybrid.app.core.AppStore
 import com.airhybrid.app.core.CryptoManager
+import com.airhybrid.app.core.DiscoverUser
 import com.airhybrid.app.core.HybridPacket
+import com.airhybrid.app.core.PacketType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -11,48 +14,64 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
+import java.io.EOFException
+import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Socket
-import java.nio.ByteBuffer
+import java.net.URL
+import java.security.SecureRandom
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
 /**
- * Pure-JDK TLS MQTT v3.1.1 Public Internet Relay Transport (zero external libraries).
- * - Automatic multi-broker failover across global TLS 8883 brokers (EMQX, HiveMQ, Mosquitto)
- *   so Wi-Fi <-> Mobile Data (Bangladesh & worldwide, CGNAT, v7 & v8) connects reliably.
- * - cleanSession = false + QoS 1 persistent queue for offline/backgrounded recipients.
- * - Subscribes to deviceId, @username, handle hashes, userId, email hash, and broadcast topics.
- * - Dedicated QoS 0 binary media channel (`amairsms/v1/m/<target>`) for real-time audio/video calls.
- * - 25-second PINGREQ/PINGRESP keep-alive heartbeat.
+ * Pure-JDK Zero-Deployment Encrypted MQTT-over-WSS Internet Transport (zero external libraries).
+ *
+ * Uses RFC 6455 Binary WebSockets (`wss://broker.emqx.io:8084/mqtt` primary,
+ * `wss://broker.hivemq.com:8884/mqtt` automatic fallback) over standard HTTPS port TLS,
+ * passing cleanly through Banglalink/Robi/GP mobile data, restrictive CGNATs, and Wi-Fi routers.
+ *
+ * Topic namespace (`amairsms/v1/`):
+ * - `amairsms/v1/user/<token>/inbox` (QoS 1) for deviceId, @username, userId, handle hashes
+ * - `amairsms/v1/user/<token>/calls` (QoS 1) for real-time audio/video call signaling
+ * - `amairsms/v1/directory/announce/<username>` (retained) & `amairsms/v1/directory/announce/#`
+ * - `amairsms/v1/m/<token>` (QoS 0) for binary cross-network live audio & video frames
  */
 class OnlineTransport(
     private val localDeviceId: String,
     private val localUsername: () -> String = { "" },
     private val localUserId: () -> String = { "" },
     private val localEmail: () -> String = { "" },
+    private val localDisplayName: () -> String = { "" },
+    private val localBio: () -> String = { "" },
+    private val localPublicKey: () -> String = { "" },
     private val onPacketReceived: (HybridPacket) -> Unit,
     private val onCallMediaReceived: (ByteArray) -> Unit = {},
-    private val onConnectedCallback: () -> Unit = {}
+    private val onDirectoryUserReceived: (DiscoverUser) -> Unit = {},
+    private val onConnectedCallback: () -> Unit = {},
+    private val onDirectPacketReceived: ((HybridPacket, Boolean) -> Unit)? = null
 ) {
 
     private val running = AtomicBoolean(false)
     private val connected = AtomicBoolean(false)
     private val packetIdSeq = AtomicInteger(1)
+    private val secureRandom = SecureRandom()
 
     @Volatile
     private var activeBroker: String = ""
 
     @Volatile
-    private var tcpSocket: Socket? = null
+    private var activeSocket: Socket? = null
 
     @Volatile
-    private var tcpOutput: BufferedOutputStream? = null
+    private var rawOutput: BufferedOutputStream? = null
     private val writeLock = Any()
 
     private var connectionJob: Job? = null
@@ -70,16 +89,23 @@ class OnlineTransport(
         if (!running.compareAndSet(false, true)) return
         connectionJob = scope.launch(Dispatchers.IO) {
             var backoffMs = INITIAL_BACKOFF_MS
-            var brokerIdx = 0
+            var primaryFailures = 0
             while (isActive && running.get()) {
-                val (host, port, useTls) = BROKERS[brokerIdx % BROKERS.size]
+                // Strongly prefer primary EMQX cluster so Wi-Fi & mobile peers stay on the same broker;
+                // only try HiveMQ fallback after 2 consecutive primary failures.
+                val spec = if (primaryFailures < 2) SHARED_CLUSTER[0] else SHARED_CLUSTER[1]
                 try {
-                    connectMqttAndRead(host, port, useTls)
+                    connectWssMqttAndRead(spec)
+                    primaryFailures = 0
                     backoffMs = INITIAL_BACKOFF_MS
                 } catch (e: Exception) {
-                    Log.w(TAG, "Relay ($host:$port) error: ${e.message}")
+                    Log.w(TAG, "WSS Relay (${spec.host}:${spec.port}) error: ${e.message}")
                     closeSocket()
-                    brokerIdx++
+                    if (spec == SHARED_CLUSTER[0]) {
+                        primaryFailures++
+                    } else {
+                        primaryFailures = 0
+                    }
                 }
                 if (!running.get()) break
                 delay(backoffMs)
@@ -101,15 +127,13 @@ class OnlineTransport(
         val scope = scopeRef ?: return
         if (connectionJob?.isActive == true) return
         connectionJob = scope.launch(Dispatchers.IO) {
-            var brokerIdx = 0
-            while (isActive && running.get() && !connected.get() && brokerIdx < BROKERS.size) {
-                val (host, port, useTls) = BROKERS[brokerIdx]
+            for (spec in SHARED_CLUSTER) {
+                if (!isActive || !running.get() || connected.get()) break
                 try {
-                    connectMqttAndRead(host, port, useTls)
+                    connectWssMqttAndRead(spec)
                     break
                 } catch (_: Exception) {
                     closeSocket()
-                    brokerIdx++
                 }
             }
         }
@@ -119,7 +143,42 @@ class OnlineTransport(
         if (!connected.get()) return
         val scope = scopeRef ?: return
         scope.launch(Dispatchers.IO) {
-            runCatching { subscribeAllIdentityTopics() }
+            runCatching {
+                subscribeAllIdentityTopics()
+                publishDirectoryPresence()
+            }
+        }
+    }
+
+    fun publishDirectoryPresenceNow() {
+        if (!connected.get()) return
+        val scope = scopeRef ?: return
+        scope.launch(Dispatchers.IO) {
+            runCatching { publishDirectoryPresence() }
+        }
+    }
+
+    suspend fun fetchCustomRelayUsers(): List<DiscoverUser> = withContext(Dispatchers.IO) {
+        if (CUSTOM_RELAY_HTTP_URL.isBlank()) return@withContext emptyList()
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL("$CUSTOM_RELAY_HTTP_URL/api/users").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 5000
+                readTimeout = 7000
+            }
+            if (conn.responseCode !in 200..299) return@withContext emptyList()
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val arr = JSONObject(body).optJSONArray("users") ?: return@withContext emptyList()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { DiscoverUser.fromJson(it)?.let(::add) }
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        } finally {
+            conn?.disconnect()
         }
     }
 
@@ -136,25 +195,65 @@ class OnlineTransport(
 
     fun activeBrokerName(): String = activeBroker.ifBlank { "Offline" }
 
-    suspend fun send(packet: HybridPacket): Boolean = withContext(Dispatchers.IO) {
-        sendViaWebSocketOnly(packet)
-    }
+    suspend fun send(packet: HybridPacket, extraTargets: List<String> = emptyList()): Boolean =
+        withContext(Dispatchers.IO) {
+            sendViaWebSocketOnly(packet, extraTargets)
+        }
 
-    fun sendViaWebSocketOnly(packet: HybridPacket): Boolean {
+    fun sendViaWebSocketOnly(packet: HybridPacket, extraTargets: List<String> = emptyList()): Boolean {
         if (!connected.get()) return false
         val jsonBytes = packet.toJson().toByteArray(Charsets.UTF_8)
-        val topic = inboxTopicFor(packet.receiverId)
-        val qos = if (packet.receiverId == HybridPacket.BROADCAST_RECEIVER) 0 else 1
-        return publishMqtt(topic, jsonBytes, qos = qos)
+        if (packet.receiverId == HybridPacket.BROADCAST_RECEIVER) {
+            return publishMqtt(TOPIC_BROADCAST_ALL, jsonBytes, qos = 0)
+        }
+        val targets = (listOf(packet.receiverId) + extraTargets)
+            .map { normalizeTarget(it) }
+            .filter { it.isNotEmpty() && it != "*" }
+            .distinct()
+        if (targets.isEmpty()) return false
+
+        var anySent = false
+        targets.forEach { target ->
+            val okInbox = publishMqtt("${TOPIC_USER_PREFIX}$target$SUFFIX_INBOX", jsonBytes, qos = 1)
+            if (okInbox) anySent = true
+            if (packet.type == PacketType.CALL_SIGNAL) {
+                val okCalls = publishMqtt("${TOPIC_USER_PREFIX}$target$SUFFIX_CALLS", jsonBytes, qos = 1)
+                if (okCalls) anySent = true
+            }
+        }
+        return anySent
     }
 
-    suspend fun sendHttpFallbackOnly(packet: HybridPacket): Boolean = withContext(Dispatchers.IO) {
+    suspend fun sendHttpFallbackOnly(
+        packet: HybridPacket,
+        extraTargets: List<String> = emptyList()
+    ): Boolean = withContext(Dispatchers.IO) {
         if (!connected.get()) {
-            // Try a quick direct connect once if network just came up
             triggerReconnect()
-            delay(650)
+            delay(750)
         }
-        sendViaWebSocketOnly(packet)
+        if (sendViaWebSocketOnly(packet, extraTargets)) return@withContext true
+
+        // Optional self-hosted relay-server HTTP fallback
+        if (CUSTOM_RELAY_HTTP_URL.isNotBlank()) {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL("$CUSTOM_RELAY_HTTP_URL/api/relay").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 4000
+                    readTimeout = 5000
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                }
+                conn.outputStream.use { it.write(packet.toJson().toByteArray(Charsets.UTF_8)) }
+                return@withContext conn.responseCode in 200..299
+            } catch (_: Exception) {
+                return@withContext false
+            } finally {
+                conn?.disconnect()
+            }
+        }
+        false
     }
 
     fun sendCallMedia(targetIds: List<String>, payload: ByteArray): Boolean {
@@ -171,41 +270,50 @@ class OnlineTransport(
         return sentAny
     }
 
-    private fun connectMqttAndRead(host: String, port: Int, useTls: Boolean) {
-        val socket = if (useTls) {
-            SSLSocketFactory.getDefault().createSocket()
-        } else {
-            Socket()
+    private fun connectWssMqttAndRead(spec: BrokerSpec) {
+        val rawSocket = SSLSocketFactory.getDefault().createSocket()
+        rawSocket.connect(InetSocketAddress(spec.host, spec.port), CONNECT_TIMEOUT_MS)
+        rawSocket.tcpNoDelay = true
+        rawSocket.soTimeout = READ_TIMEOUT_MS
+
+        if (rawSocket is SSLSocket) {
+            runCatching {
+                val params = rawSocket.sslParameters
+                params.serverNames = listOf(SNIHostName(spec.host))
+                rawSocket.sslParameters = params
+            }
+            rawSocket.startHandshake()
         }
-        socket.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
-        socket.tcpNoDelay = true
-        socket.soTimeout = READ_TIMEOUT_MS
 
-        val out = BufferedOutputStream(socket.getOutputStream(), 16 * 1024)
-        val input = DataInputStream(BufferedInputStream(socket.getInputStream(), 16 * 1024))
+        val out = BufferedOutputStream(rawSocket.getOutputStream(), 16 * 1024)
+        val rawIn = BufferedInputStream(rawSocket.getInputStream(), 16 * 1024)
 
-        // 1. Send MQTT v3.1.1 CONNECT (cleanSession = false so offline QoS 1 messages queue)
+        performWebSocketUpgrade(rawIn, out, spec)
+
+        val wsIn = DataInputStream(rawIn)
+        val rxBuffer = ByteArrayOutputStream(8192)
+
+        activeSocket = rawSocket
+        rawOutput = out
+
         sendMqttConnect(out)
 
-        // 2. Read CONNACK
-        val connack = readMqttPacket(input) ?: throw IllegalStateException("No CONNACK from $host")
+        val connack = readNextMqttPacketFromWs(wsIn, out, rxBuffer)
+            ?: throw IllegalStateException("No MQTT CONNACK over WSS from ${spec.host}")
         if (connack.type != TYPE_CONNACK || connack.payload.size < 2 || connack.payload[1].toInt() != 0) {
             throw IllegalStateException("MQTT CONNACK rejected (${connack.type})")
         }
 
-        tcpSocket = socket
-        tcpOutput = out
-        activeBroker = "$host:$port"
+        activeBroker = "wss://${spec.host}:${spec.port}${spec.path}"
         connected.set(true)
-        Log.d(TAG, "Connected to public relay $host:$port as $clientId")
+        Log.d(TAG, "Connected to WSS relay $activeBroker as $clientId")
 
-        // 3. Subscribe to all canonical identities & media channel
         subscribeAllIdentityTopics()
+        publishDirectoryPresence()
         runCatching { onConnectedCallback() }
 
-        // 4. Read loop
-        while (running.get() && !socket.isClosed) {
-            val pkt = readMqttPacket(input) ?: break
+        while (running.get() && !rawSocket.isClosed) {
+            val pkt = readNextMqttPacketFromWs(wsIn, out, rxBuffer) ?: break
             when (pkt.type) {
                 TYPE_PUBLISH -> handleIncomingPublish(pkt.flags, pkt.payload)
                 TYPE_PUBACK, TYPE_SUBACK, TYPE_PINGRESP -> Unit
@@ -214,15 +322,181 @@ class OnlineTransport(
         closeSocket()
     }
 
+    private fun performWebSocketUpgrade(
+        rawIn: BufferedInputStream,
+        out: BufferedOutputStream,
+        spec: BrokerSpec
+    ) {
+        val nonce = ByteArray(16).also { secureRandom.nextBytes(it) }
+        val wsKey = Base64.encodeToString(nonce, Base64.NO_WRAP)
+        val req = buildString {
+            append("GET ").append(spec.path).append(" HTTP/1.1\r\n")
+            append("Host: ").append(spec.host).append(':').append(spec.port).append("\r\n")
+            append("Upgrade: websocket\r\n")
+            append("Connection: Upgrade\r\n")
+            append("Sec-WebSocket-Key: ").append(wsKey).append("\r\n")
+            append("Sec-WebSocket-Version: 13\r\n")
+            append("Sec-WebSocket-Protocol: mqtt\r\n")
+            append("\r\n")
+        }
+        out.write(req.toByteArray(Charsets.US_ASCII))
+        out.flush()
+
+        val statusLine = readAsciiLine(rawIn)
+            ?: throw IllegalStateException("EOF waiting for WSS 101 from ${spec.host}")
+        if (!statusLine.contains(" 101 ")) {
+            throw IllegalStateException("WSS handshake rejected: $statusLine")
+        }
+        while (true) {
+            val line = readAsciiLine(rawIn) ?: throw EOFException("Truncated WSS headers")
+            if (line.isEmpty()) break
+        }
+    }
+
+    /** Reads a single CRLF line byte-by-byte so zero post-header WebSocket frame bytes are buffered away. */
+    private fun readAsciiLine(input: BufferedInputStream): String? {
+        val buf = ByteArrayOutputStream(128)
+        while (true) {
+            val b = input.read()
+            if (b == -1) return if (buf.size() == 0) null else buf.toString("US-ASCII")
+            if (b == '\n'.code) {
+                val raw = buf.toString("US-ASCII")
+                return if (raw.endsWith("\r")) raw.dropLast(1) else raw
+            }
+            buf.write(b)
+            if (buf.size() > 8192) throw IllegalStateException("HTTP header too large")
+        }
+    }
+
+    private fun readNextMqttPacketFromWs(
+        wsIn: DataInputStream,
+        out: BufferedOutputStream,
+        rxBuffer: ByteArrayOutputStream
+    ): MqttPacket? {
+        while (true) {
+            val existing = rxBuffer.toByteArray()
+            val parsed = tryParseMqttFromBuffer(existing)
+            if (parsed != null) {
+                val (pkt, consumed) = parsed
+                rxBuffer.reset()
+                if (consumed < existing.size) {
+                    rxBuffer.write(existing, consumed, existing.size - consumed)
+                }
+                return pkt
+            }
+
+            // Pull next WebSocket frame from socket
+            val b0 = try {
+                wsIn.read()
+            } catch (_: EOFException) {
+                return null
+            }
+            if (b0 == -1) return null
+            val b1 = wsIn.read()
+            if (b1 == -1) return null
+
+            val opcode = b0 and 0x0F
+            val masked = (b1 and 0x80) != 0
+            val len7 = b1 and 0x7F
+            val payloadLen: Int = when {
+                len7 < 126 -> len7
+                len7 == 126 -> wsIn.readUnsignedShort()
+                else -> {
+                    val longLen = wsIn.readLong()
+                    if (longLen < 0L || longLen > MAX_FRAME_BYTES) return null
+                    longLen.toInt()
+                }
+            }
+            if (payloadLen < 0 || payloadLen > MAX_FRAME_BYTES) return null
+
+            val maskKey = if (masked) ByteArray(4).also { wsIn.readFully(it) } else null
+            val framePayload = ByteArray(payloadLen)
+            if (payloadLen > 0) wsIn.readFully(framePayload)
+            if (maskKey != null) {
+                for (i in framePayload.indices) {
+                    framePayload[i] = (framePayload[i].toInt() xor (maskKey[i and 3].toInt() and 0xFF)).toByte()
+                }
+            }
+
+            when (opcode) {
+                WS_OPCODE_CLOSE -> return null
+                WS_OPCODE_PING -> writeWsFrame(out, WS_OPCODE_PONG, framePayload)
+                WS_OPCODE_PONG -> Unit
+                WS_OPCODE_CONT, WS_OPCODE_TEXT, WS_OPCODE_BINARY -> {
+                    if (framePayload.isNotEmpty()) rxBuffer.write(framePayload)
+                }
+            }
+        }
+    }
+
+    private fun tryParseMqttFromBuffer(buf: ByteArray): Pair<MqttPacket, Int>? {
+        if (buf.size < 2) return null
+        val first = buf[0].toInt() and 0xFF
+        val type = (first shr 4) and 0x0F
+        val flags = first and 0x0F
+
+        var pos = 1
+        var multiplier = 1
+        var remLen = 0
+        var count = 0
+        while (true) {
+            if (pos >= buf.size) return null
+            val encoded = buf[pos++].toInt() and 0xFF
+            remLen += (encoded and 127) * multiplier
+            if (++count > 4 || remLen > MAX_FRAME_BYTES) return null
+            if ((encoded and 128) == 0) break
+            multiplier *= 128
+        }
+        val totalLen = pos + remLen
+        if (buf.size < totalLen) return null
+        val payload = buf.copyOfRange(pos, totalLen)
+        return MqttPacket(type, flags, payload) to totalLen
+    }
+
     private fun subscribeAllIdentityTopics() {
         val tokens = buildIdentityTokens()
         val topics = mutableListOf<Pair<String, Int>>()
         tokens.forEach { t ->
-            topics.add("$TOPIC_INBOX_PREFIX$t" to 1)
+            topics.add("${TOPIC_USER_PREFIX}$t$SUFFIX_INBOX" to 1)
+            topics.add("${TOPIC_USER_PREFIX}$t$SUFFIX_CALLS" to 1)
             topics.add("$TOPIC_MEDIA_PREFIX$t" to 0)
         }
-        topics.add("${TOPIC_INBOX_PREFIX}all" to 0)
+        topics.add(TOPIC_BROADCAST_ALL to 0)
+        topics.add("$TOPIC_DIR_ANNOUNCE_PREFIX#" to 0)
+        topics.add(TOPIC_DIR_ANNOUNCE_ROOT to 0)
         sendMqttSubscribe(topics.distinctBy { it.first })
+    }
+
+    private fun publishDirectoryPresence() {
+        val uname = normalizeTarget(localUsername())
+        if (uname.isEmpty()) return
+        val entry = DiscoverUser(
+            deviceId = localDeviceId,
+            username = uname,
+            userId = localUserId().trim(),
+            name = localDisplayName().ifBlank { uname },
+            bio = localBio().take(80),
+            publicKey = localPublicKey(),
+            lastSeen = System.currentTimeMillis()
+        )
+        // Retained privacy-safe public entry (ZERO email or phone ever published)
+        val payloadBytes = entry.toPublicJson().toString().toByteArray(Charsets.UTF_8)
+        publishMqtt("$TOPIC_DIR_ANNOUNCE_PREFIX$uname", payloadBytes, qos = 1, retain = true)
+
+        if (CUSTOM_RELAY_HTTP_URL.isNotBlank()) {
+            runCatching {
+                val conn = (URL("$CUSTOM_RELAY_HTTP_URL/api/register").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 4000
+                    readTimeout = 4000
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                }
+                conn.outputStream.use { it.write(payloadBytes) }
+                conn.responseCode
+                conn.disconnect()
+            }
+        }
     }
 
     private fun buildIdentityTokens(): List<String> {
@@ -239,15 +513,6 @@ class OnlineTransport(
         addToken(localUserId())
         addToken(localEmail())
         return list.filter { it.isNotEmpty() }.distinct()
-    }
-
-    private fun inboxTopicFor(receiverId: String): String {
-        val clean = normalizeTarget(receiverId)
-        return if (clean == "*" || clean.isEmpty()) {
-            "${TOPIC_INBOX_PREFIX}all"
-        } else {
-            "$TOPIC_INBOX_PREFIX$clean"
-        }
     }
 
     private fun normalizeTarget(raw: String): String =
@@ -270,38 +535,51 @@ class OnlineTransport(
         }
 
         val payload = data.copyOfRange(pos, data.size)
-        if (topic.startsWith(TOPIC_MEDIA_PREFIX)) {
-            onCallMediaReceived(payload)
-        } else {
-            val jsonText = String(payload, Charsets.UTF_8)
-            HybridPacket.fromJson(jsonText)?.let(onPacketReceived)
+        when {
+            topic.startsWith(TOPIC_MEDIA_PREFIX) -> onCallMediaReceived(payload)
+            topic.startsWith(TOPIC_DIR_ANNOUNCE_ROOT) -> {
+                val obj = runCatching { JSONObject(String(payload, Charsets.UTF_8)) }.getOrNull() ?: return
+                DiscoverUser.fromJson(obj)?.let { user ->
+                    if (user.deviceId != localDeviceId && !user.username.equals(localUsername(), ignoreCase = true)) {
+                        onDirectoryUserReceived(user)
+                    }
+                }
+            }
+            else -> {
+                val jsonText = String(payload, Charsets.UTF_8)
+                val pkt = HybridPacket.fromJson(jsonText) ?: return
+                val isDirectMailbox = topic.startsWith(TOPIC_USER_PREFIX) &&
+                    topic != TOPIC_BROADCAST_ALL &&
+                    (topic.endsWith(SUFFIX_INBOX) || topic.endsWith(SUFFIX_CALLS))
+                val callback = onDirectPacketReceived
+                if (callback != null) {
+                    callback(pkt, isDirectMailbox)
+                } else {
+                    onPacketReceived(pkt)
+                }
+            }
         }
     }
 
     private fun sendMqttConnect(out: BufferedOutputStream) {
         val varAndPayload = ByteArrayOutputStream()
-        // Protocol Name "MQTT" + Level 4
         writeUtf8(varAndPayload, "MQTT")
-        varAndPayload.write(0x04)
-        // Connect Flags: 0x00 = cleanSession false (persists QoS 1 queue on broker)
-        varAndPayload.write(0x00)
-        // KeepAlive: 45s
+        varAndPayload.write(0x04) // MQTT 3.1.1
+        varAndPayload.write(0x00) // cleanSession = false (keeps queued QoS 1 packets offline)
         varAndPayload.write((KEEP_ALIVE_SEC shr 8) and 0xFF)
         varAndPayload.write(KEEP_ALIVE_SEC and 0xFF)
-        // Client Identifier
         writeUtf8(varAndPayload, clientId)
 
         val body = varAndPayload.toByteArray()
-        synchronized(writeLock) {
-            out.write(TYPE_CONNECT shl 4)
-            writeVarInt(out, body.size)
-            out.write(body)
-            out.flush()
-        }
+        val mqttFrame = ByteArrayOutputStream(body.size + 4)
+        mqttFrame.write(TYPE_CONNECT shl 4)
+        writeVarInt(mqttFrame, body.size)
+        mqttFrame.write(body)
+        writeWsFrame(out, WS_OPCODE_BINARY, mqttFrame.toByteArray())
     }
 
     private fun sendMqttSubscribe(topics: List<Pair<String, Int>>) {
-        val out = tcpOutput ?: return
+        val out = rawOutput ?: return
         val body = ByteArrayOutputStream()
         val pid = nextPacketId()
         body.write((pid shr 8) and 0xFF)
@@ -311,18 +589,15 @@ class OnlineTransport(
             body.write(qos and 0x03)
         }
         val bytes = body.toByteArray()
-        runCatching {
-            synchronized(writeLock) {
-                out.write((TYPE_SUBSCRIBE shl 4) or 0x02)
-                writeVarInt(out, bytes.size)
-                out.write(bytes)
-                out.flush()
-            }
-        }
+        val mqttFrame = ByteArrayOutputStream(bytes.size + 4)
+        mqttFrame.write((TYPE_SUBSCRIBE shl 4) or 0x02)
+        writeVarInt(mqttFrame, bytes.size)
+        mqttFrame.write(bytes)
+        runCatching { writeWsFrame(out, WS_OPCODE_BINARY, mqttFrame.toByteArray()) }
     }
 
-    private fun publishMqtt(topic: String, payload: ByteArray, qos: Int): Boolean {
-        val out = tcpOutput ?: return false
+    private fun publishMqtt(topic: String, payload: ByteArray, qos: Int, retain: Boolean = false): Boolean {
+        val out = rawOutput ?: return false
         val body = ByteArrayOutputStream(topic.length + 8 + payload.size)
         writeUtf8(body, topic)
         if (qos > 0) {
@@ -332,13 +607,13 @@ class OnlineTransport(
         }
         body.write(payload)
         val full = body.toByteArray()
+        val headerFlags = ((TYPE_PUBLISH shl 4) or ((qos and 0x03) shl 1) or (if (retain) 0x01 else 0x00))
+        val mqttFrame = ByteArrayOutputStream(full.size + 5)
+        mqttFrame.write(headerFlags)
+        writeVarInt(mqttFrame, full.size)
+        mqttFrame.write(full)
         return try {
-            synchronized(writeLock) {
-                out.write((TYPE_PUBLISH shl 4) or ((qos and 0x03) shl 1))
-                writeVarInt(out, full.size)
-                out.write(full)
-                out.flush()
-            }
+            writeWsFrame(out, WS_OPCODE_BINARY, mqttFrame.toByteArray())
             true
         } catch (_: Exception) {
             closeSocket()
@@ -347,44 +622,56 @@ class OnlineTransport(
     }
 
     private fun sendMqttPubAck(pidHi: Byte, pidLo: Byte) {
-        val out = tcpOutput ?: return
-        runCatching {
-            synchronized(writeLock) {
-                out.write(TYPE_PUBACK shl 4)
-                out.write(2)
-                out.write(pidHi.toInt() and 0xFF)
-                out.write(pidLo.toInt() and 0xFF)
-                out.flush()
-            }
-        }
+        val out = rawOutput ?: return
+        val pkt = byteArrayOf((TYPE_PUBACK shl 4).toByte(), 2, pidHi, pidLo)
+        runCatching { writeWsFrame(out, WS_OPCODE_BINARY, pkt) }
     }
 
     private fun sendMqttPingReq() {
-        val out = tcpOutput ?: return
+        val out = rawOutput ?: return
         try {
-            synchronized(writeLock) {
-                out.write(TYPE_PINGREQ shl 4)
-                out.write(0)
-                out.flush()
-            }
+            val pkt = byteArrayOf((TYPE_PINGREQ shl 4).toByte(), 0)
+            writeWsFrame(out, WS_OPCODE_BINARY, pkt)
         } catch (_: Exception) {
             closeSocket()
         }
     }
 
-    private data class MqttPacket(val type: Int, val flags: Int, val payload: ByteArray)
+    private fun writeWsFrame(out: BufferedOutputStream, opcode: Int, payload: ByteArray) {
+        val mask = ByteArray(4).also { secureRandom.nextBytes(it) }
+        val len = payload.size
+        val header = ByteArrayOutputStream(14)
+        header.write(0x80 or (opcode and 0x0F)) // FIN=1
+        when {
+            len <= 125 -> header.write(0x80 or len)
+            len <= 65535 -> {
+                header.write(0x80 or 126)
+                header.write((len shr 8) and 0xFF)
+                header.write(len and 0xFF)
+            }
+            else -> {
+                header.write(0x80 or 127)
+                val l = len.toLong()
+                for (shift in 56 downTo 0 step 8) {
+                    header.write(((l ushr shift) and 0xFFL).toInt())
+                }
+            }
+        }
+        header.write(mask)
 
-    private fun readMqttPacket(input: DataInputStream): MqttPacket? {
-        val first = input.read()
-        if (first == -1) return null
-        val type = (first shr 4) and 0x0F
-        val flags = first and 0x0F
-        val remLen = readVarInt(input)
-        if (remLen < 0 || remLen > MAX_FRAME_BYTES) return null
-        val payload = ByteArray(remLen)
-        if (remLen > 0) input.readFully(payload)
-        return MqttPacket(type, flags, payload)
+        val maskedPayload = ByteArray(len)
+        for (i in 0 until len) {
+            maskedPayload[i] = (payload[i].toInt() xor (mask[i and 3].toInt() and 0xFF)).toByte()
+        }
+
+        synchronized(writeLock) {
+            out.write(header.toByteArray())
+            if (len > 0) out.write(maskedPayload)
+            out.flush()
+        }
     }
+
+    private data class MqttPacket(val type: Int, val flags: Int, val payload: ByteArray)
 
     private fun writeUtf8(out: ByteArrayOutputStream, text: String) {
         val bytes = text.toByteArray(Charsets.UTF_8)
@@ -393,7 +680,7 @@ class OnlineTransport(
         out.write(bytes)
     }
 
-    private fun writeVarInt(out: BufferedOutputStream, value: Int) {
+    private fun writeVarInt(out: ByteArrayOutputStream, value: Int) {
         var x = value
         do {
             var digit = x % 128
@@ -401,20 +688,6 @@ class OnlineTransport(
             if (x > 0) digit = digit or 0x80
             out.write(digit)
         } while (x > 0)
-    }
-
-    private fun readVarInt(input: DataInputStream): Int {
-        var multiplier = 1
-        var value = 0
-        var count = 0
-        do {
-            val encoded = input.read()
-            if (encoded == -1) return -1
-            value += (encoded and 127) * multiplier
-            if (++count > 4) return -1
-            multiplier *= 128
-        } while ((encoded and 128) != 0)
-        return value
     }
 
     private fun nextPacketId(): Int {
@@ -426,35 +699,49 @@ class OnlineTransport(
     private fun closeSocket() {
         connected.set(false)
         activeBroker = ""
-        tcpOutput = null
+        rawOutput = null
         try {
-            tcpSocket?.close()
+            activeSocket?.close()
         } catch (_: Exception) {
         }
-        tcpSocket = null
+        activeSocket = null
     }
 
     companion object {
         private const val TAG = "OnlineTransport"
-        private const val TOPIC_INBOX_PREFIX = "amairsms/v1/u/"
+        private const val TOPIC_USER_PREFIX = "amairsms/v1/user/"
+        private const val SUFFIX_INBOX = "/inbox"
+        private const val SUFFIX_CALLS = "/calls"
+        private const val TOPIC_BROADCAST_ALL = "amairsms/v1/user/all"
         private const val TOPIC_MEDIA_PREFIX = "amairsms/v1/m/"
+        private const val TOPIC_DIR_ANNOUNCE_ROOT = "amairsms/v1/directory/announce"
+        private const val TOPIC_DIR_ANNOUNCE_PREFIX = "amairsms/v1/directory/announce/"
 
-        private data class BrokerSpec(val host: String, val port: Int, val useTls: Boolean)
+        // Optional custom self-hosted `relay-server/` HTTP/WSS endpoint URL (e.g., https://your-app.onrender.com)
+        private const val CUSTOM_RELAY_HTTP_URL = ""
 
-        private val BROKERS = listOf(
-            BrokerSpec("broker.emqx.io", 8883, true),
-            BrokerSpec("broker.hivemq.com", 8883, true),
-            BrokerSpec("test.mosquitto.org", 8883, true),
-            BrokerSpec("broker.emqx.io", 1883, false)
+        private data class BrokerSpec(val host: String, val port: Int, val useTls: Boolean, val path: String)
+
+        // Primary: broker.emqx.io WSS 8084, Automatic Fallback: broker.hivemq.com WSS 8884
+        private val SHARED_CLUSTER = listOf(
+            BrokerSpec("broker.emqx.io", 8084, true, "/mqtt"),
+            BrokerSpec("broker.hivemq.com", 8884, true, "/mqtt")
         )
 
-        private const val CONNECT_TIMEOUT_MS = 6000
+        private const val CONNECT_TIMEOUT_MS = 7500
         private const val READ_TIMEOUT_MS = 65_000
         private const val KEEP_ALIVE_SEC = 45
         private const val INITIAL_BACKOFF_MS = 1000L
         private const val MAX_BACKOFF_MS = 12_000L
         private const val PING_INTERVAL_MS = 25_000L
         private const val MAX_FRAME_BYTES = 16 * 1024 * 1024
+
+        private const val WS_OPCODE_CONT = 0x0
+        private const val WS_OPCODE_TEXT = 0x1
+        private const val WS_OPCODE_BINARY = 0x2
+        private const val WS_OPCODE_CLOSE = 0x8
+        private const val WS_OPCODE_PING = 0x9
+        private const val WS_OPCODE_PONG = 0xA
 
         private const val TYPE_CONNECT = 1
         private const val TYPE_CONNACK = 2

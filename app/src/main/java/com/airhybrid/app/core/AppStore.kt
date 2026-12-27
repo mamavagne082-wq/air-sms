@@ -667,6 +667,36 @@ class AppStore private constructor(context: Context) {
 
     val communityMemberFlow: StateFlow<Boolean> = sharedCommunityMemberFlow.asStateFlow()
     val communityMessagesFlow: StateFlow<List<CommunityMessage>> = sharedCommunityMsgsFlow.asStateFlow()
+    val discoverUsersFlow: StateFlow<List<DiscoverUser>> = sharedDiscoverUsersFlow.asStateFlow()
+
+    @Synchronized
+    fun getDiscoverUsers(): List<DiscoverUser> {
+        val raw = prefs.getString(KEY_DISCOVER_USERS, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { DiscoverUser.fromJson(it)?.let(::add) }
+                }
+            }.distinctBy { it.username.lowercase() }
+                .filter {
+                    it.deviceId != deviceId && !it.username.equals(username, ignoreCase = true)
+                }
+                .sortedByDescending { it.lastSeen }
+        }.getOrDefault(emptyList())
+    }
+
+    @Synchronized
+    fun upsertDiscoverUser(user: DiscoverUser) {
+        if (user.deviceId == deviceId || user.username.equals(username, ignoreCase = true)) return
+        val list = getDiscoverUsers().filterNot { it.username.equals(user.username, ignoreCase = true) }.toMutableList()
+        list.add(0, user)
+        val trimmed = list.take(150)
+        val arr = JSONArray()
+        trimmed.forEach { arr.put(it.toPublicJson()) }
+        prefs.edit().putString(KEY_DISCOVER_USERS, arr.toString()).apply()
+        sharedDiscoverUsersFlow.value = trimmed
+    }
 
     @Synchronized
     fun getCommunityMessages(): List<CommunityMessage> {
@@ -1127,6 +1157,7 @@ class AppStore private constructor(context: Context) {
 
         savePeers(updatedPeers, emit = true)
         hydrateRequestFlows()
+        sharedDiscoverUsersFlow.value = getDiscoverUsers()
     }
 
     private fun pickBestMessageVersion(a: ChatMessage, b: ChatMessage): ChatMessage {
@@ -1420,12 +1451,20 @@ class AppStore private constructor(context: Context) {
     }
 
     private fun mergePeer(base: Peer, update: Peer, forceAccepted: Boolean): Peer {
-        // Prefer the entry carrying a real EC publicKeyBase64 as the wire routing ID
+        // Prefer the newest non-p2p identity carrying a real EC publicKeyBase64 so reinstalls auto-heal
         val preferredId = when {
             update.publicKeyBase64.isNotBlank() && base.publicKeyBase64.isBlank() -> update.id
             update.publicKeyBase64.isNotBlank() && !update.id.startsWith("p2p_") && base.id.startsWith("p2p_") -> update.id
+            update.publicKeyBase64.isNotBlank() && !update.id.startsWith("p2p_") && update.lastSeen >= base.lastSeen -> update.id
             !update.id.startsWith("p2p_") && base.id.startsWith("p2p_") -> update.id
             else -> base.id
+        }
+        val bestPublicKey = if (update.publicKeyBase64.isNotBlank() &&
+            (base.publicKeyBase64.isBlank() || update.lastSeen >= base.lastSeen)
+        ) {
+            update.publicKeyBase64
+        } else {
+            base.publicKeyBase64
         }
         val nextLanIp = update.lanIp.ifBlank {
             update.address.takeIf { it.contains('.') }.orEmpty()
@@ -1444,7 +1483,7 @@ class AppStore private constructor(context: Context) {
             route = bestRoute,
             address = update.address.ifBlank { base.address },
             port = if (update.port > 0) update.port else base.port,
-            publicKeyBase64 = update.publicKeyBase64.ifBlank { base.publicKeyBase64 },
+            publicKeyBase64 = bestPublicKey,
             isBlocked = isBlocked(convKey),
             unreadCount = maxOf(base.unreadCount, update.unreadCount),
             email = base.email.ifBlank { update.email },
@@ -2031,6 +2070,7 @@ class AppStore private constructor(context: Context) {
         private const val KEY_COMMUNITY_SLOW_MODE = "community_slow_mode_sec"
         private const val KEY_COMMUNITY_RETENTION_H = "community_retention_h"
         private const val KEY_COMMUNITY_MSGS = "community_global_msgs"
+        private const val KEY_DISCOVER_USERS = "public_discover_users"
         private const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_at_ms"
         private const val KEY_LAST_BACKUP_AT_MS = "last_backup_at_ms"
         private const val KEY_LAST_BACKUP_SIZE_BYTES = "last_backup_size_bytes"
@@ -2047,6 +2087,7 @@ class AppStore private constructor(context: Context) {
         private val sharedStoriesFlow = MutableStateFlow<List<StoryEntry>>(emptyList())
         private val sharedCommunityMemberFlow = MutableStateFlow(false)
         private val sharedCommunityMsgsFlow = MutableStateFlow<List<CommunityMessage>>(emptyList())
+        private val sharedDiscoverUsersFlow = MutableStateFlow<List<DiscoverUser>>(emptyList())
 
         fun getInstance(context: Context): AppStore {
             return instance ?: synchronized(this) {

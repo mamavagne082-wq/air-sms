@@ -14,10 +14,10 @@
         android:scaleType="centerCrop"
         android:visibility="gone" />
 
-    <!-- Editable center text -->
+    <!-- Draggable editable center text -->
     <EditText
         android:id="@+id/etStoryCompText"
-        android:layout_width="match_parent"
+        android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="center"
         android:layout_marginHorizontal="28dp"
@@ -26,6 +26,8 @@
         android:hint="Tap to type…"
         android:inputType="textMultiLine|textCapSentences"
         android:maxLength="220"
+        android:paddingHorizontal="14dp"
+        android:paddingVertical="8dp"
         android:shadowColor="#99000000"
         android:shadowRadius="8"
         android:textColor="@color/white"
@@ -33,25 +35,25 @@
         android:textSize="28sp"
         android:textStyle="bold" />
 
-    <!-- Emoji Sticker Preview on Canvas -->
+    <!-- Draggable Emoji Sticker Preview -->
     <TextView
         android:id="@+id/tvStoryCompEmojiSticker"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="center_horizontal|bottom"
-        android:layout_marginBottom="136dp"
+        android:layout_marginBottom="164dp"
         android:shadowColor="#80000000"
         android:shadowRadius="8"
         android:textSize="54sp"
         android:visibility="gone" />
 
-    <!-- Sleek Music Sticker preview (Album Art + Title + Clip Length) -->
+    <!-- Draggable & Style-Cycled Music Sticker (Large Card / Compact Pill / Small Badge / Hidden Audio-Only) -->
     <LinearLayout
         android:id="@+id/layoutStoryCompMusicSticker"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="center_horizontal|top"
-        android:layout_marginTop="88dp"
+        android:layout_marginTop="96dp"
         android:background="@drawable/bg_call_controls"
         android:gravity="center_vertical"
         android:orientation="horizontal"
@@ -61,8 +63,8 @@
 
         <ImageView
             android:id="@+id/ivStoryCompMusicArt"
-            android:layout_width="34dp"
-            android:layout_height="34dp"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
             android:contentDescription="@null"
             android:scaleType="centerCrop"
             android:src="@drawable/ic_bubble" />
@@ -72,28 +74,45 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginStart="8dp"
+            android:maxWidth="220dp"
             android:textColor="@color/white"
             android:textSize="13sp"
             android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- Top bar: Close + floating tools (Aa, Music, Emoji Sticker, Color) -->
+    <!-- Audio-Only indicator pill when Music Sticker is Hidden (just like Instagram) -->
+    <TextView
+        android:id="@+id/tvStoryAudioOnlyIndicator"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center_horizontal|top"
+        android:layout_marginTop="70dp"
+        android:background="@drawable/bg_call_controls"
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="4dp"
+        android:text="🔊 Audio Only • Tap to show sticker"
+        android:textColor="#25D366"
+        android:textSize="11sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
+    <!-- Top bar: Close + floating tools (Aa, Text Highlight, Filter, Music, Sticker Style, Emoji, Color) -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="64dp"
         android:layout_gravity="top"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="14dp"
+        android:paddingHorizontal="10dp"
         android:paddingTop="8dp">
 
         <ImageButton
             android:id="@+id/btnStoryCompClose"
-            android:layout_width="42dp"
-            android:layout_height="42dp"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
             android:background="@drawable/bg_call_controls"
             android:contentDescription="Close"
-            android:padding="10dp"
+            android:padding="9dp"
             android:src="@drawable/ic_close"
             app:tint="@color/white" />
 
@@ -104,84 +123,129 @@
 
         <TextView
             android:id="@+id/btnStoryFont"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:layout_marginEnd="6dp"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:layout_marginEnd="5dp"
             android:background="@drawable/bg_call_controls"
             android:gravity="center"
             android:text="Aa"
             android:textColor="@color/white"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnStoryTextBg"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:layout_marginEnd="5dp"
+            android:background="@drawable/bg_call_controls"
+            android:gravity="center"
+            android:text="A"
+            android:textColor="#25D366"
             android:textSize="14sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/btnStoryMusic"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:layout_marginEnd="6dp"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:layout_marginEnd="5dp"
             android:background="@drawable/bg_call_controls"
             android:gravity="center"
             android:text="🎵"
-            android:textSize="16sp" />
+            android:textSize="15sp" />
+
+        <TextView
+            android:id="@+id/btnStoryMusicStyle"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:layout_marginEnd="5dp"
+            android:background="@drawable/bg_call_controls"
+            android:gravity="center"
+            android:text="👁"
+            android:textSize="15sp"
+            android:visibility="gone" />
 
         <TextView
             android:id="@+id/btnStoryEmoji"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:layout_marginEnd="6dp"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:layout_marginEnd="5dp"
             android:background="@drawable/bg_call_controls"
             android:gravity="center"
             android:text="😀"
-            android:textSize="16sp" />
+            android:textSize="15sp" />
 
         <TextView
             android:id="@+id/btnStoryColor"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
             android:background="@drawable/bg_call_controls"
             android:gravity="center"
             android:text="🎨"
-            android:textSize="16sp" />
+            android:textSize="15sp" />
     </LinearLayout>
 
-    <!-- Bottom bar: Photo / Text toggle + prominent Share to Story -->
+    <!-- Bottom Instagram Filters Strip + Photo & Share to Story -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingHorizontal="16dp"
-        android:paddingBottom="28dp">
+        android:orientation="vertical"
+        android:paddingBottom="22dp">
 
-        <TextView
-            android:id="@+id/btnStoryPickPhoto"
-            android:layout_width="wrap_content"
-            android:layout_height="46dp"
-            android:background="@drawable/bg_call_controls"
-            android:gravity="center"
-            android:paddingHorizontal="16dp"
-            android:text="📷 Photo"
-            android:textColor="@color/white"
-            android:textSize="14sp"
-            android:textStyle="bold" />
+        <HorizontalScrollView
+            android:id="@+id/scrollStoryFilters"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="10dp"
+            android:scrollbars="none"
+            android:visibility="gone">
 
-        <View
-            android:layout_width="0dp"
-            android:layout_height="1dp"
-            android:layout_weight="1" />
+            <LinearLayout
+                android:id="@+id/containerStoryFilters"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:paddingHorizontal="14dp" />
+        </HorizontalScrollView>
 
-        <TextView
-            android:id="@+id/btnStoryPublish"
-            android:layout_width="wrap_content"
-            android:layout_height="46dp"
-            android:background="@drawable/bg_chip_active"
-            android:backgroundTint="#25D366"
-            android:gravity="center"
-            android:paddingHorizontal="24dp"
-            android:text="Share to Story"
-            android:textColor="#0B141A"
-            android:textSize="15sp"
-            android:textStyle="bold" />
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="16dp">
+
+            <TextView
+                android:id="@+id/btnStoryPickPhoto"
+                android:layout_width="wrap_content"
+                android:layout_height="44dp"
+                android:background="@drawable/bg_call_controls"
+                android:gravity="center"
+                android:paddingHorizontal="16dp"
+                android:text="📷 Photo"
+                android:textColor="@color/white"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <TextView
+                android:id="@+id/btnStoryPublish"
+                android:layout_width="wrap_content"
+                android:layout_height="44dp"
+                android:background="@drawable/bg_chip_active"
+                android:backgroundTint="#25D366"
+                android:gravity="center"
+                android:paddingHorizontal="24dp"
+                android:text="Share to Story"
+                android:textColor="#0B141A"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+        </LinearLayout>
     </LinearLayout>
 </FrameLayout>

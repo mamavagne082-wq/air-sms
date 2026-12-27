@@ -79,7 +79,8 @@ class AutoRoutingEngine(
         type: PacketType = PacketType.TEXT,
         mimeType: String = "",
         fileName: String = "",
-        usesEcdhOverride: Boolean? = null
+        usesEcdhOverride: Boolean? = null,
+        onlineTargets: List<String> = emptyList()
     ): DispatchResult = withContext(Dispatchers.IO) {
         val usesEcdh = usesEcdhOverride ?: (receiverId != HybridPacket.BROADCAST_RECEIVER &&
             !sharedKey.contentEquals(CryptoManager.deriveBootstrapKey(senderId, receiverId)))
@@ -99,7 +100,7 @@ class AutoRoutingEngine(
             fileName = fileName,
             usesEcdh = usesEcdh
         )
-        routeOutgoingPacketWithResult(packet)
+        routeOutgoingPacketWithResult(packet, onlineTargets)
     }
 
     suspend fun sendMessage(
@@ -142,7 +143,8 @@ class AutoRoutingEngine(
         sharedKey: ByteArray,
         type: PacketType,
         mimeType: String,
-        fileName: String
+        fileName: String,
+        onlineTargets: List<String> = emptyList()
     ): DispatchResult = withContext(Dispatchers.IO) {
         val usesEcdh = !sharedKey.contentEquals(CryptoManager.deriveBootstrapKey(senderId, receiverId))
         val encryptedBytes = CryptoManager.encryptBytes(rawBytes, sharedKey)
@@ -161,7 +163,7 @@ class AutoRoutingEngine(
             fileName = fileName,
             usesEcdh = usesEcdh
         )
-        routeOutgoingPacketWithResult(packet)
+        routeOutgoingPacketWithResult(packet, onlineTargets)
     }
 
     suspend fun sendBinaryPayload(
@@ -171,7 +173,8 @@ class AutoRoutingEngine(
         sharedKey: ByteArray,
         type: PacketType,
         mimeType: String,
-        fileName: String
+        fileName: String,
+        onlineTargets: List<String> = emptyList()
     ): RouteMode = sendBinaryPayloadWithResult(
         senderId = senderId,
         receiverId = receiverId,
@@ -179,7 +182,8 @@ class AutoRoutingEngine(
         sharedKey = sharedKey,
         type = type,
         mimeType = mimeType,
-        fileName = fileName
+        fileName = fileName,
+        onlineTargets = onlineTargets
     ).route
 
     suspend fun sendCallSignal(
@@ -201,7 +205,8 @@ class AutoRoutingEngine(
     suspend fun sendControlPacketAllTransports(
         receiverId: String,
         type: PacketType,
-        plainText: String
+        plainText: String,
+        onlineTargets: List<String> = emptyList()
     ) = withContext(Dispatchers.IO) {
         val rawKey = keyProvider(receiverId, "")
         val usesEcdh = receiverId != HybridPacket.BROADCAST_RECEIVER &&
@@ -223,6 +228,7 @@ class AutoRoutingEngine(
         )
         markSeen(packet.messageId)
         if (type == PacketType.FRIEND_REQUEST ||
+            type == PacketType.FOLLOW_EVENT ||
             type == PacketType.FRIEND_ACCEPT ||
             type == PacketType.FRIEND_REJECT ||
             type == PacketType.SOS_BROADCAST
@@ -230,7 +236,7 @@ class AutoRoutingEngine(
             dtnBuffer.put(packet)
         }
         if (networkMonitor.hasInternet()) {
-            runCatching { onlineTransport.sendHttpFallbackOnly(packet) }
+            runCatching { onlineTransport.sendHttpFallbackOnly(packet, onlineTargets) }
         }
         if (networkMonitor.isConnectedToWifiRouter()) {
             runCatching { lanTransport.send(packet) }
@@ -254,20 +260,28 @@ class AutoRoutingEngine(
         routeOutgoingPacketWithResult(packet).route
     }
 
-    suspend fun sendAck(receiverId: String, ackMessageId: String): RouteMode =
+    suspend fun sendAck(
+        receiverId: String,
+        ackMessageId: String,
+        onlineTargets: List<String> = emptyList()
+    ): RouteMode =
         withContext(Dispatchers.IO) {
+            val shared = keyProvider(receiverId, "")
+            val usesEcdh = !shared.contentEquals(CryptoManager.deriveBootstrapKey(localDeviceId, receiverId))
             val packet = HybridPacket(
                 senderId = localDeviceId,
                 receiverId = receiverId,
-                encryptedPayload = CryptoManager.encrypt(ackMessageId, keyProvider(receiverId, "")),
+                encryptedPayload = CryptoManager.encrypt(ackMessageId, shared),
                 ttl = HybridPacket.MAX_TTL,
                 type = PacketType.ACK,
                 senderName = localDisplayName(),
                 senderUsername = localUsername(),
                 senderEmail = localEmail(),
-                senderPublicKey = localPublicKey
+                senderUserId = localUserId(),
+                senderPublicKey = localPublicKey,
+                usesEcdh = usesEcdh
             )
-            routeOutgoingPacketWithResult(packet).route
+            routeOutgoingPacketWithResult(packet, onlineTargets).route
         }
 
     suspend fun sendRawPacketOverBestMesh(packet: HybridPacket): Boolean = withContext(Dispatchers.IO) {
@@ -288,16 +302,21 @@ class AutoRoutingEngine(
     suspend fun routeOutgoingPacket(packet: HybridPacket): RouteMode =
         routeOutgoingPacketWithResult(packet).route
 
-    suspend fun routeOutgoingPacketWithResult(packet: HybridPacket): DispatchResult =
+    suspend fun routeOutgoingPacketWithResult(
+        packet: HybridPacket,
+        onlineTargets: List<String> = emptyList()
+    ): DispatchResult =
         withContext(Dispatchers.IO) {
             markSeen(packet.messageId)
 
             var sent = false
             var mode = RouteMode.MESH
 
-            // 1. Sub-second Online WebSocket fast path (only when live WS is actually connected!)
+            // 1. Sub-second Online WebSocket fast path (only when live WSS is actually connected!)
             if (networkMonitor.hasInternet() && onlineTransport.isConnected()) {
-                val ok = runCatching { onlineTransport.sendViaWebSocketOnly(packet) }.getOrDefault(false)
+                val ok = runCatching {
+                    onlineTransport.sendViaWebSocketOnly(packet, onlineTargets)
+                }.getOrDefault(false)
                 if (ok) {
                     sent = true
                     mode = RouteMode.ONLINE
@@ -329,9 +348,11 @@ class AutoRoutingEngine(
                 mode = RouteMode.MESH
             }
 
-            // 5. Short HTTP fallback only if no WebSocket/LAN/Nearby link delivered yet
+            // 5. Short HTTP/reconnect fallback only if no WebSocket/LAN/Nearby link delivered yet
             if (!sent && networkMonitor.hasInternet()) {
-                val ok = runCatching { onlineTransport.sendHttpFallbackOnly(packet) }.getOrDefault(false)
+                val ok = runCatching {
+                    onlineTransport.sendHttpFallbackOnly(packet, onlineTargets)
+                }.getOrDefault(false)
                 if (ok) {
                     sent = true
                     mode = RouteMode.ONLINE
@@ -388,9 +409,13 @@ class AutoRoutingEngine(
     suspend fun sendDirectEphemeralControl(
         receiverId: String,
         type: PacketType,
-        plainText: String
+        plainText: String,
+        onlineTargets: List<String> = emptyList()
     ): Boolean = withContext(Dispatchers.IO) {
-        val encrypted = CryptoManager.encrypt(plainText, keyProvider(receiverId, ""))
+        val rawKey = keyProvider(receiverId, "")
+        val usesEcdh = receiverId != HybridPacket.BROADCAST_RECEIVER &&
+            !rawKey.contentEquals(CryptoManager.deriveBootstrapKey(localDeviceId, receiverId))
+        val encrypted = CryptoManager.encrypt(plainText, rawKey)
         val packet = HybridPacket(
             senderId = localDeviceId,
             receiverId = receiverId,
@@ -401,12 +426,15 @@ class AutoRoutingEngine(
             senderUsername = localUsername(),
             senderEmail = localEmail(),
             senderUserId = localUserId(),
-            senderPublicKey = localPublicKey
+            senderPublicKey = localPublicKey,
+            usesEcdh = usesEcdh
         )
         markSeen(packet.messageId)
         var sent = false
         if (networkMonitor.hasInternet() && onlineTransport.isConnected()) {
-            sent = runCatching { onlineTransport.sendViaWebSocketOnly(packet) }.getOrDefault(false)
+            sent = runCatching {
+                onlineTransport.sendViaWebSocketOnly(packet, onlineTargets)
+            }.getOrDefault(false)
         }
         if (!sent && networkMonitor.isConnectedToWifiRouter() && lanTransport.isPeerReachable(receiverId)) {
             sent = runCatching { lanTransport.send(packet) }.getOrDefault(false)
@@ -417,7 +445,11 @@ class AutoRoutingEngine(
         sent
     }
 
-    fun onIncomingPacket(packet: HybridPacket, sourceRoute: RouteMode) {
+    fun onIncomingPacket(
+        packet: HybridPacket,
+        sourceRoute: RouteMode,
+        addressedToMe: Boolean = false
+    ) {
         if (!markSeen(packet.messageId)) return
         if (packet.senderId == localDeviceId) return
 
@@ -435,7 +467,8 @@ class AutoRoutingEngine(
         val myUserIdHash = if (myUserIdNorm.isNotEmpty()) AppStore.hashHandle(myUserIdNorm) else ""
         val recv = packet.receiverId.trim().lowercase().removePrefix("@")
 
-        val isForMe = packet.receiverId == localDeviceId ||
+        val isForMe = addressedToMe ||
+            packet.receiverId == localDeviceId ||
             packet.receiverId == HybridPacket.BROADCAST_RECEIVER ||
             (myUsernameNorm.isNotEmpty() && (recv == myUsernameNorm || recv == myUserHash)) ||
             (myEmailNorm.isNotEmpty() && (recv == myEmailNorm || recv == myEmailHash)) ||
@@ -449,6 +482,12 @@ class AutoRoutingEngine(
                 }
                 add(CryptoManager.deriveBootstrapKey(packet.senderId, packet.receiverId))
                 add(CryptoManager.deriveBootstrapKey(localDeviceId, packet.senderId))
+                if (myUsernameNorm.isNotEmpty()) {
+                    add(CryptoManager.deriveBootstrapKey(packet.senderId, myUsernameNorm))
+                }
+                if (myUserIdNorm.isNotEmpty()) {
+                    add(CryptoManager.deriveBootstrapKey(packet.senderId, myUserIdNorm))
+                }
                 if (!packet.usesEcdh) {
                     add(keyProvider(packet.senderId, packet.senderPublicKey))
                 }

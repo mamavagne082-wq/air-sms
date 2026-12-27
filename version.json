@@ -1,7 +1,7 @@
 {
-  "versionCode": 290,
-  "versionName": "2.9.0",
-  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v2.9.0/app-arm64-v8a-release.apk",
-  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v2.9.0/app-armeabi-v7a-release.apk",
-  "changelog": "Critical Online Fix: Real public TLS Internet Relay (Wi-Fi <-> Mobile Data / CGNAT) for instant Friend Requests (Confirm/Delete + Mutual Auto-Accept), Request-Gated Messaging, Real-Time Double Ticks, and Cross-Network Audio & Video Calling."
+  "versionCode": 300,
+  "versionName": "3.0.0",
+  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v3.0.0/app-arm64-v8a-release.apk",
+  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v3.0.0/app-armeabi-v7a-release.apk",
+  "changelog": "Zero-deployment MQTT-over-WSS signaling (EMQX 8084 + HiveMQ 8884 fallback), multi-target instant delivery & calls across Wi-Fi/Mobile Data, Instagram-style Discover People & Follow/Follow Back, and full Story Editor (7 live filters, draggable/audio-only Music Sticker)."
 }

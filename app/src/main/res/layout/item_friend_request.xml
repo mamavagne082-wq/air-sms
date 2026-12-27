@@ -76,7 +76,7 @@
                 android:background="@drawable/bg_chip_active"
                 android:backgroundTint="@color/wa_dark_accent"
                 android:gravity="center"
-                android:text="Confirm"
+                android:text="Follow Back"
                 android:textColor="#0B141A"
                 android:textSize="13sp"
                 android:textStyle="bold" />
@@ -88,7 +88,7 @@
                 android:layout_weight="1"
                 android:background="@drawable/bg_chip_inactive"
                 android:gravity="center"
-                android:text="Delete"
+                android:text="Remove"
                 android:textColor="?attr/ahTextPrimary"
                 android:textSize="13sp"
                 android:textStyle="bold" />

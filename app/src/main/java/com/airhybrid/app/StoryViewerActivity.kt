@@ -24,6 +24,7 @@ import androidx.lifecycle.lifecycleScope
 import com.airhybrid.app.core.AppStore
 import com.airhybrid.app.core.MusicCatalogClient
 import com.airhybrid.app.core.StoryEntry
+import com.airhybrid.app.core.StoryFilterHelper
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -177,14 +178,24 @@ class StoryViewerActivity : AppCompatActivity() {
         }
 
         if (story.musicTitle.isNotBlank()) {
-            layoutMusicBadge.visibility = View.VISIBLE
             val sec = (story.clipDurationMs / 1000).coerceIn(15, 20)
-            tvMusicBadge.text = "♪ ${story.musicTitle}${if (story.musicArtist.isNotBlank()) " • ${story.musicArtist}" else ""} (${sec}s)"
-            ivMusicArt.setImageResource(R.drawable.ic_bubble)
-            if (story.musicArtworkUrl.isNotBlank()) {
-                lifecycleScope.launch {
-                    val bmp = MusicCatalogClient.loadArtwork(story.musicArtworkUrl)
-                    if (bmp != null) ivMusicArt.setImageBitmap(bmp)
+            // Support Instagram-style "hidden" audio-only mode cleanly
+            if (story.musicStyle == "hidden") {
+                layoutMusicBadge.visibility = View.GONE
+            } else {
+                layoutMusicBadge.visibility = View.VISIBLE
+                ivMusicArt.visibility = if (story.musicStyle == "badge") View.GONE else View.VISIBLE
+                tvMusicBadge.text = when (story.musicStyle) {
+                    "badge" -> "♪ ${story.musicTitle}"
+                    "large" -> "${story.musicTitle}\n${story.musicArtist} • ${sec}s"
+                    else -> "♪ ${story.musicTitle}${if (story.musicArtist.isNotBlank()) " • ${story.musicArtist}" else ""} (${sec}s)"
+                }
+                ivMusicArt.setImageResource(R.drawable.ic_bubble)
+                if (story.musicArtworkUrl.isNotBlank()) {
+                    lifecycleScope.launch {
+                        val bmp = MusicCatalogClient.loadArtwork(story.musicArtworkUrl)
+                        if (bmp != null) ivMusicArt.setImageBitmap(bmp)
+                    }
                 }
             }
             if (story.musicPreviewUrl.startsWith("https://")) {
@@ -197,6 +208,14 @@ class StoryViewerActivity : AppCompatActivity() {
         } else {
             layoutMusicBadge.visibility = View.GONE
             btnMute.visibility = View.GONE
+        }
+
+        // Apply saved photo ColorMatrix filter & text highlight
+        ivImage.colorFilter = StoryFilterHelper.colorFilterFor(story.filterName)
+        if (story.textHighlight) {
+            tvText.setBackgroundResource(R.drawable.bg_call_controls)
+        } else {
+            tvText.background = null
         }
 
         if (story.isMine) {

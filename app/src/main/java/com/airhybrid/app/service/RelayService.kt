@@ -184,14 +184,42 @@ class RelayService : Service() {
             localUsername = { store.username },
             localUserId = { store.userId },
             localEmail = { store.userEmail },
+            localDisplayName = { store.displayName },
+            localBio = { store.aboutStatus },
+            localPublicKey = { store.publicKeyBase64 },
             onPacketReceived = { packet ->
                 routingEngine.onIncomingPacket(packet, RouteMode.ONLINE)
             },
             onCallMediaReceived = { frame ->
                 _callMediaFrames.tryEmit(frame)
             },
+            onDirectoryUserReceived = { user ->
+                store.upsertDiscoverUser(user)
+                // Keep known peer publicKey/name updated for instant ECDH & delivery
+                val known = store.getPeerByAnyId(user.username) ?: store.getPeerByAnyId(user.deviceId)
+                val updated = Peer(
+                    id = user.deviceId,
+                    name = user.name.ifBlank { known?.name ?: user.username },
+                    username = user.username,
+                    userId = user.userId.ifBlank { known?.userId.orEmpty() },
+                    lastSeen = user.lastSeen,
+                    route = RouteMode.ONLINE,
+                    publicKeyBase64 = user.publicKey.ifBlank { known?.publicKeyBase64.orEmpty() },
+                    bio = user.bio,
+                    isAccepted = known?.isAccepted == true
+                )
+                if (updated.isAccepted) store.upsertPeer(updated) else store.upsertKnownPeerOnly(updated)
+            },
             onConnectedCallback = {
-                serviceScope.launch { flushPendingAndDtnQueue() }
+                serviceScope.launch {
+                    flushPendingAndDtnQueue()
+                    runCatching {
+                        onlineTransport.fetchCustomRelayUsers().forEach { store.upsertDiscoverUser(it) }
+                    }
+                }
+            },
+            onDirectPacketReceived = { packet, isDirectMailbox ->
+                routingEngine.onIncomingPacket(packet, RouteMode.ONLINE, isDirectMailbox)
             }
         )
 
@@ -442,6 +470,7 @@ class RelayService : Service() {
         for (msg in pendingMsgs) {
             val convKey = store.resolveConversationKey(msg.peerId)
             val targetWireId = store.getPeerByAnyId(convKey)?.id ?: convKey
+            val targets = resolveWireTargets(convKey)
             val result = when (msg.type) {
                 PacketType.TEXT -> routingEngine.sendMessageWithResult(
                     messageId = msg.id,
@@ -449,7 +478,8 @@ class RelayService : Service() {
                     receiverId = targetWireId,
                     plainText = msg.text,
                     sharedKey = store.deriveSessionKey(targetWireId),
-                    type = PacketType.TEXT
+                    type = PacketType.TEXT,
+                    onlineTargets = targets
                 )
                 PacketType.VOICE, PacketType.IMAGE, PacketType.FILE -> {
                     val file = java.io.File(msg.attachmentPath)
@@ -462,7 +492,8 @@ class RelayService : Service() {
                         sharedKey = store.deriveSessionKey(targetWireId),
                         type = msg.type,
                         mimeType = msg.mimeType,
-                        fileName = msg.attachmentName
+                        fileName = msg.attachmentName,
+                        onlineTargets = targets
                     )
                 }
                 else -> continue
@@ -473,12 +504,12 @@ class RelayService : Service() {
             }
         }
 
-        // 2. Retry any unconfirmed outgoing friend requests over newly active Internet / LAN
+        // 2. Retry any unconfirmed outgoing follow/friend requests over newly active Internet / LAN
         if (onlineTransport.isConnected() || networkMonitor.isConnectedToWifiRouter()) {
             val outReqs = store.getOutgoingRequests()
             for (req in outReqs) {
                 val payload = org.json.JSONObject().apply {
-                    put("action", "FRIEND_REQUEST")
+                    put("action", "FOLLOW_EVENT")
                     put("name", store.displayName)
                     put("username", store.username)
                     put("userId", store.userId)
@@ -489,9 +520,13 @@ class RelayService : Service() {
                     req.userId.takeIf { it.isNotBlank() },
                     req.peerId.takeIf { it.isNotBlank() }
                 ).distinct()
-                targets.forEach { t ->
-                    routingEngine.sendControlPacketAllTransports(t, PacketType.FRIEND_REQUEST, payload)
-                }
+                val primary = targets.firstOrNull() ?: continue
+                routingEngine.sendControlPacketAllTransports(
+                    primary,
+                    PacketType.FOLLOW_EVENT,
+                    payload,
+                    onlineTargets = targets
+                )
             }
         }
 
@@ -534,13 +569,15 @@ class RelayService : Service() {
         if (isSaved) return initialMessage
 
         val targetWireId = store.getPeerByAnyId(convKey)?.id ?: peerIdOrKey
+        val targets = resolveWireTargets(convKey)
         val result = routingEngine.sendMessageWithResult(
             messageId = messageId,
             senderId = store.deviceId,
             receiverId = targetWireId,
             plainText = text,
             sharedKey = store.deriveSessionKey(targetWireId),
-            type = PacketType.TEXT
+            type = PacketType.TEXT,
+            onlineTargets = targets
         )
         val finalStatus = if (result.deliveredToTransport) MessageStatus.SENT else MessageStatus.PENDING
         if (result.deliveredToTransport) {
@@ -553,9 +590,10 @@ class RelayService : Service() {
         val convKey = store.resolveConversationKey(peerIdOrKey)
         if (convKey == AppStore.SAVED_MESSAGES_KEY) return
         val targetWireId = store.getPeerByAnyId(convKey)?.id ?: peerIdOrKey
+        val targets = resolveWireTargets(convKey)
         serviceScope.launch {
             val payload = org.json.JSONObject().apply { put("convKey", convKey); put("ts", System.currentTimeMillis()) }.toString()
-            routingEngine.sendDirectEphemeralControl(targetWireId, PacketType.READ_RECEIPT, payload)
+            routingEngine.sendDirectEphemeralControl(targetWireId, PacketType.READ_RECEIPT, payload, targets)
         }
     }
 
@@ -563,9 +601,10 @@ class RelayService : Service() {
         val convKey = store.resolveConversationKey(peerIdOrKey)
         if (convKey == AppStore.SAVED_MESSAGES_KEY) return
         val targetWireId = store.getPeerByAnyId(convKey)?.id ?: peerIdOrKey
+        val targets = resolveWireTargets(convKey)
         serviceScope.launch {
             val payload = org.json.JSONObject().apply { put("typing", isTyping) }.toString()
-            routingEngine.sendDirectEphemeralControl(targetWireId, PacketType.TYPING, payload)
+            routingEngine.sendDirectEphemeralControl(targetWireId, PacketType.TYPING, payload, targets)
         }
     }
 
@@ -573,12 +612,13 @@ class RelayService : Service() {
         val convKey = store.resolveConversationKey(peerIdOrKey)
         if (convKey == AppStore.SAVED_MESSAGES_KEY) return
         val targetWireId = store.getPeerByAnyId(convKey)?.id ?: peerIdOrKey
+        val targets = resolveWireTargets(convKey)
         serviceScope.launch {
             val payload = org.json.JSONObject().apply {
                 put("msgId", messageId)
                 put("emoji", emoji)
             }.toString()
-            routingEngine.sendDirectEphemeralControl(targetWireId, PacketType.MSG_REACTION, payload)
+            routingEngine.sendDirectEphemeralControl(targetWireId, PacketType.MSG_REACTION, payload, targets)
         }
     }
 
@@ -586,12 +626,13 @@ class RelayService : Service() {
         val convKey = store.resolveConversationKey(peerIdOrKey)
         if (convKey == AppStore.SAVED_MESSAGES_KEY) return
         val targetWireId = store.getPeerByAnyId(convKey)?.id ?: peerIdOrKey
+        val targets = resolveWireTargets(convKey)
         serviceScope.launch {
             val payload = org.json.JSONObject().apply {
                 put("msgId", messageId)
                 put("pinned", pinned)
             }.toString()
-            routingEngine.sendDirectEphemeralControl(targetWireId, PacketType.PIN_MESSAGE, payload)
+            routingEngine.sendDirectEphemeralControl(targetWireId, PacketType.PIN_MESSAGE, payload, targets)
         }
     }
 
@@ -677,12 +718,14 @@ class RelayService : Service() {
             put("msgId", messageId)
             put("newText", newText)
         }.toString()
-        routingEngine.sendMessage(
+        routingEngine.sendMessageWithResult(
+            messageId = java.util.UUID.randomUUID().toString(),
             senderId = store.deviceId,
             receiverId = targetWireId,
             plainText = json,
             sharedKey = store.deriveSessionKey(targetWireId),
-            type = PacketType.MESSAGE_EDIT
+            type = PacketType.MESSAGE_EDIT,
+            onlineTargets = resolveWireTargets(convKey)
         )
     }
 
@@ -692,12 +735,14 @@ class RelayService : Service() {
         val json = org.json.JSONObject().apply {
             put("msgId", messageId)
         }.toString()
-        routingEngine.sendMessage(
+        routingEngine.sendMessageWithResult(
+            messageId = java.util.UUID.randomUUID().toString(),
             senderId = store.deviceId,
             receiverId = targetWireId,
             plainText = json,
             sharedKey = store.deriveSessionKey(targetWireId),
-            type = PacketType.MESSAGE_DELETE
+            type = PacketType.MESSAGE_DELETE,
+            onlineTargets = resolveWireTargets(convKey)
         )
     }
 
@@ -713,7 +758,8 @@ class RelayService : Service() {
                     sharedKey = store.deriveSessionKey(peerId),
                     type = PacketType.AVATAR_SYNC,
                     mimeType = "image/jpeg",
-                    fileName = if (bytes.isEmpty()) "REMOVE" else "avatar.jpg"
+                    fileName = if (bytes.isEmpty()) "REMOVE" else "avatar.jpg",
+                    onlineTargets = resolveWireTargets(peerId)
                 )
             }
         }
@@ -753,6 +799,7 @@ class RelayService : Service() {
         val sendBytes = if (type == PacketType.IMAGE) {
             com.airhybrid.app.core.MediaSaveHelper.compressImageForOffline(rawBytes, 720, 62)
         } else rawBytes
+        val targets = resolveWireTargets(convKey)
 
         val result = if (sendBytes.size > ChunkManager.CHUNK_SIZE_BYTES &&
             (type == PacketType.VOICE || type == PacketType.IMAGE)
@@ -767,7 +814,8 @@ class RelayService : Service() {
                     receiverId = targetWireId,
                     plainText = chunkJson,
                     sharedKey = store.deriveSessionKey(targetWireId),
-                    type = PacketType.FILE_CHUNK
+                    type = PacketType.FILE_CHUNK,
+                    onlineTargets = targets
                 )
                 if (res.deliveredToTransport) anySent = true
                 lastRoute = res.route
@@ -782,7 +830,8 @@ class RelayService : Service() {
                 sharedKey = store.deriveSessionKey(targetWireId),
                 type = type,
                 mimeType = mimeType,
-                fileName = fileName
+                fileName = fileName,
+                onlineTargets = targets
             )
         }
 
@@ -795,15 +844,17 @@ class RelayService : Service() {
 
     suspend fun sendCallSignal(peerIdOrKey: String, signalJson: String): RouteMode {
         val convKey = store.resolveConversationKey(peerIdOrKey)
-        val targetWireId = store.getPeerByAnyId(convKey)?.id ?: peerIdOrKey
-        routingEngine.sendControlPacketAllTransports(targetWireId, PacketType.CALL_SIGNAL, signalJson)
+        val targets = resolveWireTargets(peerIdOrKey)
+        val targetWireId = store.getPeerByAnyId(convKey)?.id ?: targets.firstOrNull() ?: peerIdOrKey
+        routingEngine.sendControlPacketAllTransports(targetWireId, PacketType.CALL_SIGNAL, signalJson, targets)
         return routingEngine.activeRoute.value
     }
 
     suspend fun sendCallSignalAllTransports(peerIdOrKey: String, signalJson: String) {
         val convKey = store.resolveConversationKey(peerIdOrKey)
-        val targetWireId = store.getPeerByAnyId(convKey)?.id ?: peerIdOrKey
-        routingEngine.sendControlPacketAllTransports(targetWireId, PacketType.CALL_SIGNAL, signalJson)
+        val targets = resolveWireTargets(peerIdOrKey)
+        val targetWireId = store.getPeerByAnyId(convKey)?.id ?: targets.firstOrNull() ?: peerIdOrKey
+        routingEngine.sendControlPacketAllTransports(targetWireId, PacketType.CALL_SIGNAL, signalJson, targets)
     }
 
     /**
@@ -818,6 +869,7 @@ class RelayService : Service() {
     ) {
         val convKey = store.resolveConversationKey(peerIdOrKey)
         val sentTargets = resolveWireTargets(peerIdOrKey)
+        val primaryTarget = store.getPeerByAnyId(convKey)?.id ?: sentTargets.firstOrNull() ?: peerIdOrKey
         val json = org.json.JSONObject().apply {
             put("action", action)
             put("convKey", convKey)
@@ -826,14 +878,10 @@ class RelayService : Service() {
             put("ts", System.currentTimeMillis())
         }.toString()
         Log.d(TAG_CALL, "SIGNAL_OUT action=$action peer=$convKey callId=$callId targets=$sentTargets")
-        sentTargets.forEach { target ->
-            routingEngine.sendControlPacketAllTransports(target, PacketType.CALL_SIGNAL, json)
-        }
+        routingEngine.sendControlPacketAllTransports(primaryTarget, PacketType.CALL_SIGNAL, json, sentTargets)
         if (action == "CALL_END" || action == "CALL_REJECT") {
             delay(300)
-            sentTargets.forEach { target ->
-                routingEngine.sendControlPacketAllTransports(target, PacketType.CALL_SIGNAL, json)
-            }
+            routingEngine.sendControlPacketAllTransports(primaryTarget, PacketType.CALL_SIGNAL, json, sentTargets)
         }
     }
 
@@ -889,7 +937,7 @@ class RelayService : Service() {
         store.upsertKnownPeerOnly(targetPeer.copy(isAccepted = false))
 
         val payload = org.json.JSONObject().apply {
-            put("action", "FRIEND_REQUEST")
+            put("action", "FOLLOW_EVENT")
             put("name", store.displayName)
             put("username", store.username)
             put("userId", store.userId)
@@ -898,11 +946,10 @@ class RelayService : Service() {
         val targets = listOfNotNull(
             targetPeer.username.takeIf { it.isNotBlank() },
             targetPeer.userId.takeIf { it.isNotBlank() },
-            targetPeer.id
+            targetPeer.id.takeIf { it.isNotBlank() }
         ).distinct()
-        targets.forEach { target ->
-            routingEngine.sendControlPacketAllTransports(target, PacketType.FRIEND_REQUEST, payload)
-        }
+        val primary = targets.firstOrNull() ?: return
+        routingEngine.sendControlPacketAllTransports(primary, PacketType.FOLLOW_EVENT, payload, targets)
     }
 
     suspend fun acceptFriendRequest(entry: FriendRequestEntry): Peer {
@@ -915,7 +962,8 @@ class RelayService : Service() {
             put("userId", store.userId)
             put("ts", System.currentTimeMillis())
         }.toString()
-        routingEngine.sendControlPacketAllTransports(acceptedPeer.id, PacketType.FRIEND_ACCEPT, payload)
+        val targets = resolveWireTargets(acceptedPeer.canonicalConversationKey())
+        routingEngine.sendControlPacketAllTransports(acceptedPeer.id, PacketType.FRIEND_ACCEPT, payload, targets)
         syncMyAvatarToPeerAsync(acceptedPeer.id)
         _peerUpdates.tryEmit(acceptedPeer)
         return acceptedPeer
@@ -928,7 +976,12 @@ class RelayService : Service() {
             put("action", "FRIEND_REJECT")
             put("ts", System.currentTimeMillis())
         }.toString()
-        routingEngine.sendControlPacketAllTransports(entry.peerId, PacketType.FRIEND_REJECT, payload)
+        val targets = listOfNotNull(
+            entry.username.takeIf { it.isNotBlank() },
+            entry.userId.takeIf { it.isNotBlank() },
+            entry.peerId.takeIf { it.isNotBlank() }
+        ).distinct()
+        routingEngine.sendControlPacketAllTransports(entry.peerId, PacketType.FRIEND_REJECT, payload, targets)
     }
 
     suspend fun cancelOutgoingRequest(entry: FriendRequestEntry) {
@@ -937,7 +990,12 @@ class RelayService : Service() {
             put("action", "FRIEND_REJECT")
             put("ts", System.currentTimeMillis())
         }.toString()
-        routingEngine.sendControlPacketAllTransports(entry.peerId, PacketType.FRIEND_REJECT, payload)
+        val targets = listOfNotNull(
+            entry.username.takeIf { it.isNotBlank() },
+            entry.userId.takeIf { it.isNotBlank() },
+            entry.peerId.takeIf { it.isNotBlank() }
+        ).distinct()
+        routingEngine.sendControlPacketAllTransports(entry.peerId, PacketType.FRIEND_REJECT, payload, targets)
     }
 
     fun meshRadarStats(): String {
@@ -984,7 +1042,8 @@ class RelayService : Service() {
             receiverId = targetWireId,
             plainText = payload,
             sharedKey = store.deriveSessionKey(targetWireId),
-            type = PacketType.LOCATION
+            type = PacketType.LOCATION,
+            onlineTargets = resolveWireTargets(convKey)
         )
         if (res.deliveredToTransport) store.updateMessageStatus(convKey, messageId, MessageStatus.SENT, res.route)
         return msg.copy(routeMode = res.route)
@@ -1018,7 +1077,8 @@ class RelayService : Service() {
             receiverId = targetWireId,
             plainText = payload,
             sharedKey = store.deriveSessionKey(targetWireId),
-            type = PacketType.CONTACT_CARD
+            type = PacketType.CONTACT_CARD,
+            onlineTargets = resolveWireTargets(convKey)
         )
         if (res.deliveredToTransport) store.updateMessageStatus(convKey, messageId, MessageStatus.SENT, res.route)
         return msg.copy(routeMode = res.route)
@@ -1200,7 +1260,7 @@ class RelayService : Service() {
                         deliveryStatus = MessageStatus.DELIVERED
                     )
                     deliverIncomingMessage(msg, peer.displayTitle(), label, convKey)
-                    sendAckAsync(packet.senderId, res.fileId)
+                    sendAckAsync(packet.senderId, res.fileId, resolveWireTargets(convKey))
                 }
             }
 
@@ -1208,7 +1268,7 @@ class RelayService : Service() {
                 // Reserved for future selective chunk resend
             }
 
-            PacketType.FRIEND_REQUEST -> {
+            PacketType.FRIEND_REQUEST, PacketType.FOLLOW_EVENT -> {
                 val obj = runCatching { org.json.JSONObject(String(decryptedBytes, Charsets.UTF_8)) }.getOrNull()
                 val reqName = obj?.optString("name").orEmpty().ifBlank { peer.name }
                 val reqUser = obj?.optString("username").orEmpty().ifBlank { peer.username }
@@ -1226,8 +1286,19 @@ class RelayService : Service() {
                     isIncoming = true,
                     route = route
                 )
+                if (reqUser.isNotBlank()) {
+                    store.upsertDiscoverUser(
+                        com.airhybrid.app.core.DiscoverUser(
+                            deviceId = packet.senderId,
+                            username = reqUser,
+                            userId = reqUid,
+                            name = reqName,
+                            publicKey = packet.senderPublicKey
+                        )
+                    )
+                }
 
-                // Mutual Auto-Accept: if we ALREADY sent a pending request to this user, accept both immediately!
+                // Mutual Follow / Request Auto-Accept: unlock Chats immediately when both follow!
                 val mutualOut = store.getOutgoingRequests().firstOrNull { out ->
                     out.id == convKey ||
                         out.peerId == packet.senderId ||
@@ -1239,8 +1310,8 @@ class RelayService : Service() {
                         val accepted = acceptFriendRequest(entry)
                         showFriendRequestNotification(
                             accepted.canonicalConversationKey(),
-                            "Mutual Friend Connected!",
-                            "You and $reqName (@${reqUser.ifBlank { accepted.username }}) are now connected in Chats!",
+                            "Mutual Follow Connected!",
+                            "@${reqUser.ifBlank { accepted.username }} followed back — you can now chat & call!",
                             openChatInstead = true
                         )
                     }
@@ -1248,12 +1319,8 @@ class RelayService : Service() {
                 }
 
                 store.upsertIncomingRequest(entry)
-                val body = if (reqUser.isNotBlank()) {
-                    "$reqName (@$reqUser) wants to connect with you."
-                } else {
-                    "$reqName wants to connect with you."
-                }
-                showFriendRequestNotification(convKey, "New friend request from @${reqUser.ifBlank { reqName }}", body, openChatInstead = false)
+                val body = "@${reqUser.ifBlank { reqName }} started following you. Tap Follow Back to chat."
+                showFriendRequestNotification(convKey, "@${reqUser.ifBlank { reqName }} started following you", body, openChatInstead = false)
             }
 
             PacketType.FRIEND_ACCEPT -> {
@@ -1523,7 +1590,7 @@ class RelayService : Service() {
                     delivered = true
                 )
                 deliverIncomingMessage(msg, peer.displayTitle(), text, convKey)
-                sendAckAsync(packet.senderId, packet.messageId)
+                sendAckAsync(packet.senderId, packet.messageId, resolveWireTargets(convKey))
             }
 
             PacketType.VOICE, PacketType.IMAGE, PacketType.FILE -> {
@@ -1553,7 +1620,7 @@ class RelayService : Service() {
                     delivered = true
                 )
                 deliverIncomingMessage(msg, peer.displayTitle(), label, convKey)
-                sendAckAsync(packet.senderId, packet.messageId)
+                sendAckAsync(packet.senderId, packet.messageId, resolveWireTargets(convKey))
             }
         }
     }
@@ -1576,9 +1643,13 @@ class RelayService : Service() {
         _incomingMessages.tryEmit(stored)
     }
 
-    private fun sendAckAsync(peerId: String, messageId: String) {
+    private fun sendAckAsync(
+        peerId: String,
+        messageId: String,
+        extraTargets: List<String> = emptyList()
+    ) {
         serviceScope.launch {
-            runCatching { routingEngine.sendAck(peerId, messageId) }
+            runCatching { routingEngine.sendAck(peerId, messageId, extraTargets) }
         }
     }
 
@@ -1954,7 +2025,7 @@ class RelayService : Service() {
         const val ACTION_DECLINE_CALL = "com.airhybrid.app.ACTION_DECLINE_CALL"
         private const val CLEANUP_INTERVAL_MS = 30_000L
         private const val AUTO_DISCOVERY_INTERVAL_MS = 12_000L
-        private const val FAST_RETRY_INTERVAL_MS = 2_000L
+        private const val FAST_RETRY_INTERVAL_MS = 5_000L
         private const val IDLE_FLUSH_INTERVAL_MS = 8_000L
         private const val RELAY_EXPIRY_MS = 5 * 60 * 1000L
         private const val MAX_RELAY_CACHE = 150

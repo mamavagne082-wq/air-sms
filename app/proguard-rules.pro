@@ -41,6 +41,7 @@
 -keep class com.google.android.gms.auth.** { *; }
 -keep class com.airhybrid.app.core.NoteEntry { *; }
 -keep class com.airhybrid.app.core.StoryEntry { *; }
+-keep class com.airhybrid.app.core.DiscoverUser { *; }
 -keep class com.airhybrid.app.core.OnlineTrack { *; }
 -keep class com.airhybrid.app.core.MusicClipSelection { *; }
 

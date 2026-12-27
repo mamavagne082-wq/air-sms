@@ -47,7 +47,47 @@ enum class PacketType {
     COMMUNITY_POLL,
     COMMUNITY_POLL_VOTE,
     COMMUNITY_VOICE_SIGNAL,
-    COMMUNITY_ADMIN_ACTION
+    COMMUNITY_ADMIN_ACTION,
+    FOLLOW_EVENT
+}
+
+data class DiscoverUser(
+    val deviceId: String,
+    val username: String,
+    val userId: String = "",
+    val name: String = "",
+    val bio: String = "",
+    val publicKey: String = "",
+    val lastSeen: Long = System.currentTimeMillis()
+) {
+    fun displayTitle(): String = name.ifBlank { "@$username" }
+
+    fun toPublicJson(): JSONObject = JSONObject().apply {
+        put("deviceId", deviceId)
+        put("username", username.trim().lowercase().removePrefix("@"))
+        if (userId.isNotEmpty()) put("userId", userId)
+        put("name", name.ifBlank { username })
+        if (bio.isNotEmpty()) put("bio", bio.take(80))
+        if (publicKey.isNotEmpty()) put("publicKey", publicKey)
+        put("lastSeen", lastSeen)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject): DiscoverUser? = runCatching {
+            val u = o.optString("username", "").trim().lowercase().removePrefix("@")
+            val did = o.optString("deviceId", "").trim()
+            if (u.isEmpty() && did.isEmpty()) return null
+            DiscoverUser(
+                deviceId = did.ifBlank { AppStore.hashHandle(u) },
+                username = u,
+                userId = o.optString("userId", ""),
+                name = o.optString("name", u),
+                bio = o.optString("bio", ""),
+                publicKey = o.optString("publicKey", ""),
+                lastSeen = o.optLong("lastSeen", System.currentTimeMillis())
+            )
+        }.getOrNull()
+    }
 }
 
 enum class AppTheme(val id: String, val label: String) {
@@ -151,7 +191,12 @@ data class StoryEntry(
     val clipStartMs: Int = 0,
     val clipDurationMs: Int = 15_000,
     val emojiSticker: String = "",
-    val viewers: List<String> = emptyList()
+    val viewers: List<String> = emptyList(),
+    val filterName: String = "normal",
+    val musicStyle: String = "pill", // "large", "pill", "badge", "hidden"
+    val musicPosX: Float = -1f,
+    val musicPosY: Float = -1f,
+    val textHighlight: Boolean = false
 ) {
     fun isExpired(): Boolean = System.currentTimeMillis() - createdAt > EXPIRY_MS
 
@@ -174,6 +219,11 @@ data class StoryEntry(
         if (clipDurationMs != 15_000) put("clipDurationMs", clipDurationMs)
         if (emojiSticker.isNotEmpty()) put("emojiSticker", emojiSticker)
         if (viewers.isNotEmpty()) put("viewers", org.json.JSONArray(viewers))
+        if (filterName != "normal") put("filterName", filterName)
+        if (musicStyle != "pill") put("musicStyle", musicStyle)
+        if (musicPosX >= 0f) put("musicPosX", musicPosX.toDouble())
+        if (musicPosY >= 0f) put("musicPosY", musicPosY.toDouble())
+        if (textHighlight) put("textHighlight", true)
     }
 
     companion object {
@@ -201,7 +251,12 @@ data class StoryEntry(
                 clipStartMs = o.optInt("clipStartMs", 0),
                 clipDurationMs = o.optInt("clipDurationMs", 15_000),
                 emojiSticker = o.optString("emojiSticker", ""),
-                viewers = viewerList
+                viewers = viewerList,
+                filterName = o.optString("filterName", "normal"),
+                musicStyle = o.optString("musicStyle", "pill"),
+                musicPosX = o.optDouble("musicPosX", -1.0).toFloat(),
+                musicPosY = o.optDouble("musicPosY", -1.0).toFloat(),
+                textHighlight = o.optBoolean("textHighlight", false)
             )
         }.getOrNull()
     }

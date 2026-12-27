@@ -52,6 +52,7 @@ import com.airhybrid.app.core.AppUpdater
 import com.airhybrid.app.core.CallLogEntry
 import com.airhybrid.app.core.ChatMessage
 import com.airhybrid.app.core.CryptoManager
+import com.airhybrid.app.core.DiscoverUser
 import com.airhybrid.app.core.DriveBackupManager
 import com.airhybrid.app.core.DriveOpResult
 import com.airhybrid.app.core.MediaSaveHelper
@@ -67,6 +68,7 @@ import com.airhybrid.app.core.UpdateCheckResult
 import com.airhybrid.app.media.MediaEngine
 import com.airhybrid.app.service.RelayService
 import com.airhybrid.app.ui.ChatAdapter
+import com.airhybrid.app.ui.DiscoverUserAdapter
 import com.airhybrid.app.ui.FriendRequestAdapter
 import com.airhybrid.app.ui.NoteAdapter
 import com.airhybrid.app.ui.PeerAdapter
@@ -142,6 +144,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var labelRequests: TextView
     private lateinit var labelCalls: TextView
     private lateinit var tvNavRequestsBadge: TextView
+    private lateinit var tvDiscoverUsersCount: TextView
+    private lateinit var tvEmptyDiscoverUsers: TextView
+    private lateinit var rvDiscoverUsers: RecyclerView
+    private lateinit var discoverAdapter: DiscoverUserAdapter
     private lateinit var tvIncomingReqCount: TextView
     private lateinit var tvEmptyIncomingRequests: TextView
     private lateinit var rvIncomingRequests: RecyclerView
@@ -537,6 +543,9 @@ class MainActivity : AppCompatActivity() {
             }
         }
         lifecycleScope.launch {
+            store.discoverUsersFlow.collect { refreshDiscoverDirectory(it) }
+        }
+        lifecycleScope.launch {
             store.incomingRequestsFlow.collect { list ->
                 incomingReqAdapter.submitList(list)
                 val count = list.size
@@ -549,12 +558,14 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     tvNavRequestsBadge.visibility = View.GONE
                 }
+                refreshDiscoverDirectory(store.getDiscoverUsers())
             }
         }
         lifecycleScope.launch {
             store.outgoingRequestsFlow.collect { list ->
                 outgoingReqAdapter.submitList(list)
                 layoutSentRequestsSection.visibility = if (list.isEmpty()) View.GONE else View.VISIBLE
+                refreshDiscoverDirectory(store.getDiscoverUsers())
             }
         }
         lifecycleScope.launch {
@@ -749,6 +760,9 @@ class MainActivity : AppCompatActivity() {
         labelRequests = findViewById(R.id.labelRequests)
         labelCalls = findViewById(R.id.labelCalls)
         tvNavRequestsBadge = findViewById(R.id.tvNavRequestsBadge)
+        tvDiscoverUsersCount = findViewById(R.id.tvDiscoverUsersCount)
+        tvEmptyDiscoverUsers = findViewById(R.id.tvEmptyDiscoverUsers)
+        rvDiscoverUsers = findViewById(R.id.rvDiscoverUsers)
         tvIncomingReqCount = findViewById(R.id.tvIncomingReqCount)
         tvEmptyIncomingRequests = findViewById(R.id.tvEmptyIncomingRequests)
         rvIncomingRequests = findViewById(R.id.rvIncomingRequests)
@@ -875,6 +889,27 @@ class MainActivity : AppCompatActivity() {
         )
         rvPeers.layoutManager = LinearLayoutManager(this)
         rvPeers.adapter = peerAdapter
+
+        discoverAdapter = DiscoverUserAdapter(
+            isAlreadyFriend = { u ->
+                val p = store.getPeerByAnyId(u.username) ?: store.getPeerByAnyId(u.deviceId)
+                p?.isAccepted == true
+            },
+            isFollowing = { u ->
+                store.getOutgoingRequests().any {
+                    it.username.equals(u.username, ignoreCase = true) || it.peerId == u.deviceId
+                }
+            },
+            isFollowingUs = { u ->
+                store.getIncomingRequests().any {
+                    it.username.equals(u.username, ignoreCase = true) || it.peerId == u.deviceId
+                }
+            },
+            onFollowClick = { u -> handleDiscoverFollowTap(u) }
+        )
+        rvDiscoverUsers.layoutManager = LinearLayoutManager(this)
+        rvDiscoverUsers.adapter = discoverAdapter
+        refreshDiscoverDirectory(store.getDiscoverUsers())
 
         incomingReqAdapter = FriendRequestAdapter(
             isIncomingList = true,
@@ -1418,7 +1453,63 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (tab == HomeTab.COMMUNITY) updateCommunityCard()
+        if (tab == HomeTab.REQUESTS) {
+            relayService?.onlineTransport?.publishDirectoryPresenceNow()
+            refreshDiscoverDirectory(store.getDiscoverUsers())
+        }
         if (tab == HomeTab.CALLS) renderCallLogs()
+    }
+
+    private fun refreshDiscoverDirectory(users: List<DiscoverUser>) {
+        val visible = users.filter {
+            it.deviceId != store.deviceId && !it.username.equals(store.username, ignoreCase = true)
+        }
+        discoverAdapter.submitList(visible)
+        tvDiscoverUsersCount.text = visible.size.toString()
+        tvEmptyDiscoverUsers.visibility = if (visible.isEmpty()) View.VISIBLE else View.GONE
+        rvDiscoverUsers.visibility = if (visible.isEmpty()) View.GONE else View.VISIBLE
+    }
+
+    private fun handleDiscoverFollowTap(u: DiscoverUser) {
+        val existingPeer = store.getPeerByAnyId(u.username) ?: store.getPeerByAnyId(u.deviceId)
+        if (existingPeer?.isAccepted == true) {
+            openChat(existingPeer)
+            return
+        }
+        val svc = relayService ?: return
+        val incoming = store.getIncomingRequests().firstOrNull {
+            it.username.equals(u.username, ignoreCase = true) || it.peerId == u.deviceId
+        }
+        if (incoming != null) {
+            lifecycleScope.launch {
+                val peer = svc.acceptFriendRequest(incoming)
+                Toast.makeText(this@MainActivity, "Mutual follow! Connected with @${u.username}", Toast.LENGTH_SHORT).show()
+                openChat(peer)
+            }
+            return
+        }
+        val alreadyFollowing = store.getOutgoingRequests().any {
+            it.username.equals(u.username, ignoreCase = true) || it.peerId == u.deviceId
+        }
+        if (alreadyFollowing) {
+            Toast.makeText(this, "Already following @${u.username}", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val target = Peer(
+            id = u.deviceId,
+            name = u.displayTitle(),
+            username = u.username,
+            userId = u.userId,
+            publicKeyBase64 = u.publicKey,
+            bio = u.bio,
+            route = RouteMode.ONLINE,
+            isAccepted = false
+        )
+        lifecycleScope.launch {
+            svc.sendFriendRequest(target)
+            Toast.makeText(this@MainActivity, "Following @${u.username}", Toast.LENGTH_SHORT).show()
+            refreshDiscoverDirectory(store.getDiscoverUsers())
+        }
     }
 
     private fun selectFilter(filter: ChatFilter) {
@@ -1586,6 +1677,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 store.username = e2.text?.toString().orEmpty()
+                relayService?.onlineTransport?.updateSubscriptions()
                 openProfileScreen()
             }
             .setNegativeButton(R.string.cancel, null)
@@ -1606,6 +1698,7 @@ class MainActivity : AppCompatActivity() {
                 store.aboutStatus = input.text?.toString().orEmpty()
                 tvProfileStatusBubble.text = "${store.emojiStatus} ${store.aboutStatus}"
                 tvProfileBioBody.text = store.aboutStatus
+                relayService?.onlineTransport?.publishDirectoryPresenceNow()
                 lifecycleScope.launch { relayService?.syncMyBioOnlineOnly() }
             }
             .setNeutralButton("Emoji") { _, _ ->
@@ -3251,9 +3344,9 @@ class MainActivity : AppCompatActivity() {
         e2.hint = if (isGroup) "e.g. group01" else "@alamin3829, 774242, or friend@gmail.com"
 
         AlertDialog.Builder(this)
-            .setTitle(if (isGroup) "New group" else "Add Contact / Send Request")
+            .setTitle(if (isGroup) "New group" else "Follow / Find People")
             .setView(view)
-            .setPositiveButton(if (isGroup) "Create" else "Send Request") { _, _ ->
+            .setPositiveButton(if (isGroup) "Create" else "Follow") { _, _ ->
                 val raw = e2.text?.toString()?.trim().orEmpty()
                 if (raw.isNotEmpty() && raw != store.deviceId && raw != store.userId) {
                     val isEmail = Patterns.EMAIL_ADDRESS.matcher(raw).matches()
@@ -3269,17 +3362,22 @@ class MainActivity : AppCompatActivity() {
                             if (!isGroup) openChat(accepted)
                         } else {
                             relayService?.let { svc -> lifecycleScope.launch { svc.sendFriendRequest(existing) } }
-                            Toast.makeText(this, "Friend request sent to ${existing.displayTitle()}", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(this, "Following ${existing.displayTitle()}", Toast.LENGTH_SHORT).show()
                             selectTab(HomeTab.REQUESTS)
                         }
                         return@setPositiveButton
                     }
-                    val id = if (isEmail || isHandle || isNumericUid) {
+                    val disc = if (!isGroup) {
+                        store.getDiscoverUsers().firstOrNull {
+                            it.username.equals(normalized, true) || it.userId == normalized || it.deviceId.equals(normalized, true)
+                        }
+                    } else null
+                    val id = disc?.deviceId ?: if (isEmail || isHandle || isNumericUid) {
                         AppStore.hashHandle(normalized)
                     } else raw
                     if (id == store.deviceId) return@setPositiveButton
                     val name = e1.text?.toString()?.trim().orEmpty().ifEmpty {
-                        when {
+                        disc?.displayTitle()?.takeIf { it.isNotBlank() } ?: when {
                             isEmail -> raw.substringBefore("@").replaceFirstChar { it.uppercaseChar() }
                             isNumericUid -> "User $raw"
                             else -> raw.removePrefix("@")
@@ -3289,9 +3387,11 @@ class MainActivity : AppCompatActivity() {
                         id = id,
                         name = name,
                         lastSeen = System.currentTimeMillis(),
+                        publicKeyBase64 = disc?.publicKey.orEmpty(),
                         email = if (isEmail) raw.lowercase() else "",
-                        username = if (isHandle && !isNumericUid) normalized else "",
-                        userId = if (isNumericUid) raw else "",
+                        username = disc?.username?.ifBlank { normalized } ?: if (isHandle && !isNumericUid) normalized else "",
+                        userId = disc?.userId?.ifBlank { if (isNumericUid) raw else "" } ?: if (isNumericUid) raw else "",
+                        bio = disc?.bio.orEmpty(),
                         isGroup = isGroup,
                         isAccepted = isGroup
                     )
@@ -3316,7 +3416,7 @@ class MainActivity : AppCompatActivity() {
                             )
                             store.upsertKnownPeerOnly(peer.copy(isAccepted = false))
                         }
-                        Toast.makeText(this, "Friend request sent to $name", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, "Following $name", Toast.LENGTH_SHORT).show()
                         selectTab(HomeTab.REQUESTS)
                     }
                 }

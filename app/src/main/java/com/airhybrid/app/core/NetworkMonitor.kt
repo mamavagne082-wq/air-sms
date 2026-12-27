@@ -26,21 +26,10 @@ class NetworkMonitor(context: Context) {
     private var registered = false
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) {
-            refresh()
-        }
-
-        override fun onLost(network: Network) {
-            refresh()
-        }
-
-        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-            refresh()
-        }
-
-        override fun onUnavailable() {
-            refresh()
-        }
+        override fun onAvailable(network: Network) = refresh()
+        override fun onLost(network: Network) = refresh()
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = refresh()
+        override fun onUnavailable() = refresh()
     }
 
     fun start() {
@@ -52,9 +41,7 @@ class NetworkMonitor(context: Context) {
             connectivityManager.registerNetworkCallback(request, networkCallback)
             registered = true
         } catch (_: SecurityException) {
-            // Fall back to on-demand polling
         } catch (_: RuntimeException) {
-            // Callback limit or OS quirk; on-demand checks still work
         }
         refresh()
     }
@@ -64,7 +51,6 @@ class NetworkMonitor(context: Context) {
         try {
             connectivityManager.unregisterNetworkCallback(networkCallback)
         } catch (_: IllegalArgumentException) {
-            // Already unregistered
         }
         registered = false
     }
@@ -76,18 +62,31 @@ class NetworkMonitor(context: Context) {
     fun currentSnapshot(): NetworkSnapshot {
         val internet = hasInternet()
         val wifi = isConnectedToWifiRouter()
-        return NetworkSnapshot(
-            hasValidatedInternet = internet,
-            isConnectedToWifi = wifi
-        )
+        return NetworkSnapshot(hasValidatedInternet = internet, isConnectedToWifi = wifi)
     }
 
+    /**
+     * Checks active internet across Wi-Fi and Mobile Data (handles Android 7-9 v7 OEMs where
+     * NET_CAPABILITY_VALIDATED may lag behind active Mobile Data connectivity).
+     */
     fun hasInternet(): Boolean {
         return try {
-            val network = connectivityManager.activeNetwork ?: return false
-            val caps = connectivityManager.getNetworkCapabilities(network) ?: return false
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            val network = connectivityManager.activeNetwork
+            if (network != null) {
+                val caps = connectivityManager.getNetworkCapabilities(network)
+                if (caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                    val hasTransport = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                    if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) || hasTransport) {
+                        return true
+                    }
+                }
+            }
+            @Suppress("DEPRECATION")
+            val activeInfo = connectivityManager.activeNetworkInfo
+            activeInfo?.isConnected == true
         } catch (_: Exception) {
             false
         }
