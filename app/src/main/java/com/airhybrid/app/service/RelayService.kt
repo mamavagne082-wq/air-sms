@@ -530,11 +530,30 @@ class RelayService : Service() {
             }
         }
 
-        // 3. Epidemic DTN blind relay flush (ACK first -> SMS -> compact Voice chunks)
+        // 3. Re-push recent un-acknowledged SENT text messages once Online WSS is active (self-heals single ticks)
+        if (onlineTransport.isConnected()) {
+            val now = System.currentTimeMillis()
+            val unacked = store.getRecentUnackedSentTextMessages().filter { now - it.timestamp >= 3500L }
+            for (msg in unacked.take(10)) {
+                val convKey = store.resolveConversationKey(msg.peerId)
+                val targetWireId = store.getPeerByAnyId(convKey)?.id ?: convKey
+                routingEngine.sendMessageWithResult(
+                    messageId = msg.id,
+                    senderId = store.deviceId,
+                    receiverId = targetWireId,
+                    plainText = msg.text,
+                    sharedKey = store.deriveSessionKey(targetWireId),
+                    type = PacketType.TEXT,
+                    onlineTargets = resolveWireTargets(convKey)
+                )
+            }
+        }
+
+        // 4. Epidemic DTN blind relay flush (ACK first -> SMS -> compact Voice chunks)
         val buffered = dtnBuffer.getAllPackets()
         for (pkt in buffered.take(25)) {
             if (pkt.ttl <= 0) continue
-            routingEngine.sendRawPacketOverBestMesh(pkt)
+            routingEngine.sendRawPacketOverBestMesh(pkt, resolveWireTargets(pkt.receiverId))
         }
     }
 
@@ -1134,6 +1153,12 @@ class RelayService : Service() {
             ?: peer?.address?.takeIf { it.contains('.') }
     }
 
+    /** Returns an active LAN/Wi-Fi Direct peer IP ONLY when the local LAN transport currently sees it. */
+    fun resolveLiveLanCallIp(peerId: String): String? {
+        return lanTransport.getPeerAddress(peerId)?.first
+            ?: meshTransport.getPrimaryActiveHost()
+    }
+
     /**
      * Passive discovery stores peers strictly in the hidden knownPeers routing cache.
      * Already-accepted contacts get their live route/IP updated in-place without duplicating.
@@ -1540,9 +1565,9 @@ class RelayService : Service() {
                                 routeMode = route
                             )
                         )
-                        // Immediately ACK ringing back across ALL channels (sub-100ms LAN / <500ms Online)
+                        // Immediately ACK ringing back across ALL channels with full wire targets
                         serviceScope.launch {
-                            sendCallControlAllTransports(packet.senderId, "CALL_RINGING", isVideo, callId)
+                            sendCallControlAllTransports(convKey, "CALL_RINGING", isVideo, callId)
                         }
                         showIncomingCallFullScreenNotification(
                             wirePeerId = packet.senderId,
@@ -2024,9 +2049,9 @@ class RelayService : Service() {
         const val ACTION_ACCEPT_CALL = "com.airhybrid.app.ACTION_ACCEPT_CALL"
         const val ACTION_DECLINE_CALL = "com.airhybrid.app.ACTION_DECLINE_CALL"
         private const val CLEANUP_INTERVAL_MS = 30_000L
-        private const val AUTO_DISCOVERY_INTERVAL_MS = 12_000L
-        private const val FAST_RETRY_INTERVAL_MS = 5_000L
-        private const val IDLE_FLUSH_INTERVAL_MS = 8_000L
+        private const val AUTO_DISCOVERY_INTERVAL_MS = 8_000L
+        private const val FAST_RETRY_INTERVAL_MS = 1_500L
+        private const val IDLE_FLUSH_INTERVAL_MS = 4_000L
         private const val RELAY_EXPIRY_MS = 5 * 60 * 1000L
         private const val MAX_RELAY_CACHE = 150
 

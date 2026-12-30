@@ -1,7 +1,7 @@
 {
-  "versionCode": 300,
-  "versionName": "3.0.0",
-  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v3.0.0/app-arm64-v8a-release.apk",
-  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v3.0.0/app-armeabi-v7a-release.apk",
-  "changelog": "Zero-deployment MQTT-over-WSS signaling (EMQX 8084 + HiveMQ 8884 fallback), multi-target instant delivery & calls across Wi-Fi/Mobile Data, Instagram-style Discover People & Follow/Follow Back, and full Story Editor (7 live filters, draggable/audio-only Music Sticker)."
+  "versionCode": 310,
+  "versionName": "3.1.0",
+  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v3.1.0/app-arm64-v8a-release.apk",
+  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v3.1.0/app-armeabi-v7a-release.apk",
+  "changelog": "Strict Online-First call & message routing (no false LAN fallback or 10-20s delays), sub-second double-tick receipts, two-way floating draggable & tap-to-swap Video Self-View PiP on both phones, and clean non-overlapping call controls."
 }

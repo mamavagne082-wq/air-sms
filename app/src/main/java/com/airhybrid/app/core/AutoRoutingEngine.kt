@@ -236,13 +236,25 @@ class AutoRoutingEngine(
             dtnBuffer.put(packet)
         }
         if (networkMonitor.hasInternet()) {
-            runCatching { onlineTransport.sendHttpFallbackOnly(packet, onlineTargets) }
+            val wsReady = onlineTransport.isConnected() || onlineTransport.awaitConnected(1800L)
+            val ok = if (wsReady) {
+                runCatching { onlineTransport.sendViaWebSocketOnly(packet, onlineTargets) }.getOrDefault(false)
+            } else {
+                runCatching { onlineTransport.sendHttpFallbackOnly(packet, onlineTargets) }.getOrDefault(false)
+            }
+            if (!ok) {
+                // Only touch offline transports if Online send actually failed
+                if (networkMonitor.isConnectedToWifiRouter()) runCatching { lanTransport.send(packet) }
+                if (nearbyMeshTransport.hasConnectedPeers()) runCatching { nearbyMeshTransport.sendPacket(packet) }
+                runCatching { meshTransport.broadcastEncryptedPacket(packet) }
+            }
+        } else {
+            if (networkMonitor.isConnectedToWifiRouter()) {
+                runCatching { lanTransport.send(packet) }
+            }
+            runCatching { nearbyMeshTransport.sendPacket(packet) }
+            runCatching { meshTransport.broadcastEncryptedPacket(packet) }
         }
-        if (networkMonitor.isConnectedToWifiRouter()) {
-            runCatching { lanTransport.send(packet) }
-        }
-        runCatching { nearbyMeshTransport.sendPacket(packet) }
-        runCatching { meshTransport.broadcastEncryptedPacket(packet) }
     }
 
     suspend fun sendHandshake(receiverId: String): RouteMode = withContext(Dispatchers.IO) {
@@ -284,11 +296,18 @@ class AutoRoutingEngine(
             routeOutgoingPacketWithResult(packet, onlineTargets).route
         }
 
-    suspend fun sendRawPacketOverBestMesh(packet: HybridPacket): Boolean = withContext(Dispatchers.IO) {
-        var sent = false
+    suspend fun sendRawPacketOverBestMesh(
+        packet: HybridPacket,
+        onlineTargets: List<String> = emptyList()
+    ): Boolean = withContext(Dispatchers.IO) {
         if (networkMonitor.hasInternet()) {
-            sent = runCatching { onlineTransport.send(packet) }.getOrDefault(false) || sent
+            if (onlineTransport.isConnected() || onlineTransport.awaitConnected(1500L)) {
+                if (runCatching { onlineTransport.sendViaWebSocketOnly(packet, onlineTargets) }.getOrDefault(false)) {
+                    return@withContext true
+                }
+            }
         }
+        var sent = false
         if (networkMonitor.isConnectedToWifiRouter()) {
             sent = runCatching { lanTransport.forwardEncryptedPacket(packet); true }.getOrDefault(false) || sent
         }
@@ -312,18 +331,21 @@ class AutoRoutingEngine(
             var sent = false
             var mode = RouteMode.MESH
 
-            // 1. Sub-second Online WebSocket fast path (only when live WSS is actually connected!)
-            if (networkMonitor.hasInternet() && onlineTransport.isConnected()) {
-                val ok = runCatching {
-                    onlineTransport.sendViaWebSocketOnly(packet, onlineTargets)
-                }.getOrDefault(false)
+            // 1. STRICT ONLINE-FIRST: always try MQTT-over-WSS first when internet exists (await quick wake if needed)
+            if (networkMonitor.hasInternet()) {
+                val ready = onlineTransport.isConnected() || onlineTransport.awaitConnected(2000L)
+                val ok = if (ready) {
+                    runCatching { onlineTransport.sendViaWebSocketOnly(packet, onlineTargets) }.getOrDefault(false)
+                } else {
+                    runCatching { onlineTransport.sendHttpFallbackOnly(packet, onlineTargets) }.getOrDefault(false)
+                }
                 if (ok) {
                     sent = true
                     mode = RouteMode.ONLINE
                 }
             }
 
-            // 2. Instant Local Router / Sub-line LAN UDP/TCP fast path (never stall behind dead HTTP!)
+            // 2. Local Router / Sub-line LAN ONLY when Internet is absent or Online relay truly failed
             if (!sent && networkMonitor.isConnectedToWifiRouter()) {
                 val ok = runCatching { lanTransport.send(packet) }.getOrDefault(false)
                 if (ok) {
@@ -346,17 +368,6 @@ class AutoRoutingEngine(
                 val ok = runCatching { meshTransport.broadcastEncryptedPacket(packet) }.getOrDefault(false)
                 sent = ok
                 mode = RouteMode.MESH
-            }
-
-            // 5. Short HTTP/reconnect fallback only if no WebSocket/LAN/Nearby link delivered yet
-            if (!sent && networkMonitor.hasInternet()) {
-                val ok = runCatching {
-                    onlineTransport.sendHttpFallbackOnly(packet, onlineTargets)
-                }.getOrDefault(false)
-                if (ok) {
-                    sent = true
-                    mode = RouteMode.ONLINE
-                }
             }
 
         // Store compact SMS / ACK / Voice / Location / Contact / SOS in DTN buffer.
@@ -431,10 +442,12 @@ class AutoRoutingEngine(
         )
         markSeen(packet.messageId)
         var sent = false
-        if (networkMonitor.hasInternet() && onlineTransport.isConnected()) {
-            sent = runCatching {
-                onlineTransport.sendViaWebSocketOnly(packet, onlineTargets)
-            }.getOrDefault(false)
+        if (networkMonitor.hasInternet()) {
+            if (onlineTransport.isConnected() || onlineTransport.awaitConnected(1200L)) {
+                sent = runCatching {
+                    onlineTransport.sendViaWebSocketOnly(packet, onlineTargets)
+                }.getOrDefault(false)
+            }
         }
         if (!sent && networkMonitor.isConnectedToWifiRouter() && lanTransport.isPeerReachable(receiverId)) {
             sent = runCatching { lanTransport.send(packet) }.getOrDefault(false)

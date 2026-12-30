@@ -1982,6 +1982,27 @@ class AppStore private constructor(context: Context) {
     }
 
     @Synchronized
+    fun getRecentUnackedSentTextMessages(maxAgeMs: Long = 5 * 60 * 1000L): List<ChatMessage> {
+        val cutoff = System.currentTimeMillis() - maxAgeMs
+        val result = mutableListOf<ChatMessage>()
+        val seenKeys = mutableSetOf<String>()
+        getPeers().forEach { peer ->
+            val convKey = peer.canonicalConversationKey()
+            if (convKey == SAVED_MESSAGES_KEY || !seenKeys.add(convKey)) return@forEach
+            readMessagesDirect(convKey).forEach { msg ->
+                if (msg.isOutgoing && !msg.deleted &&
+                    msg.type == PacketType.TEXT &&
+                    msg.deliveryStatus == MessageStatus.SENT &&
+                    msg.timestamp >= cutoff
+                ) {
+                    result.add(msg.copy(peerId = convKey))
+                }
+            }
+        }
+        return result.sortedBy { it.timestamp }
+    }
+
+    @Synchronized
     fun clearChat(peerIdOrKey: String) {
         val convKey = resolveConversationKey(peerIdOrKey)
         val msgs = readMessagesDirect(convKey)

@@ -101,6 +101,7 @@ class CallActivity : AppCompatActivity() {
     private var callConnected = false
     private var callStartMs = 0L
     private var routeBadgeLabel = "Online"
+    private var isSwappedLocalMain = false
 
     // Views
     private lateinit var layoutAudioBackdrop: View
@@ -108,8 +109,11 @@ class CallActivity : AppCompatActivity() {
     private lateinit var layoutIncomingControls: View
     private lateinit var layoutActiveControls: View
     private lateinit var ivRemoteVideo: ImageView
+    private lateinit var ivPipRemoteVideo: ImageView
+    private lateinit var textureMainLocalPreview: TextureView
     private lateinit var cardLocalPreview: View
     private lateinit var textureLocalPreview: TextureView
+    private lateinit var slotCallFlip: View
     private lateinit var tvStatus: TextView
     private lateinit var tvStatusVideo: TextView
     private lateinit var tvRouteHint: TextView
@@ -160,13 +164,22 @@ class CallActivity : AppCompatActivity() {
 
             val resolvedPeer = svc.store.getPeerByAnyId(convKey) ?: svc.store.getPeerByAnyId(peerId)
             val targetWireId = resolvedPeer?.id ?: peerId
-            activeRemoteIp = svc.resolveCallTargetIp(targetWireId) ?: svc.resolveCallTargetIp(peerId)
-            val isOfflineNoDirectIp = activeRemoteIp == null && !svc.networkMonitor.hasInternet()
-            routeBadgeLabel = when {
-                activeRemoteIp != null -> "LAN"
-                svc.networkMonitor.hasInternet() -> "Online"
-                else -> "Mesh"
+            val hasInternet = svc.networkMonitor.hasInternet()
+            if (hasInternet) {
+                // STRICT Online-First: always route Audio/Video over WSS Relay when internet exists,
+                // never diverting media to stale cached LAN IPs.
+                if (!svc.onlineTransport.isConnected()) svc.onlineTransport.triggerReconnect()
+                activeRemoteIp = null
+                routeBadgeLabel = "Online"
+            } else {
+                val liveLanIp = svc.resolveLiveLanCallIp(targetWireId) ?: svc.resolveLiveLanCallIp(peerId)
+                activeRemoteIp = liveLanIp
+                routeBadgeLabel = when {
+                    liveLanIp != null -> "LAN"
+                    else -> "Mesh"
+                }
             }
+            val isOfflineNoDirectIp = activeRemoteIp == null && !hasInternet
             updateRouteDiagnostic()
 
             if (isOfflineNoDirectIp && isVideoEnabled) {
@@ -221,11 +234,7 @@ class CallActivity : AppCompatActivity() {
                             if (bmp != null) {
                                 runOnUiThread {
                                     if (!isEnding.get() && !isFinishing && !isDestroyed) {
-                                        ivRemoteVideo.visibility = View.VISIBLE
-                                        ivRemoteVideo.setImageBitmap(bmp)
-                                        layoutAudioBackdrop.visibility = View.GONE
-                                        layoutTopOverlay.visibility = View.VISIBLE
-                                        markCallConnected()
+                                        renderRemoteVideoBitmap(bmp)
                                     } else {
                                         bmp.recycle()
                                     }
@@ -298,34 +307,63 @@ class CallActivity : AppCompatActivity() {
         tvStatusVideo.text = text
     }
 
+    private fun renderRemoteVideoBitmap(bmp: Bitmap) {
+        if (isSwappedLocalMain) {
+            ivRemoteVideo.visibility = View.GONE
+            textureMainLocalPreview.visibility = View.VISIBLE
+            ivPipRemoteVideo.visibility = View.VISIBLE
+            ivPipRemoteVideo.setImageBitmap(bmp)
+            textureLocalPreview.visibility = View.GONE
+        } else {
+            ivPipRemoteVideo.visibility = View.GONE
+            textureMainLocalPreview.visibility = View.GONE
+            ivRemoteVideo.visibility = View.VISIBLE
+            ivRemoteVideo.setImageBitmap(bmp)
+            if (isVideoEnabled && (!isIncoming || hasAnswered)) {
+                textureLocalPreview.visibility = View.VISIBLE
+            }
+        }
+        layoutAudioBackdrop.visibility = View.GONE
+        layoutTopOverlay.visibility = View.VISIBLE
+        if (isVideoEnabled && (!isIncoming || hasAnswered)) {
+            cardLocalPreview.visibility = View.VISIBLE
+            cardLocalPreview.bringToFront()
+        }
+        layoutTopOverlay.bringToFront()
+        layoutActiveControls.bringToFront()
+        markCallConnected()
+    }
+
     private fun startOutgoingOfferWithRetries(svc: RelayService, targetWireId: String) {
         offerRetryJob?.cancel()
         offerRetryJob = lifecycleScope.launch {
+            if (svc.networkMonitor.hasInternet() && !svc.onlineTransport.isConnected()) {
+                svc.onlineTransport.awaitConnected(1800L)
+            }
             val ice = StunHelper.currentIceConfig()
-            val stunEndpoint = if (svc.networkMonitor.hasInternet()) {
-                runCatching { StunHelper.discoverReflexiveAddress(1200) }.getOrNull()
-            } else null
-
-            val offerJson = JSONObject().apply {
-                put("action", "CALL_OFFER")
-                put("callId", callId)
-                put("convKey", convKey)
-                put("video", isVideoEnabled)
-                put("ts", System.currentTimeMillis())
-                put("icePool", ice.iceCandidatePoolSize)
-                if (stunEndpoint != null) {
-                    put("publicIp", stunEndpoint.publicIp)
-                    put("publicPort", stunEndpoint.publicPort)
-                    put("stun", stunEndpoint.serverUsed)
-                }
-            }.toString()
-
-            // Parallel immediate send + up to 4 retries every 1.5s until CALL_RINGING ACK returns
-            repeat(5) { attempt ->
+            // Send first CALL_OFFER immediately (0ms STUN wait); enrich retries with STUN if needed
+            var stunEndpoint: StunHelper.StunResult? = null
+            repeat(6) { attempt ->
                 if (remoteRingingAcked || callConnected || isEnding.get()) return@launch
+                if (attempt == 1 && stunEndpoint == null && svc.networkMonitor.hasInternet()) {
+                    stunEndpoint = runCatching { StunHelper.discoverReflexiveAddress(900) }.getOrNull()
+                }
+                val offerJson = JSONObject().apply {
+                    put("action", "CALL_OFFER")
+                    put("callId", callId)
+                    put("convKey", convKey)
+                    put("video", isVideoEnabled)
+                    put("ts", System.currentTimeMillis())
+                    put("icePool", ice.iceCandidatePoolSize)
+                    stunEndpoint?.let {
+                        put("publicIp", it.publicIp)
+                        put("publicPort", it.publicPort)
+                        put("stun", it.serverUsed)
+                    }
+                }.toString()
                 Log.d(TAG, "SENDING_OFFER attempt=${attempt + 1} callId=$callId conv=$convKey")
-                svc.sendCallSignalAllTransports(targetWireId, offerJson)
-                delay(1500L)
+                svc.sendCallSignalAllTransports(convKey, offerJson)
+                delay(1200L)
             }
         }
     }
@@ -390,8 +428,7 @@ class CallActivity : AppCompatActivity() {
     private fun answerIncomingCall() {
         if (hasAnswered || isEnding.get()) return
         hasAnswered = true
-        layoutIncomingControls.visibility = View.GONE
-        layoutActiveControls.visibility = View.VISIBLE
+        updateCallUiMode()
         setCallStatusText("Connecting…")
 
         val svc = relayService
@@ -546,6 +583,10 @@ class CallActivity : AppCompatActivity() {
             ivRemoteVideo.setImageDrawable(null)
             ivRemoteVideo.setImageBitmap(null)
             ivRemoteVideo.visibility = View.GONE
+            ivPipRemoteVideo.setImageDrawable(null)
+            ivPipRemoteVideo.setImageBitmap(null)
+            ivPipRemoteVideo.visibility = View.GONE
+            textureMainLocalPreview.visibility = View.GONE
             textureLocalPreview.visibility = View.GONE
             cardLocalPreview.visibility = View.GONE
             layoutTopOverlay.visibility = View.GONE
@@ -568,8 +609,11 @@ class CallActivity : AppCompatActivity() {
         layoutIncomingControls = findViewById(R.id.layoutIncomingControls)
         layoutActiveControls = findViewById(R.id.layoutActiveControls)
         ivRemoteVideo = findViewById(R.id.ivRemoteVideo)
+        ivPipRemoteVideo = findViewById(R.id.ivPipRemoteVideo)
+        textureMainLocalPreview = findViewById(R.id.textureMainLocalPreview)
         cardLocalPreview = findViewById(R.id.cardLocalPreview)
         textureLocalPreview = findViewById(R.id.textureLocalPreview)
+        slotCallFlip = findViewById(R.id.slotCallFlip)
         tvStatus = findViewById(R.id.tvCallStatus)
         tvStatusVideo = findViewById(R.id.tvCallStatusVideo)
         tvRouteHint = findViewById(R.id.tvCallRouteHint)
@@ -641,19 +685,47 @@ class CallActivity : AppCompatActivity() {
     private fun setupPipDrag() {
         var dX = 0f
         var dY = 0f
+        var downRawX = 0f
+        var downRawY = 0f
+        var downMs = 0L
         cardLocalPreview.setOnTouchListener { v, event ->
+            val parent = v.parent as? View ?: return@setOnTouchListener false
+            val marginPx = (16 * resources.displayMetrics.density)
+            val topSafePx = (44 * resources.displayMetrics.density)
+            val bottomSafePx = (parent.height - v.height - (132 * resources.displayMetrics.density))
+                .coerceAtLeast(topSafePx)
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     dX = v.x - event.rawX
                     dY = v.y - event.rawY
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    downMs = System.currentTimeMillis()
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val parent = v.parent as? View ?: return@setOnTouchListener true
-                    val nextX = (event.rawX + dX).coerceIn(16f, (parent.width - v.width - 16).toFloat())
-                    val nextY = (event.rawY + dY).coerceIn(48f, (parent.height - v.height - 200).toFloat())
-                    v.x = nextX
-                    v.y = nextY
+                    val maxX = (parent.width - v.width - marginPx).coerceAtLeast(marginPx)
+                    v.x = (event.rawX + dX).coerceIn(marginPx, maxX)
+                    v.y = (event.rawY + dY).coerceIn(topSafePx, bottomSafePx)
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val moved = kotlin.math.hypot(
+                        (event.rawX - downRawX).toDouble(),
+                        (event.rawY - downRawY).toDouble()
+                    )
+                    if (event.actionMasked == MotionEvent.ACTION_UP &&
+                        moved < 18.0 &&
+                        System.currentTimeMillis() - downMs < 350L
+                    ) {
+                        toggleLocalRemoteSwap()
+                        return@setOnTouchListener true
+                    }
+                    // Smooth magnetic snap to nearest of the 4 screen corners
+                    val maxX = (parent.width - v.width - marginPx).coerceAtLeast(marginPx)
+                    val targetX = if (v.x + v.width / 2f < parent.width / 2f) marginPx else maxX
+                    val targetY = if (v.y + v.height / 2f < (topSafePx + bottomSafePx) / 2f) topSafePx else bottomSafePx
+                    v.animate().x(targetX).y(targetY).setDuration(180).start()
                     true
                 }
                 else -> false
@@ -661,18 +733,50 @@ class CallActivity : AppCompatActivity() {
         }
     }
 
+    private fun toggleLocalRemoteSwap() {
+        if (!isVideoEnabled) return
+        isSwappedLocalMain = !isSwappedLocalMain
+        updateCallUiMode()
+        closeCamera()
+        openCameraWhenReady()
+    }
+
+    private fun activeLocalTextureView(): TextureView =
+        if (isSwappedLocalMain) textureMainLocalPreview else textureLocalPreview
+
     private fun updateCallUiMode() {
         val awaitingAnswer = isIncoming && !hasAnswered
         layoutIncomingControls.visibility = if (awaitingAnswer) View.VISIBLE else View.GONE
         layoutActiveControls.visibility = if (awaitingAnswer) View.GONE else View.VISIBLE
 
         btnVideoToggle.setImageResource(if (isVideoEnabled) R.drawable.ic_videocam else R.drawable.ic_videocam_off)
+        slotCallFlip.visibility = if (isVideoEnabled) View.VISIBLE else View.GONE
         btnFlip.visibility = if (isVideoEnabled) View.VISIBLE else View.GONE
-        cardLocalPreview.visibility = if (isVideoEnabled && !awaitingAnswer) View.VISIBLE else View.GONE
-        textureLocalPreview.visibility = if (isVideoEnabled && !awaitingAnswer) View.VISIBLE else View.GONE
-        if (!isVideoEnabled || awaitingAnswer) {
+        if (!isVideoEnabled) isSwappedLocalMain = false
+
+        val showPip = isVideoEnabled && !awaitingAnswer
+        cardLocalPreview.visibility = if (showPip) View.VISIBLE else View.GONE
+        if (showPip) {
+            if (isSwappedLocalMain) {
+                textureMainLocalPreview.visibility = View.VISIBLE
+                ivPipRemoteVideo.visibility = View.VISIBLE
+                ivRemoteVideo.visibility = View.GONE
+                textureLocalPreview.visibility = View.GONE
+            } else {
+                textureMainLocalPreview.visibility = View.GONE
+                ivPipRemoteVideo.visibility = View.GONE
+                textureLocalPreview.visibility = View.VISIBLE
+            }
+            cardLocalPreview.bringToFront()
+            layoutTopOverlay.bringToFront()
+            layoutActiveControls.bringToFront()
+        } else {
             ivRemoteVideo.setImageDrawable(null)
             ivRemoteVideo.visibility = View.GONE
+            ivPipRemoteVideo.setImageDrawable(null)
+            ivPipRemoteVideo.visibility = View.GONE
+            textureMainLocalPreview.visibility = View.GONE
+            textureLocalPreview.visibility = View.GONE
             layoutTopOverlay.visibility = View.GONE
             layoutAudioBackdrop.visibility = View.VISIBLE
         }
@@ -743,16 +847,17 @@ class CallActivity : AppCompatActivity() {
             != PackageManager.PERMISSION_GRANTED
         ) return
 
-        if (textureLocalPreview.isAvailable) {
+        val targetTex = activeLocalTextureView()
+        if (targetTex.isAvailable) {
             openCamera()
         } else {
-            textureLocalPreview.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            targetTex.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                 override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
-                    if (!isEnding.get()) openCamera()
+                    if (!isEnding.get() && activeLocalTextureView() === targetTex) openCamera()
                 }
                 override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {}
                 override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
-                    closeCamera()
+                    if (activeLocalTextureView() === targetTex) closeCamera()
                     return true
                 }
                 override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
@@ -800,7 +905,7 @@ class CallActivity : AppCompatActivity() {
 
     private fun createPreviewSession(camera: CameraDevice) {
         if (isEnding.get()) return
-        val st = textureLocalPreview.surfaceTexture ?: return
+        val st = activeLocalTextureView().surfaceTexture ?: return
         st.setDefaultBufferSize(640, 480)
         val previewSurface = Surface(st)
         runCatching {
@@ -851,14 +956,20 @@ class CallActivity : AppCompatActivity() {
         if (isEnding.get()) return
         if (!videoStreamActive.compareAndSet(false, true)) return
 
-        runCatching {
-            val socket = DatagramSocket(null).apply {
-                reuseAddress = true
-                bind(java.net.InetSocketAddress(VIDEO_UDP_PORT))
-                soTimeout = 1000
-            }
-            videoSocket = socket
+        val target = remoteIp?.takeIf { it.isNotBlank() }?.let {
+            runCatching { InetAddress.getByName(it) }.getOrNull()
+        }
+        val socket = if (target != null) {
+            runCatching {
+                DatagramSocket(null).apply {
+                    reuseAddress = true
+                    bind(java.net.InetSocketAddress(VIDEO_UDP_PORT))
+                    soTimeout = 1000
+                }
+            }.getOrNull().also { videoSocket = it }
+        } else null
 
+        if (socket != null) {
             videoRecvJob = lifecycleScope.launch(Dispatchers.IO) {
                 val buf = ByteArray(64 * 1024)
                 while (isActive && videoStreamActive.get() && !isEnding.get()) {
@@ -870,11 +981,7 @@ class CallActivity : AppCompatActivity() {
                             if (bmp != null) {
                                 runOnUiThread {
                                     if (!isEnding.get() && !isFinishing && !isDestroyed) {
-                                        ivRemoteVideo.visibility = View.VISIBLE
-                                        ivRemoteVideo.setImageBitmap(bmp)
-                                        layoutAudioBackdrop.visibility = View.GONE
-                                        layoutTopOverlay.visibility = View.VISIBLE
-                                        markCallConnected()
+                                        renderRemoteVideoBitmap(bmp)
                                     } else {
                                         bmp.recycle()
                                     }
@@ -884,45 +991,43 @@ class CallActivity : AppCompatActivity() {
                     }
                 }
             }
+        }
 
-            val target = remoteIp?.takeIf { it.isNotBlank() }?.let { InetAddress.getByName(it) }
-            val svc = relayService
-            if (target != null || svc != null) {
-                videoSendJob = lifecycleScope.launch(Dispatchers.IO) {
-                    val out = ByteArrayOutputStream()
-                    while (isActive && videoStreamActive.get() && !isEnding.get()) {
-                        if (isVideoEnabled && textureLocalPreview.isAvailable) {
-                            val w = if (target != null) 240 else 176
-                            val h = if (target != null) 320 else 224
-                            val q = if (target != null) 52 else 36
-                            val bmp = textureLocalPreview.getBitmap(w, h)
-                            if (bmp != null) {
-                                out.reset()
-                                val sendBmp = if (useFrontCamera) mirrorBitmap(bmp) else bmp
-                                sendBmp.compress(Bitmap.CompressFormat.JPEG, q, out)
-                                val bytes = out.toByteArray()
-                                if (!isEnding.get()) {
-                                    if (target != null && bytes.size <= 60_000) {
-                                        runCatching {
-                                            socket.send(DatagramPacket(bytes, bytes.size, target, VIDEO_UDP_PORT))
-                                        }
-                                    } else if (bytes.size <= 24_000 && (callConnected || hasAnswered || remoteRingingAcked)) {
-                                        val framed = ByteArray(bytes.size + 1)
-                                        framed[0] = 0x02
-                                        System.arraycopy(bytes, 0, framed, 1, bytes.size)
-                                        svc?.sendOnlineCallMedia(convKey, framed)
+        val svc = relayService
+        videoSendJob = lifecycleScope.launch(Dispatchers.IO) {
+                val out = ByteArrayOutputStream()
+                while (isActive && videoStreamActive.get() && !isEnding.get()) {
+                    val tex = activeLocalTextureView()
+                    if (isVideoEnabled && tex.isAvailable) {
+                        val w = if (target != null) 240 else 192
+                        val h = if (target != null) 320 else 256
+                        val q = if (target != null) 52 else 38
+                        val bmp = tex.getBitmap(w, h)
+                        if (bmp != null) {
+                            out.reset()
+                            val sendBmp = if (useFrontCamera) mirrorBitmap(bmp) else bmp
+                            sendBmp.compress(Bitmap.CompressFormat.JPEG, q, out)
+                            val bytes = out.toByteArray()
+                            if (!isEnding.get()) {
+                                if (target != null && socket != null && bytes.size <= 60_000) {
+                                    runCatching {
+                                        socket.send(DatagramPacket(bytes, bytes.size, target, VIDEO_UDP_PORT))
                                     }
+                                } else if (bytes.size <= 36_000 && (callConnected || hasAnswered || remoteRingingAcked)) {
+                                    val framed = ByteArray(bytes.size + 1)
+                                    framed[0] = 0x02
+                                    System.arraycopy(bytes, 0, framed, 1, bytes.size)
+                                    (svc ?: relayService)?.sendOnlineCallMedia(convKey, framed)
                                 }
-                                if (sendBmp !== bmp) sendBmp.recycle()
-                                bmp.recycle()
                             }
+                            if (sendBmp !== bmp) sendBmp.recycle()
+                            bmp.recycle()
                         }
-                        delay(if (target != null) 110 else 160)
                     }
+                    delay(if (target != null) 100 else 150)
                 }
             }
         }
-    }
 
     private fun stopVideoUdpStreaming() {
         videoStreamActive.set(false)
@@ -966,7 +1071,7 @@ class CallActivity : AppCompatActivity() {
         const val EXTRA_AUTO_ANSWER = "auto_answer"
         const val EXTRA_FROM_NOTIFICATION = "from_notification"
         private const val VIDEO_UDP_PORT = 45459
-        private const val NO_RESPONSE_TIMEOUT_MS = 15_000L
+        private const val NO_RESPONSE_TIMEOUT_MS = 25_000L
         private const val CALL_TIMEOUT_MS = 45_000L
 
         fun start(

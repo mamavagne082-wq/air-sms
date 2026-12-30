@@ -227,7 +227,6 @@ class MeshTransport(
      */
     suspend fun broadcastEncryptedPacket(packet: HybridPacket): Boolean = withContext(Dispatchers.IO) {
         if (packet.ttl <= 0) return@withContext false
-        if (!markMeshSeen(packet.messageId)) return@withContext false
 
         val bytes = packet.toJson().toByteArray(Charsets.UTF_8)
         var sentCount = 0
@@ -243,13 +242,19 @@ class MeshTransport(
         if (bytes.size <= BLE_MAX_PACKET_BYTES) {
             bleRelayDevices.values.toList().forEach { device ->
                 pushBlePacket(device, bytes)
+                sentCount++
             }
         }
 
-        // 2b. Bluetooth Classic RFCOMM fallback for offline paired/nearby devices (no Wi-Fi required!)
+        // 2b. Bluetooth Classic RFCOMM fallback dispatched asynchronously so BT connect timeouts never stall caller
         if (bytes.size <= MAX_PACKET_BYTES) {
-            val btSent = sendViaBluetoothClassic(bytes)
-            if (btSent > 0) sentCount += btSent
+            scopeRef?.launch(Dispatchers.IO) {
+                runCatching { sendViaBluetoothClassic(bytes) }
+            }
+        }
+
+        if (sentCount > 0) {
+            markMeshSeen(packet.messageId)
         }
 
         // 3. Keep temporarily in volatile store-and-forward RAM buffer if not yet widely relayed
@@ -268,7 +273,7 @@ class MeshTransport(
             relayBuffer.remove(packet.messageId)
         }
 
-        sentCount > 0 || relayBuffer.containsKey(packet.messageId)
+        sentCount > 0
     }
 
     fun flushBufferToHost(host: String) {

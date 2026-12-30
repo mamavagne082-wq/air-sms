@@ -72,6 +72,9 @@ class OnlineTransport(
 
     @Volatile
     private var rawOutput: BufferedOutputStream? = null
+
+    @Volatile
+    private var lastRxMs: Long = 0L
     private val writeLock = Any()
 
     private var connectionJob: Job? = null
@@ -116,10 +119,26 @@ class OnlineTransport(
             while (isActive && running.get()) {
                 delay(PING_INTERVAL_MS)
                 if (connected.get()) {
-                    sendMqttPingReq()
+                    val staleMs = System.currentTimeMillis() - lastRxMs
+                    if (lastRxMs > 0L && staleMs > DEAD_SOCKET_MS) {
+                        Log.w(TAG, "WSS zombie socket detected (${staleMs}ms silent) — reconnecting")
+                        closeSocket()
+                    } else {
+                        sendMqttPingReq()
+                    }
                 }
             }
         }
+    }
+
+    suspend fun awaitConnected(timeoutMs: Long = 2000L): Boolean {
+        if (connected.get()) return true
+        triggerReconnect()
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!connected.get() && running.get() && System.currentTimeMillis() < deadline) {
+            delay(50)
+        }
+        return connected.get()
     }
 
     fun triggerReconnect() {
@@ -305,6 +324,7 @@ class OnlineTransport(
         }
 
         activeBroker = "wss://${spec.host}:${spec.port}${spec.path}"
+        lastRxMs = System.currentTimeMillis()
         connected.set(true)
         Log.d(TAG, "Connected to WSS relay $activeBroker as $clientId")
 
@@ -314,6 +334,7 @@ class OnlineTransport(
 
         while (running.get() && !rawSocket.isClosed) {
             val pkt = readNextMqttPacketFromWs(wsIn, out, rxBuffer) ?: break
+            lastRxMs = System.currentTimeMillis()
             when (pkt.type) {
                 TYPE_PUBLISH -> handleIncomingPublish(pkt.flags, pkt.payload)
                 TYPE_PUBACK, TYPE_SUBACK, TYPE_PINGRESP -> Unit
@@ -420,8 +441,11 @@ class OnlineTransport(
 
             when (opcode) {
                 WS_OPCODE_CLOSE -> return null
-                WS_OPCODE_PING -> writeWsFrame(out, WS_OPCODE_PONG, framePayload)
-                WS_OPCODE_PONG -> Unit
+                WS_OPCODE_PING -> {
+                    lastRxMs = System.currentTimeMillis()
+                    writeWsFrame(out, WS_OPCODE_PONG, framePayload)
+                }
+                WS_OPCODE_PONG -> lastRxMs = System.currentTimeMillis()
                 WS_OPCODE_CONT, WS_OPCODE_TEXT, WS_OPCODE_BINARY -> {
                     if (framePayload.isNotEmpty()) rxBuffer.write(framePayload)
                 }
@@ -728,12 +752,13 @@ class OnlineTransport(
             BrokerSpec("broker.hivemq.com", 8884, true, "/mqtt")
         )
 
-        private const val CONNECT_TIMEOUT_MS = 7500
-        private const val READ_TIMEOUT_MS = 65_000
-        private const val KEEP_ALIVE_SEC = 45
-        private const val INITIAL_BACKOFF_MS = 1000L
-        private const val MAX_BACKOFF_MS = 12_000L
-        private const val PING_INTERVAL_MS = 25_000L
+        private const val CONNECT_TIMEOUT_MS = 5000
+        private const val READ_TIMEOUT_MS = 40_000
+        private const val DEAD_SOCKET_MS = 32_000L
+        private const val KEEP_ALIVE_SEC = 30
+        private const val INITIAL_BACKOFF_MS = 400L
+        private const val MAX_BACKOFF_MS = 8_000L
+        private const val PING_INTERVAL_MS = 15_000L
         private const val MAX_FRAME_BYTES = 16 * 1024 * 1024
 
         private const val WS_OPCODE_CONT = 0x0
