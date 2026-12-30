@@ -63,6 +63,7 @@ class OnlineTransport(
     private val connected = AtomicBoolean(false)
     private val packetIdSeq = AtomicInteger(1)
     private val secureRandom = SecureRandom()
+    private val writeBusy = AtomicBoolean(false)
 
     @Volatile
     private var activeBroker: String = ""
@@ -231,13 +232,25 @@ class OnlineTransport(
             .distinct()
         if (targets.isEmpty()) return false
 
+        val isPing = packet.type == PacketType.CALL_SIGNAL &&
+            packet.encryptedPayload.length < 400 &&
+            extraTargets.isNotEmpty()
         var anySent = false
         targets.forEach { target ->
-            val okInbox = publishMqtt("${TOPIC_USER_PREFIX}$target$SUFFIX_INBOX", jsonBytes, qos = 1)
-            if (okInbox) anySent = true
             if (packet.type == PacketType.CALL_SIGNAL) {
-                val okCalls = publishMqtt("${TOPIC_USER_PREFIX}$target$SUFFIX_CALLS", jsonBytes, qos = 1)
-                if (okCalls) anySent = true
+                if (publishMqtt("${TOPIC_USER_PREFIX}$target$SUFFIX_CALLS", jsonBytes, qos = 1)) {
+                    anySent = true
+                }
+            }
+            if (!isPing || packet.type != PacketType.CALL_SIGNAL) {
+                if (publishMqtt("${TOPIC_USER_PREFIX}$target$SUFFIX_INBOX", jsonBytes, qos = 1)) {
+                    anySent = true
+                }
+            } else {
+                // Deliver ALL non-ping CALL_SIGNAL (OFFER/ACCEPT/END/REJECT/RINGING) on BOTH /calls and /inbox
+                if (publishMqtt("${TOPIC_USER_PREFIX}$target$SUFFIX_INBOX", jsonBytes, qos = 1)) {
+                    anySent = true
+                }
             }
         }
         return anySent
@@ -277,16 +290,13 @@ class OnlineTransport(
 
     fun sendCallMedia(targetIds: List<String>, payload: ByteArray): Boolean {
         if (!connected.get() || payload.isEmpty()) return false
-        var sentAny = false
-        targetIds.map { normalizeTarget(it) }
-            .filter { it.isNotEmpty() && it != "*" }
-            .distinct()
-            .forEach { target ->
-                if (publishMqtt("$TOPIC_MEDIA_PREFIX$target", payload, qos = 0)) {
-                    sentAny = true
-                }
-            }
-        return sentAny
+        // Never let QoS-0 audio/video frames stall TEXT or CALL_END packets waiting on writeLock
+        if (writeBusy.get()) return false
+        val preferredTarget = targetIds.asSequence()
+            .map { normalizeTarget(it) }
+            .firstOrNull { it.isNotEmpty() && it != "*" }
+            ?: return false
+        return publishMqtt("$TOPIC_MEDIA_PREFIX$preferredTarget", payload, qos = 0)
     }
 
     private fun connectWssMqttAndRead(spec: BrokerSpec) {
@@ -689,9 +699,14 @@ class OnlineTransport(
         }
 
         synchronized(writeLock) {
-            out.write(header.toByteArray())
-            if (len > 0) out.write(maskedPayload)
-            out.flush()
+            writeBusy.set(true)
+            try {
+                out.write(header.toByteArray())
+                if (len > 0) out.write(maskedPayload)
+                out.flush()
+            } finally {
+                writeBusy.set(false)
+            }
         }
     }
 

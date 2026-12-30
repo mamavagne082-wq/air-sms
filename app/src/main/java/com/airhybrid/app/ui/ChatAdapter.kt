@@ -1,11 +1,13 @@
 package com.airhybrid.app.ui
 
 import android.content.res.ColorStateList
+import android.media.MediaMetadataRetriever
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.OvershootInterpolator
 import android.widget.ImageView
+import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
@@ -14,9 +16,15 @@ import com.airhybrid.app.core.ChatMessage
 import com.airhybrid.app.core.ImageCacheHelper
 import com.airhybrid.app.core.MessageStatus
 import com.airhybrid.app.core.PacketType
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 class ChatAdapter(
     private val onAttachmentClick: (ChatMessage) -> Unit,
@@ -29,9 +37,14 @@ class ChatAdapter(
     private val timeFormat = SimpleDateFormat("h:mm a", Locale.getDefault())
     private val dateFormat = SimpleDateFormat("d MMMM yyyy", Locale.getDefault())
     private var playingMessageId: String? = null
+    private var playingPositionMs: Int = 0
+    private var playingDurationMs: Int = 0
     private var playbackSpeedLabel: String = "1x"
     private var lastAnimatedId: String? = null
     private var bubbleOutTintHex: String = ""
+
+    private val durationCache = ConcurrentHashMap<String, Int>()
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     fun getItemAt(position: Int): ChatMessage? = items.getOrNull(position)
 
@@ -103,13 +116,25 @@ class ChatAdapter(
 
     fun setPlayingMessage(messageId: String?) {
         val prev = playingMessageId
-        if (prev == messageId) return
+        if (prev == messageId && messageId != null) return
         playingMessageId = messageId
+        if (messageId == null) {
+            playingPositionMs = 0
+            playingDurationMs = 0
+        }
         for (i in items.indices) {
             if (items[i].id == prev || items[i].id == messageId) {
                 notifyItemChanged(i)
             }
         }
+    }
+
+    fun updatePlaybackProgress(messageId: String, posMs: Int, durMs: Int) {
+        if (playingMessageId != messageId) return
+        playingPositionMs = posMs
+        playingDurationMs = durMs
+        val idx = items.indexOfFirst { it.id == messageId }
+        if (idx >= 0) notifyItemChanged(idx, PAYLOAD_PROGRESS)
     }
 
     override fun getItemViewType(position: Int): Int =
@@ -143,6 +168,14 @@ class ChatAdapter(
         }
     }
 
+    override fun onBindViewHolder(holder: MessageViewHolder, position: Int, payloads: MutableList<Any>) {
+        if (payloads.contains(PAYLOAD_PROGRESS)) {
+            holder.bindVoiceProgressOnly(items[position])
+        } else {
+            super.onBindViewHolder(holder, position, payloads)
+        }
+    }
+
     override fun getItemCount(): Int = items.size
 
     inner class MessageViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
@@ -158,10 +191,26 @@ class ChatAdapter(
         private val layoutChip: View = itemView.findViewById(R.id.layoutAttachmentChip)
         private val ivIcon: ImageView = itemView.findViewById(R.id.ivAttachmentIcon)
         private val tvAttachmentName: TextView = itemView.findViewById(R.id.tvAttachmentName)
+        private val pbVoiceProgress: ProgressBar = itemView.findViewById(R.id.pbVoiceProgress)
+        private val tvVoiceDuration: TextView = itemView.findViewById(R.id.tvVoiceDuration)
         private val tvVoiceSpeed: TextView = itemView.findViewById(R.id.tvVoiceSpeed)
         private val btnTranscribe: TextView = itemView.findViewById(R.id.btnTranscribeVoice)
         private val tvTranscript: TextView = itemView.findViewById(R.id.tvVoiceTranscript)
         private val ivDelivered: ImageView? = itemView.findViewById(R.id.ivDelivered)
+
+        fun bindVoiceProgressOnly(msg: ChatMessage) {
+            if (msg.type != PacketType.VOICE) return
+            val isPlaying = playingMessageId == msg.id
+            val totalMs = if (isPlaying && playingDurationMs > 0) playingDurationMs
+            else durationCache[msg.attachmentPath] ?: parseHintDurationMs(msg.attachmentName)
+            if (isPlaying && totalMs > 0) {
+                pbVoiceProgress.progress = ((playingPositionMs * 1000L) / totalMs).toInt().coerceIn(0, 1000)
+                tvVoiceDuration.text = "${formatSec(playingPositionMs / 1000)} / ${formatSec(totalMs / 1000)}"
+            } else {
+                pbVoiceProgress.progress = 0
+                tvVoiceDuration.text = if (totalMs > 0) formatSec(totalMs / 1000) else "Voice note"
+            }
+        }
 
         fun bind(msg: ChatMessage, dateHeader: String?) {
             if (msg.isOutgoing && bubbleOutTintHex.isNotBlank()) {
@@ -219,6 +268,8 @@ class ChatAdapter(
 
             ivImage.visibility = View.GONE
             layoutChip.visibility = View.GONE
+            pbVoiceProgress.visibility = View.GONE
+            tvVoiceDuration.visibility = View.GONE
             tvVoiceSpeed.visibility = View.GONE
             btnTranscribe.visibility = View.GONE
             tvTranscript.visibility = View.GONE
@@ -263,10 +314,29 @@ class ChatAdapter(
 
                 PacketType.VOICE -> {
                     layoutChip.visibility = View.VISIBLE
+                    pbVoiceProgress.visibility = View.VISIBLE
+                    tvVoiceDuration.visibility = View.VISIBLE
                     val isPlaying = playingMessageId == msg.id
                     ivIcon.setImageResource(if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
-                    tvAttachmentName.text = if (isPlaying) "▂▄▆ Playing…" else "▂▄▆ Voice note"
+                    tvAttachmentName.text = if (isPlaying) "Playing voice message" else "Voice message"
                     layoutChip.setOnClickListener { onAttachmentClick(msg) }
+
+                    bindVoiceProgressOnly(msg)
+                    val path = msg.attachmentPath
+                    if (path.isNotBlank() && !durationCache.containsKey(path)) {
+                        tvVoiceDuration.tag = path
+                        ioScope.launch {
+                            val durMs = readAudioDurationMs(path)
+                            if (durMs > 0) {
+                                durationCache[path] = durMs
+                                withContext(Dispatchers.Main) {
+                                    if (tvVoiceDuration.tag == path && playingMessageId != msg.id) {
+                                        tvVoiceDuration.text = formatSec(durMs / 1000)
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     tvVoiceSpeed.visibility = View.VISIBLE
                     tvVoiceSpeed.text = playbackSpeedLabel
@@ -325,8 +395,33 @@ class ChatAdapter(
         }
     }
 
+    private fun parseHintDurationMs(fileName: String): Int {
+        val m = Regex("""_(\d+)s_""").find(fileName) ?: return 0
+        return (m.groupValues[1].toIntOrNull() ?: 0) * 1000
+    }
+
+    private fun readAudioDurationMs(path: String): Int {
+        val f = java.io.File(path)
+        if (!f.exists() || f.length() <= 0L) return 0
+        val mmr = MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(path)
+            mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toIntOrNull() ?: 0
+        } catch (_: Exception) {
+            0
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }
+
+    private fun formatSec(totalSec: Int): String {
+        val s = totalSec.coerceAtLeast(0)
+        return String.format(Locale.US, "%d:%02d", s / 60, s % 60)
+    }
+
     companion object {
         private const val TYPE_OUT = 1
         private const val TYPE_IN = 2
+        private const val PAYLOAD_PROGRESS = "progress"
     }
 }

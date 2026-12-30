@@ -251,7 +251,9 @@ class MainActivity : AppCompatActivity() {
     private var chatMessagesJob: Job? = null
     private var peersFlowJob: Job? = null
     private var isRecordingVoice = false
+    private var isVoiceLocked = false
     private var recordingTimerJob: Job? = null
+    private var voiceProgressJob: Job? = null
     private var radioPromptedOnce = false
     private var pendingUpdateApk: File? = null
 
@@ -1148,8 +1150,9 @@ class MainActivity : AppCompatActivity() {
         })
 
         btnSend.setOnClickListener { sendCurrentText() }
-        btnVoice.setOnClickListener { toggleVoiceRecording() }
+        setupVoiceMicTouchAndTap()
         findViewById<View>(R.id.btnCancelRecording).setOnClickListener { cancelVoiceRecording() }
+        findViewById<View>(R.id.btnSendRecording).setOnClickListener { finishAndSendVoiceNote() }
 
         // --- Profile & Settings Screen ---
         findViewById<View>(R.id.btnProfileBack).setOnClickListener { closeProfileScreen() }
@@ -2804,6 +2807,8 @@ class MainActivity : AppCompatActivity() {
     private fun closeChat() {
         chatMessagesJob?.cancel()
         chatMessagesJob = null
+        voiceProgressJob?.cancel()
+        voiceProgressJob = null
         if (isRecordingVoice) cancelVoiceRecording()
         mediaEngine.stopPlayback()
         chatAdapter.setPlayingMessage(null)
@@ -2848,56 +2853,122 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun toggleVoiceRecording() {
-        val peer = currentPeer ?: return
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    private fun setupVoiceMicTouchAndTap() {
+        var downX = 0f
+        var downAtMs = 0L
+        var holdCancelled = false
+        btnVoice.setOnTouchListener { v, ev ->
+            when (ev.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    if (isRecordingVoice) {
+                        // Already locked: tap stops & sends
+                        finishAndSendVoiceNote()
+                        return@setOnTouchListener true
+                    }
+                    downX = ev.rawX
+                    downAtMs = System.currentTimeMillis()
+                    holdCancelled = false
+                    startVoiceRecordingSession(locked = false)
+                    true
+                }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    if (isRecordingVoice && !isVoiceLocked && !holdCancelled) {
+                        val dx = ev.rawX - downX
+                        val cancelThreshold = -90f * resources.displayMetrics.density
+                        if (dx <= cancelThreshold) {
+                            holdCancelled = true
+                            v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                            cancelVoiceRecording()
+                            Toast.makeText(this, "Voice recording cancelled", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    true
+                }
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                    if (holdCancelled) return@setOnTouchListener true
+                    val heldMs = System.currentTimeMillis() - downAtMs
+                    if (isRecordingVoice) {
+                        if (ev.actionMasked == android.view.MotionEvent.ACTION_CANCEL) {
+                            cancelVoiceRecording()
+                        } else if (heldMs >= 450L) {
+                            // Released after hold -> auto send (WhatsApp / Messenger style)
+                            finishAndSendVoiceNote()
+                        } else {
+                            // Quick tap -> lock recording mode with Send / Cancel controls
+                            isVoiceLocked = true
+                        }
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun startVoiceRecordingSession(locked: Boolean) {
+        if (currentPeer == null) return
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
             != PackageManager.PERMISSION_GRANTED
         ) {
             permissionsLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
             return
         }
-
-        if (!isRecordingVoice) {
-            val outFile = store.createVoiceNoteFile()
-            if (mediaEngine.startVoiceNote(outFile)) {
-                isRecordingVoice = true
-                layoutRecordingBar.visibility = View.VISIBLE
-                btnVoice.setImageResource(R.drawable.ic_stop)
-                btnSend.visibility = View.GONE
-                val start = System.currentTimeMillis()
-                recordingTimerJob = lifecycleScope.launch {
-                    while (isActive && isRecordingVoice) {
-                        val sec = ((System.currentTimeMillis() - start) / 1000L).toInt()
-                        tvRecordingTimer.text = String.format(Locale.US, "Recording… %02d:%02d", sec / 60, sec % 60)
-                        delay(500)
-                    }
+        val outFile = store.createVoiceNoteFile()
+        if (mediaEngine.startVoiceNote(outFile)) {
+            isRecordingVoice = true
+            isVoiceLocked = locked
+            btnVoice.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            layoutRecordingBar.visibility = View.VISIBLE
+            btnVoice.setImageResource(R.drawable.ic_stop)
+            btnSend.visibility = View.GONE
+            val start = System.currentTimeMillis()
+            recordingTimerJob?.cancel()
+            recordingTimerJob = lifecycleScope.launch {
+                while (isActive && isRecordingVoice) {
+                    val sec = ((System.currentTimeMillis() - start) / 1000L).toInt()
+                    val hint = if (isVoiceLocked) "Recording… (Tap Send ✓)" else "◀ Slide left to cancel"
+                    tvRecordingTimer.text = String.format(Locale.US, "%02d:%02d • %s", sec / 60, sec % 60, hint)
+                    delay(250)
                 }
             }
-        } else {
-            isRecordingVoice = false
-            recordingTimerJob?.cancel()
-            layoutRecordingBar.visibility = View.GONE
-            btnVoice.setImageResource(R.drawable.ic_mic)
-            val result = mediaEngine.stopVoiceNote() ?: return
-            val (file, _) = result
-            val svc = relayService ?: return
-            val convKey = currentConversationKey ?: store.resolveConversationKey(peer.id)
-            lifecycleScope.launch {
-                val bytes = withContext(Dispatchers.IO) { file.readBytes() }
-                svc.sendAttachment(
-                    peerId = convKey,
-                    rawBytes = bytes,
-                    type = PacketType.VOICE,
-                    mimeType = "audio/mp4",
-                    fileName = file.name,
-                    localPath = file.absolutePath
-                )
-            }
+        }
+    }
+
+    private fun finishAndSendVoiceNote() {
+        val peer = currentPeer ?: return
+        if (!isRecordingVoice) return
+        isRecordingVoice = false
+        isVoiceLocked = false
+        recordingTimerJob?.cancel()
+        layoutRecordingBar.visibility = View.GONE
+        btnVoice.setImageResource(R.drawable.ic_mic)
+        val result = mediaEngine.stopVoiceNote() ?: run {
+            Toast.makeText(this, "Hold longer to record a voice note", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val (file, durationMs) = result
+        val svc = relayService ?: return
+        val convKey = currentConversationKey ?: store.resolveConversationKey(peer.id)
+        val sec = (durationMs / 1000L).coerceAtLeast(1L)
+        val taggedFile = File(file.parentFile, "voice_${sec}s_${System.currentTimeMillis()}.m4a")
+        val finalFile = if (file.renameTo(taggedFile)) taggedFile else file
+        lifecycleScope.launch {
+            val bytes = withContext(Dispatchers.IO) { finalFile.readBytes() }
+            svc.sendAttachment(
+                peerId = convKey,
+                rawBytes = bytes,
+                type = PacketType.VOICE,
+                mimeType = "audio/mp4",
+                fileName = finalFile.name,
+                localPath = finalFile.absolutePath
+            )
         }
     }
 
     private fun cancelVoiceRecording() {
         isRecordingVoice = false
+        isVoiceLocked = false
         recordingTimerJob?.cancel()
         layoutRecordingBar.visibility = View.GONE
         btnVoice.setImageResource(R.drawable.ic_mic)
@@ -2979,10 +3050,26 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (msg.type == PacketType.VOICE) {
+            voiceProgressJob?.cancel()
             val nowPlaying = mediaEngine.togglePlayVoiceNote(msg.attachmentPath) {
-                runOnUiThread { chatAdapter.setPlayingMessage(null) }
+                runOnUiThread {
+                    voiceProgressJob?.cancel()
+                    chatAdapter.setPlayingMessage(null)
+                }
             }
             chatAdapter.setPlayingMessage(if (nowPlaying) msg.id else null)
+            if (nowPlaying) {
+                voiceProgressJob = lifecycleScope.launch {
+                    while (isActive && mediaEngine.isPlaying()) {
+                        chatAdapter.updatePlaybackProgress(
+                            msg.id,
+                            mediaEngine.getPlaybackPositionMs(),
+                            mediaEngine.getPlaybackDurationMs()
+                        )
+                        delay(120)
+                    }
+                }
+            }
             return
         }
         runCatching {
@@ -3018,7 +3105,7 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Friend request must be confirmed before calling", Toast.LENGTH_SHORT).show()
             return
         }
-        val needed = mutableListOf(Manifest.permission.RECORD_AUDIO)
+        val needed = mutableListOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.MODIFY_AUDIO_SETTINGS)
         if (isVideo) needed.add(Manifest.permission.CAMERA)
         val missing = needed.filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
@@ -3572,6 +3659,7 @@ class MainActivity : AppCompatActivity() {
         val perms = mutableListOf(
             Manifest.permission.ACCESS_FINE_LOCATION,
             Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.MODIFY_AUDIO_SETTINGS,
             Manifest.permission.CAMERA
         )
         if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.R) {

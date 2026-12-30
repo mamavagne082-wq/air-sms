@@ -75,7 +75,7 @@
             android:layout_height="wrap_content"
             android:background="#26000000"
             android:gravity="center_vertical"
-            android:minWidth="210dp"
+            android:minWidth="220dp"
             android:orientation="horizontal"
             android:paddingHorizontal="10dp"
             android:paddingVertical="9dp"
@@ -83,24 +83,52 @@
 
             <ImageView
                 android:id="@+id/ivAttachmentIcon"
-                android:layout_width="28dp"
-                android:layout_height="28dp"
+                android:layout_width="30dp"
+                android:layout_height="30dp"
                 android:contentDescription="@null"
                 android:src="@drawable/ic_file"
                 app:tint="?attr/ahBubbleOutText" />
 
-            <TextView
-                android:id="@+id/tvAttachmentName"
+            <LinearLayout
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="10dp"
                 android:layout_weight="1"
-                android:ellipsize="middle"
-                android:maxWidth="140dp"
-                android:singleLine="true"
-                android:textColor="?attr/ahBubbleOutText"
-                android:textSize="14sp"
-                android:textStyle="bold" />
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/tvAttachmentName"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="middle"
+                    android:maxWidth="148dp"
+                    android:singleLine="true"
+                    android:textColor="?attr/ahBubbleOutText"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <ProgressBar
+                    android:id="@+id/pbVoiceProgress"
+                    style="?android:attr/progressBarStyleHorizontal"
+                    android:layout_width="match_parent"
+                    android:layout_height="4dp"
+                    android:layout_marginTop="4dp"
+                    android:max="1000"
+                    android:progress="0"
+                    android:progressBackgroundTint="#40FFFFFF"
+                    android:progressTint="#FFFFFF"
+                    android:visibility="gone" />
+
+                <TextView
+                    android:id="@+id/tvVoiceDuration"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:alpha="0.82"
+                    android:textColor="?attr/ahBubbleOutText"
+                    android:textSize="11sp"
+                    android:visibility="gone" />
+            </LinearLayout>
 
             <TextView
                 android:id="@+id/tvVoiceSpeed"

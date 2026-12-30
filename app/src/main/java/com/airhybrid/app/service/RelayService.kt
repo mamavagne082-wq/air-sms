@@ -95,15 +95,17 @@ class RelayService : Service() {
     private var incomingVibrator: Vibrator? = null
     private var incomingRingTimeoutJob: Job? = null
     private val seenCallOfferIds = ConcurrentHashMap<String, Long>()
+    private val endedCallIds = ConcurrentHashMap<String, Long>()
     private val seenSosIds = ConcurrentHashMap<String, Long>()
 
     sealed class CallEvent {
         data class Ringing(val convKey: String, val callId: String, val route: RouteMode) : CallEvent()
         data class Accepted(val convKey: String, val callId: String, val route: RouteMode) : CallEvent()
+        data class Ping(val convKey: String, val callId: String) : CallEvent()
         data class Ended(val convKey: String, val callId: String, val action: String) : CallEvent()
     }
 
-    private val _callEvents = MutableSharedFlow<CallEvent>(extraBufferCapacity = 24)
+    private val _callEvents = MutableSharedFlow<CallEvent>(replay = 6, extraBufferCapacity = 32)
     val callEvents: SharedFlow<CallEvent> = _callEvents.asSharedFlow()
 
     // Events for bound UI (only packets addressed to THIS device owner!)
@@ -312,6 +314,7 @@ class RelayService : Service() {
                 setActiveCall(null)
                 val target = convKey.ifBlank { peerId }
                 if (target.isNotEmpty()) {
+                    if (callId.isNotEmpty()) endedCallIds[callId] = System.currentTimeMillis()
                     _callEvents.tryEmit(CallEvent.Ended(store.resolveConversationKey(target), callId, "CALL_REJECT"))
                     serviceScope.launch {
                         sendCallControlAllTransports(target, "CALL_REJECT", isVideo, callId)
@@ -422,6 +425,7 @@ class RelayService : Service() {
                     now - it.value.storedAt > RELAY_EXPIRY_MS || it.value.packet.ttl <= 0
                 }
                 seenCallOfferIds.entries.removeIf { now - it.value > 2 * 60 * 1000L }
+                endedCallIds.entries.removeIf { now - it.value > 5 * 60 * 1000L }
                 routingEngine.pruneExpiredSeenIds()
             }
         }
@@ -906,7 +910,41 @@ class RelayService : Service() {
 
     fun sendOnlineCallMedia(peerIdOrKey: String, payload: ByteArray): Boolean {
         if (!onlineTransport.isConnected()) return false
-        return onlineTransport.sendCallMedia(resolveWireTargets(peerIdOrKey), payload)
+        return onlineTransport.sendCallMedia(resolvePreferredMediaTargets(peerIdOrKey), payload)
+    }
+
+    fun wasCallEnded(callId: String): Boolean {
+        val ts = if (callId.isNotBlank()) endedCallIds[callId] else null
+        return ts != null && System.currentTimeMillis() - ts < 2 * 60 * 1000L
+    }
+
+    fun endCallFromUi(
+        peerIdOrKey: String,
+        action: String,
+        isVideo: Boolean,
+        callId: String,
+        sendRemoteSignal: Boolean
+    ) {
+        stopIncomingCallAlert()
+        setActiveCall(null)
+        if (callId.isNotBlank()) {
+            endedCallIds[callId] = System.currentTimeMillis()
+        }
+        val convKey = store.resolveConversationKey(peerIdOrKey)
+        _callEvents.tryEmit(CallEvent.Ended(convKey, callId, action))
+        if (sendRemoteSignal) {
+            serviceScope.launch {
+                sendCallControlAllTransports(convKey, action, isVideo, callId)
+            }
+        }
+    }
+
+    private fun resolvePreferredMediaTargets(peerIdOrKey: String): List<String> {
+        val convKey = store.resolveConversationKey(peerIdOrKey)
+        val peer = store.getPeerByAnyId(convKey) ?: store.getPeerByAnyId(peerIdOrKey)
+        val uname = peer?.username?.trim()?.lowercase()?.removePrefix("@").orEmpty()
+        if (uname.isNotEmpty()) return listOf(uname)
+        return resolveWireTargets(peerIdOrKey)
     }
 
     private fun resolveWireTargets(peerIdOrKey: String): List<String> {
@@ -1587,9 +1625,13 @@ class RelayService : Service() {
                         stopIncomingCallAlert()
                         _callEvents.tryEmit(CallEvent.Accepted(convKey, callId, route))
                     }
+                    "CALL_PING" -> {
+                        _callEvents.tryEmit(CallEvent.Ping(convKey, callId))
+                    }
                     "hangup", "reject", "CALL_END", "CALL_REJECT" -> {
                         Log.d(TAG_CALL, "ENDED remote=$convKey callId=$callId action=$action")
                         stopIncomingCallAlert()
+                        if (callId.isNotBlank()) endedCallIds[callId] = System.currentTimeMillis()
                         val active = _activeCall.value
                         if (active != null &&
                             (active.peerId == packet.senderId || store.resolveConversationKey(active.peerId) == convKey)

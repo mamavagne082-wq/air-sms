@@ -13,6 +13,7 @@ import android.media.AudioTrack
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
@@ -31,12 +32,14 @@ import java.io.File
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Lightweight native Android media engine — ZERO heavy WebRTC .so blobs.
- * - Voice notes: MediaRecorder (AAC/M4A) + MediaPlayer
- * - Audio calls: Off-UI-thread AudioRecord/AudioTrack (LOW_LATENCY) + Hardware AEC/NS/AGC + DTX silence gating
+ * - Voice notes: MediaRecorder (AAC/M4A 32 kbps) + MediaPlayer with live progress
+ * - Audio calls: Off-UI-thread AudioRecord/AudioTrack (LOW_LATENCY) + Hardware AEC/NS/AGC + G.711 u-law 60ms batching
  * - Video & Screen share hooks: MediaCodec H.264 + MediaProjection VirtualDisplay
  */
 class MediaEngine(private val context: Context) {
@@ -47,6 +50,7 @@ class MediaEngine(private val context: Context) {
     private var voiceStartMs: Long = 0L
     private var mediaPlayer: MediaPlayer? = null
     private var playingPath: String? = null
+    private val durationCache = ConcurrentHashMap<String, Int>()
 
     fun startVoiceNote(outputFile: File): Boolean {
         stopVoiceNote()
@@ -62,7 +66,7 @@ class MediaEngine(private val context: Context) {
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                 setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
                 setAudioChannels(1)
-                setAudioEncodingBitRate(16_000)
+                setAudioEncodingBitRate(32_000)
                 setAudioSamplingRate(16_000)
                 setOutputFile(outputFile.absolutePath)
                 prepare()
@@ -89,7 +93,8 @@ class MediaEngine(private val context: Context) {
         }
         voiceRecorder = null
         currentVoiceFile = null
-        return if (file != null && file.exists() && file.length() > 0 && durationMs >= 300L) {
+        return if (file != null && file.exists() && file.length() > 0 && durationMs >= 350L) {
+            durationCache[file.absolutePath] = durationMs.toInt()
             file to durationMs
         } else {
             runCatching { file?.delete() }
@@ -143,6 +148,7 @@ class MediaEngine(private val context: Context) {
             val player = MediaPlayer().apply {
                 setDataSource(filePath)
                 prepare()
+                if (duration > 0) durationCache[filePath] = duration
                 setOnCompletionListener {
                     stopPlayback()
                     onCompleted()
@@ -159,6 +165,35 @@ class MediaEngine(private val context: Context) {
         }
     }
 
+    fun isPlaying(): Boolean = runCatching { mediaPlayer?.isPlaying == true }.getOrDefault(false)
+
+    fun getPlaybackPositionMs(): Int = runCatching { mediaPlayer?.currentPosition ?: 0 }.getOrDefault(0)
+
+    fun getPlaybackDurationMs(): Int = runCatching { mediaPlayer?.duration ?: 0 }.getOrDefault(0)
+
+    fun getVoiceDurationMs(filePath: String): Int {
+        if (filePath.isBlank()) return 0
+        durationCache[filePath]?.let { return it }
+        val file = File(filePath)
+        if (!file.exists() || file.length() <= 0L) return 0
+        val mmr = MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(filePath)
+            val dur = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toIntOrNull() ?: 0
+            if (dur > 0) durationCache[filePath] = dur
+            dur
+        } catch (_: Exception) {
+            0
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }
+
+    fun formatDurationMs(ms: Int): String {
+        val totalSec = (ms / 1000).coerceAtLeast(0)
+        return String.format(Locale.US, "%d:%02d", totalSec / 60, totalSec % 60)
+    }
+
     fun stopPlayback() {
         mediaPlayer?.let {
             runCatching { it.stop() }
@@ -168,7 +203,7 @@ class MediaEngine(private val context: Context) {
         playingPath = null
     }
 
-    // --- Lightweight VoIP Audio Call (AudioRecord / AudioTrack + Hardware AEC/NS/AGC + DTX) ---
+    // --- Lightweight VoIP Audio Call (AudioRecord / AudioTrack + AEC/NS/AGC + G.711 u-law 60ms batching) ---
     private val callActive = AtomicBoolean(false)
     private val muted = AtomicBoolean(false)
     private var initJob: Job? = null
@@ -186,29 +221,31 @@ class MediaEngine(private val context: Context) {
         scope: CoroutineScope,
         remoteIp: String?,
         speakerOn: Boolean = false,
-        onSendRemoteAudioFrame: ((ByteArray, Int) -> Unit)? = null
+        onSendRemoteMuLawFrame: ((ByteArray, Int) -> Unit)? = null
     ) {
         if (!callActive.compareAndSet(false, true)) return
 
-        // Move ALL AudioRecord, AudioTrack, FX, and Socket initialization off the UI thread!
         initJob = scope.launch(Dispatchers.IO) {
             if (!isActive || !callActive.get()) return@launch
             val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            audioManager?.mode = AudioManager.MODE_IN_COMMUNICATION
-            @Suppress("DEPRECATION")
-            audioManager?.isSpeakerphoneOn = speakerOn
+            runCatching {
+                audioManager?.mode = AudioManager.MODE_IN_COMMUNICATION
+                audioManager?.isMicrophoneMute = false
+                @Suppress("DEPRECATION")
+                audioManager?.isSpeakerphoneOn = speakerOn
+            }
 
             val minRecBuf = AudioRecord.getMinBufferSize(
                 AUDIO_SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT
-            ).coerceAtLeast(FRAME_BYTES * 2)
+            ).coerceAtLeast(FRAME_BYTES * 4)
 
             val minPlayBuf = AudioTrack.getMinBufferSize(
                 AUDIO_SAMPLE_RATE,
                 AudioFormat.CHANNEL_OUT_MONO,
                 AudioFormat.ENCODING_PCM_16BIT
-            ).coerceAtLeast(FRAME_BYTES * 2)
+            ).coerceAtLeast(FRAME_BYTES * 4)
 
             runCatching {
                 val recorder = AudioRecord(
@@ -280,28 +317,27 @@ class MediaEngine(private val context: Context) {
                 recorder.startRecording()
                 track.play()
 
-                if (targetAddr != null || onSendRemoteAudioFrame != null) {
+                if (targetAddr != null || onSendRemoteMuLawFrame != null) {
                     sendJob = scope.launch(Dispatchers.IO) {
-                        val buf = ByteArray(FRAME_BYTES)
-                        var silentFrames = 0
+                        val rawBuf = ByteArray(FRAME_BYTES)
+                        val onlineBatchPcm = ByteArray(ONLINE_PCM_BATCH_BYTES) // 60ms = 960 samples
+                        val muLawOut = ByteArray(ONLINE_MULAW_BATCH_BYTES) // 960 bytes (16 KB/sec, 16.6 pkt/s)
+                        var batchOffset = 0
                         while (isActive && callActive.get()) {
-                            val read = recorder.read(buf, 0, buf.size)
+                            val read = recorder.read(rawBuf, 0, rawBuf.size)
                             if (read > 0 && !muted.get()) {
                                 if (targetAddr != null && socket != null) {
                                     runCatching {
-                                        socket.send(DatagramPacket(buf, read, targetAddr, AUDIO_UDP_PORT))
+                                        socket.send(DatagramPacket(rawBuf, read, targetAddr, AUDIO_UDP_PORT))
                                     }
-                                } else if (onSendRemoteAudioFrame != null) {
-                                    // Lightweight DTX gating over mobile/online relay to save bandwidth during silence
-                                    val isSpeech = frameHasEnergy(buf, read)
-                                    if (isSpeech) {
-                                        silentFrames = 0
-                                        runCatching { onSendRemoteAudioFrame.invoke(buf, read) }
-                                    } else {
-                                        silentFrames++
-                                        if (silentFrames % 18 == 1) {
-                                            runCatching { onSendRemoteAudioFrame.invoke(buf, read) }
-                                        }
+                                } else if (onSendRemoteMuLawFrame != null) {
+                                    val copyLen = minOf(read, ONLINE_PCM_BATCH_BYTES - batchOffset)
+                                    System.arraycopy(rawBuf, 0, onlineBatchPcm, batchOffset, copyLen)
+                                    batchOffset += copyLen
+                                    if (batchOffset >= ONLINE_PCM_BATCH_BYTES) {
+                                        encodePcm16ToMuLaw(onlineBatchPcm, ONLINE_PCM_BATCH_BYTES, muLawOut)
+                                        batchOffset = 0
+                                        runCatching { onSendRemoteMuLawFrame.invoke(muLawOut, ONLINE_MULAW_BATCH_BYTES) }
                                     }
                                 }
                             }
@@ -327,36 +363,69 @@ class MediaEngine(private val context: Context) {
         }
     }
 
-    private fun frameHasEnergy(pcm: ByteArray, len: Int): Boolean {
-        var sumAbs = 0L
-        var i = 0
-        var samples = 0
-        while (i + 1 < len) {
-            val lo = pcm[i].toInt() and 0xFF
-            val hi = pcm[i + 1].toInt()
-            val sample = (hi shl 8) or lo
-            sumAbs += kotlin.math.abs(sample)
-            samples++
-            i += 4 // stride 2 samples for fast peak/average check
-        }
-        return samples > 0 && (sumAbs / samples) >= 36L
-    }
-
     fun feedRemoteAudioFrame(data: ByteArray, offset: Int, length: Int) {
         if (!callActive.get() || length <= 0) return
         runCatching { audioTrack?.write(data, offset, length) }
     }
 
+    fun feedRemoteMuLawAudioFrame(data: ByteArray, offset: Int, length: Int) {
+        if (!callActive.get() || length <= 0) return
+        val pcmOut = ByteArray(length * 2)
+        decodeMuLawToPcm16(data, offset, length, pcmOut)
+        runCatching { audioTrack?.write(pcmOut, 0, pcmOut.size) }
+    }
+
     fun setMuted(mute: Boolean) {
         muted.set(mute)
+        runCatching {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            am?.isMicrophoneMute = mute
+        }
     }
 
     fun isMuted(): Boolean = muted.get()
 
     fun setSpeaker(enabled: Boolean) {
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        @Suppress("DEPRECATION")
-        audioManager?.isSpeakerphoneOn = enabled
+        runCatching {
+            audioManager?.mode = AudioManager.MODE_IN_COMMUNICATION
+            @Suppress("DEPRECATION")
+            audioManager?.isSpeakerphoneOn = enabled
+        }
+    }
+
+    // --- Pure-Kotlin G.711 u-law Codec (zero bloat, 50% bandwidth savings) ---
+
+    private fun encodePcm16ToMuLaw(pcm: ByteArray, pcmBytes: Int, outMuLaw: ByteArray) {
+        val samples = pcmBytes / 2
+        for (i in 0 until samples) {
+            val lo = pcm[i * 2].toInt() and 0xFF
+            val hi = pcm[i * 2 + 1].toInt()
+            var sample = (hi shl 8) or lo
+            var sign = (sample shr 8) and 0x80
+            if (sign != 0) sample = -sample
+            if (sample > 32635) sample = 32635
+            sample += 0x84
+            var exponent = 7
+            var expMask = 0x4000
+            while ((sample and expMask) == 0 && exponent > 0) {
+                exponent--
+                expMask = expMask shr 1
+            }
+            val mantissa = (sample shr (exponent + 3)) and 0x0F
+            outMuLaw[i] = ((sign or (exponent shl 4) or mantissa).inv() and 0xFF).toByte()
+        }
+    }
+
+    private fun decodeMuLawToPcm16(muLaw: ByteArray, offset: Int, len: Int, outPcm: ByteArray) {
+        for (i in 0 until len) {
+            val uVal = (muLaw[offset + i].toInt() and 0xFF).inv()
+            var t = ((uVal and 0x0F) shl 3) + 0x84
+            t = t shl ((uVal and 0x70) shr 4)
+            val sample = if ((uVal and 0x80) != 0) (0x84 - t) else (t - 0x84)
+            outPcm[i * 2] = (sample and 0xFF).toByte()
+            outPcm[i * 2 + 1] = ((sample shr 8) and 0xFF).toByte()
+        }
     }
 
     // --- Lightweight H.264 MediaCodec & MediaProjection Screen Share Hooks ---
@@ -455,7 +524,10 @@ class MediaEngine(private val context: Context) {
         audioTrack = null
 
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        audioManager?.mode = AudioManager.MODE_NORMAL
+        runCatching {
+            audioManager?.isMicrophoneMute = false
+            audioManager?.mode = AudioManager.MODE_NORMAL
+        }
     }
 
     fun release() {
@@ -468,5 +540,7 @@ class MediaEngine(private val context: Context) {
         const val AUDIO_UDP_PORT = 45457
         private const val AUDIO_SAMPLE_RATE = 16_000
         private const val FRAME_BYTES = 640 // 20 ms PCM16 @ 16 kHz
+        private const val ONLINE_PCM_BATCH_BYTES = 1920 // 60 ms PCM16 (960 samples)
+        private const val ONLINE_MULAW_BATCH_BYTES = 960 // 60 ms u-law (16.6 pkt/s, 16 KB/s)
     }
 }

@@ -11,7 +11,7 @@ import java.util.zip.CRC32
  */
 object ChunkManager {
 
-    const val CHUNK_SIZE_BYTES = 24 * 1024 // 24 KB
+    const val CHUNK_SIZE_BYTES = 48 * 1024 // 48 KB so short voice notes fit in 1 MQTT packet
 
     data class FileChunkMeta(
         val fileId: String,
