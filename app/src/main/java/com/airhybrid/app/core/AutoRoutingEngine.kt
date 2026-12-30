@@ -255,6 +255,7 @@ class AutoRoutingEngine(
             runCatching { nearbyMeshTransport.sendPacket(packet) }
             runCatching { meshTransport.broadcastEncryptedPacket(packet) }
         }
+        Unit
     }
 
     suspend fun sendHandshake(receiverId: String): RouteMode = withContext(Dispatchers.IO) {

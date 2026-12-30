@@ -342,7 +342,7 @@ class CallActivity : AppCompatActivity() {
             }
             val ice = StunHelper.currentIceConfig()
             // Send first CALL_OFFER immediately (0ms STUN wait); enrich retries with STUN if needed
-            var stunEndpoint: StunHelper.StunResult? = null
+            var stunEndpoint: StunHelper.StunEndpoint? = null
             repeat(6) { attempt ->
                 if (remoteRingingAcked || callConnected || isEnding.get()) return@launch
                 if (attempt == 1 && stunEndpoint == null && svc.networkMonitor.hasInternet()) {
