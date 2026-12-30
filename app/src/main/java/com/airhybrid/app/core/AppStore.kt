@@ -351,6 +351,12 @@ class AppStore private constructor(context: Context) {
             prefs.edit().putBoolean(KEY_DRIVE_BACKUP_CONNECTED, value).apply()
         }
 
+    var driveAccountEmail: String
+        get() = prefs.getString(KEY_DRIVE_ACCOUNT_EMAIL, "").orEmpty().ifBlank { userEmail }
+        set(value) {
+            prefs.edit().putString(KEY_DRIVE_ACCOUNT_EMAIL, value.trim()).apply()
+        }
+
     var backupPromptShown: Boolean
         get() = prefs.getBoolean(KEY_BACKUP_PROMPT_SHOWN, false)
         set(value) {
@@ -2098,6 +2104,7 @@ class AppStore private constructor(context: Context) {
         private const val KEY_AUTO_BACKUP_FREQ = "auto_backup_frequency"
         private const val KEY_BACKUP_WIFI_ONLY = "backup_wifi_only"
         private const val KEY_DRIVE_BACKUP_CONNECTED = "drive_backup_connected"
+        private const val KEY_DRIVE_ACCOUNT_EMAIL = "drive_account_email"
         private const val KEY_BACKUP_PROMPT_SHOWN = "backup_prompt_shown"
         const val SAVED_MESSAGES_KEY = "saved_messages"
         const val OWNER_USER_ID = "985487"

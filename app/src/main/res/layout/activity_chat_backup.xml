@@ -70,6 +70,18 @@
                 android:textSize="14sp" />
 
             <TextView
+                android:id="@+id/btnChangeDriveAccount"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:background="?attr/selectableItemBackground"
+                android:paddingVertical="4dp"
+                android:text="Select / Link Google Account"
+                android:textColor="#25D366"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <TextView
                 android:id="@+id/tvLastBackupSummary"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"

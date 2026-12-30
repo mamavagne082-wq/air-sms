@@ -1,7 +1,7 @@
 {
-  "versionCode": 310,
-  "versionName": "3.1.0",
-  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v3.1.0/app-arm64-v8a-release.apk",
-  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v3.1.0/app-armeabi-v7a-release.apk",
-  "changelog": "Strict Online-First call & message routing (no false LAN fallback or 10-20s delays), sub-second double-tick receipts, two-way floating draggable & tap-to-swap Video Self-View PiP on both phones, and clean non-overlapping call controls."
+  "versionCode": 320,
+  "versionName": "3.2.0",
+  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v3.2.0/app-arm64-v8a-release.apk",
+  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v3.2.0/app-armeabi-v7a-release.apk",
+  "changelog": "Major Speed & Stability Upgrade: DiffUtil 60fps UI, Memory+Disk bitmap cache & WebP story compression, off-UI-thread adaptive audio/video call engine with NoiseSuppressor+AEC+DTX, zero-leak media lifecycle, and fixed Google Drive appDataFolder backup/restore with account chooser & clear error diagnostics."
 }

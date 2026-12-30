@@ -1,7 +1,6 @@
 package com.airhybrid.app.ui
 
 import android.content.res.ColorStateList
-import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.view.LayoutInflater
 import android.view.View
@@ -9,23 +8,17 @@ import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import com.airhybrid.app.R
+import com.airhybrid.app.core.ImageCacheHelper
 import com.airhybrid.app.core.NoteEntry
 import com.airhybrid.app.core.Peer
 import com.airhybrid.app.core.RouteMode
 import com.airhybrid.app.core.StoryEntry
-import java.io.File
 
 /**
- * Messenger-style horizontal top strip on Chats screen:
- * - First item (`Your story`): split tap targets!
- *   • Tapping `tvNoteBubble` (`Note…`) opens NoteComposerActivity directly (up to 200 chars, reactions, music).
- *   • Tapping circular avatar / `Your story` opens StoryViewerActivity (if story exists, with Activity + Add story)
- *     OR opens StoryComposerActivity directly (if no active story).
- * - Friend items (STRICTLY ONLINE ONLY): colored Story ring + floating Note bubble + green dot.
- *   • Tapping friend Note bubble opens Note view card with music playback + reactions.
- *   • Tapping friend Avatar / Name opens their Story (if active) or Note or Chat.
+ * Messenger-style horizontal top strip on Chats screen with DiffUtil + cached async avatars.
  */
 class NoteAdapter(
     private val onMyNoteBubbleClick: () -> Unit,
@@ -39,13 +32,20 @@ class NoteAdapter(
         val note: NoteEntry?
     )
 
-    private val friends = mutableListOf<StripFriend>()
-    private var myDisplayName: String = "You"
-    private var myEmoji: String = ""
-    private var myAvatarPath: String = ""
-    private var myNoteText: String = ""
-    private var myHasStory: Boolean = false
-    private var isOnlineMode: Boolean = false
+    private sealed class StripRow {
+        data class Mine(
+            val online: Boolean,
+            val displayName: String,
+            val emoji: String,
+            val avatarPath: String,
+            val noteText: String,
+            val hasStory: Boolean
+        ) : StripRow()
+
+        data class Friend(val item: StripFriend) : StripRow()
+    }
+
+    private val rows = mutableListOf<StripRow>()
 
     fun submit(
         online: Boolean,
@@ -58,16 +58,19 @@ class NoteAdapter(
         otherNotes: List<NoteEntry>,
         otherStories: List<StoryEntry>
     ) {
-        isOnlineMode = online
-        myDisplayName = myName
-        myEmoji = myEmojiStatus
-        myAvatarPath = myAvatar
-        myNoteText = if (online) myNote?.text.orEmpty() else ""
-        myHasStory = online && myStory != null
-
-        friends.clear()
+        val next = mutableListOf<StripRow>()
+        next.add(
+            StripRow.Mine(
+                online = online,
+                displayName = myName,
+                emoji = myEmojiStatus,
+                avatarPath = myAvatar,
+                noteText = if (online) myNote?.text.orEmpty() else "",
+                hasStory = online && myStory != null
+            )
+        )
         if (online) {
-            val mapped = activeFriends.map { p ->
+            activeFriends.map { p ->
                 val ck = p.canonicalConversationKey()
                 val st = otherStories.firstOrNull { it.peerKey == ck }
                 val nt = otherNotes.firstOrNull { it.peerKey == ck }
@@ -77,10 +80,29 @@ class NoteAdapter(
                     .thenByDescending { it.story != null }
                     .thenByDescending { it.note != null }
                     .thenByDescending { it.peer.lastSeen }
-            )
-            friends.addAll(mapped)
+            ).forEach { next.add(StripRow.Friend(it)) }
         }
-        notifyDataSetChanged()
+
+        val old = rows.toList()
+        val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+            override fun getOldListSize(): Int = old.size
+            override fun getNewListSize(): Int = next.size
+            override fun areItemsTheSame(oldPos: Int, newPos: Int): Boolean {
+                val o = old[oldPos]
+                val n = next[newPos]
+                return when {
+                    o is StripRow.Mine && n is StripRow.Mine -> true
+                    o is StripRow.Friend && n is StripRow.Friend ->
+                        o.item.peer.canonicalConversationKey() == n.item.peer.canonicalConversationKey()
+                    else -> false
+                }
+            }
+
+            override fun areContentsTheSame(oldPos: Int, newPos: Int): Boolean = old[oldPos] == next[newPos]
+        })
+        rows.clear()
+        rows.addAll(next)
+        diff.dispatchUpdatesTo(this)
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): NoteVH {
@@ -88,10 +110,13 @@ class NoteAdapter(
         return NoteVH(v)
     }
 
-    override fun getItemCount(): Int = 1 + friends.size
+    override fun getItemCount(): Int = rows.size
 
     override fun onBindViewHolder(holder: NoteVH, position: Int) {
-        if (position == 0) holder.bindMine() else holder.bindFriend(friends[position - 1])
+        when (val row = rows[position]) {
+            is StripRow.Mine -> holder.bindMine(row)
+            is StripRow.Friend -> holder.bindFriend(row.item)
+        }
     }
 
     inner class NoteVH(itemView: View) : RecyclerView.ViewHolder(itemView) {
@@ -103,21 +128,20 @@ class NoteAdapter(
         private val tvBadge: TextView = itemView.findViewById(R.id.tvNoteBadge)
         private val tvName: TextView = itemView.findViewById(R.id.tvNoteName)
 
-        fun bindMine() {
+        fun bindMine(m: StripRow.Mine) {
             tvBubble.visibility = View.VISIBLE
-            tvBubble.text = myNoteText.ifBlank { if (isOnlineMode) "Note…" else "Offline" }
-            tvBubble.alpha = if (myNoteText.isNotBlank()) 1f else 0.78f
+            tvBubble.text = m.noteText.ifBlank { if (m.online) "Note…" else "Offline" }
+            tvBubble.alpha = if (m.noteText.isNotBlank()) 1f else 0.78f
             tvName.text = "Your story"
-            tvBadge.visibility = if (myHasStory) View.GONE else View.VISIBLE
+            tvBadge.visibility = if (m.hasStory) View.GONE else View.VISIBLE
             tvBadge.text = "+"
             tvBadge.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#25D366"))
             tvBadge.setTextColor(Color.parseColor("#0B141A"))
             ringView.backgroundTintList = ColorStateList.valueOf(
-                Color.parseColor(if (myHasStory) "#25D366" else "#2A3942")
+                Color.parseColor(if (m.hasStory) "#25D366" else "#2A3942")
             )
-            bindAvatar(myDisplayName, myAvatarPath)
+            bindAvatar(m.displayName, m.avatarPath)
 
-            // Split tap targets matching Facebook Messenger UX
             tvBubble.setOnClickListener { onMyNoteBubbleClick() }
             frameAvatar.setOnClickListener { onMyStoryAvatarClick() }
             tvName.setOnClickListener { onMyStoryAvatarClick() }
@@ -167,18 +191,13 @@ class NoteAdapter(
 
         private fun bindAvatar(name: String, path: String) {
             tvAvatar.text = name.firstOrNull()?.uppercaseChar()?.toString() ?: "A"
-            val f = path.takeIf { it.isNotBlank() }?.let { File(it) }
-            if (f != null && f.exists() && f.length() > 0L) {
-                val bmp = runCatching { BitmapFactory.decodeFile(f.absolutePath) }.getOrNull()
-                if (bmp != null) {
-                    ivAvatar.setImageBitmap(bmp)
-                    ivAvatar.visibility = View.VISIBLE
-                    tvAvatar.visibility = View.GONE
-                    return
-                }
-            }
-            ivAvatar.visibility = View.GONE
-            tvAvatar.visibility = View.VISIBLE
+            ImageCacheHelper.loadFileAsync(
+                imageView = ivAvatar,
+                fallbackView = tvAvatar,
+                filePath = path,
+                reqW = 128,
+                reqH = 128
+            )
         }
     }
 }

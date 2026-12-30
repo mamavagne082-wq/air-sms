@@ -6,12 +6,13 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import com.airhybrid.app.R
 import com.airhybrid.app.core.DiscoverUser
 
 /**
- * Instagram-style "Suggested / All Users" directory adapter inside Requests tab.
+ * Instagram-style "Suggested / All Users" directory adapter inside Requests tab (DiffUtil-powered).
  * Shows @username, Display Name, Avatar, Bio — strictly NEVER exposes email or phone number.
  */
 class DiscoverUserAdapter(
@@ -21,12 +22,36 @@ class DiscoverUserAdapter(
     private val onFollowClick: (DiscoverUser) -> Unit
 ) : RecyclerView.Adapter<DiscoverUserAdapter.VH>() {
 
-    private val items = mutableListOf<DiscoverUser>()
+    private data class DiscRow(
+        val user: DiscoverUser,
+        val friends: Boolean,
+        val following: Boolean,
+        val follower: Boolean
+    )
+
+    private val items = mutableListOf<DiscRow>()
 
     fun submitList(list: List<DiscoverUser>) {
+        val next = list.map { u ->
+            DiscRow(
+                user = u,
+                friends = isAlreadyFriend(u),
+                following = isFollowing(u),
+                follower = isFollowingUs(u)
+            )
+        }
+        val old = items.toList()
+        val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+            override fun getOldListSize(): Int = old.size
+            override fun getNewListSize(): Int = next.size
+            override fun areItemsTheSame(oldPos: Int, newPos: Int): Boolean =
+                old[oldPos].user.username.equals(next[newPos].user.username, ignoreCase = true)
+            override fun areContentsTheSame(oldPos: Int, newPos: Int): Boolean =
+                old[oldPos] == next[newPos]
+        })
         items.clear()
-        items.addAll(list)
-        notifyDataSetChanged()
+        items.addAll(next)
+        diff.dispatchUpdatesTo(this)
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
@@ -46,29 +71,26 @@ class DiscoverUserAdapter(
         private val tvMeta: TextView = itemView.findViewById(R.id.tvDiscMeta)
         private val btnFollow: TextView = itemView.findViewById(R.id.btnDiscFollow)
 
-        fun bind(u: DiscoverUser) {
+        fun bind(row: DiscRow) {
+            val u = row.user
             val title = u.displayTitle()
             tvAvatar.text = title.firstOrNull()?.uppercaseChar()?.toString() ?: "A"
             tvName.text = title
             val bioPart = u.bio.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
             tvMeta.text = "@${u.username}$bioPart"
 
-            val friends = isAlreadyFriend(u)
-            val following = isFollowing(u)
-            val follower = isFollowingUs(u)
-
             when {
-                friends -> {
+                row.friends -> {
                     btnFollow.text = "Friends"
                     btnFollow.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#1F2C34"))
                     btnFollow.setTextColor(Color.parseColor("#25D366"))
                 }
-                following -> {
+                row.following -> {
                     btnFollow.text = "Following"
                     btnFollow.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#2A3942"))
                     btnFollow.setTextColor(Color.WHITE)
                 }
-                follower -> {
+                row.follower -> {
                     btnFollow.text = "Follow Back"
                     btnFollow.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#25D366"))
                     btnFollow.setTextColor(Color.parseColor("#0B141A"))

@@ -16,6 +16,8 @@ import android.media.MediaFormat
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
@@ -32,10 +34,10 @@ import java.net.InetAddress
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Lightweight native Android media engine — ZERO WebRTC blobs.
+ * Lightweight native Android media engine — ZERO heavy WebRTC .so blobs.
  * - Voice notes: MediaRecorder (AAC/M4A) + MediaPlayer
- * - Local audio call: full-duplex AudioRecord / AudioTrack over UDP PCM 16kHz
- * - Video call & screen share hooks: MediaCodec H.264 + MediaProjection VirtualDisplay
+ * - Audio calls: Off-UI-thread AudioRecord/AudioTrack (LOW_LATENCY) + Hardware AEC/NS/AGC + DTX silence gating
+ * - Video & Screen share hooks: MediaCodec H.264 + MediaProjection VirtualDisplay
  */
 class MediaEngine(private val context: Context) {
 
@@ -166,15 +168,18 @@ class MediaEngine(private val context: Context) {
         playingPath = null
     }
 
-    // --- Lightweight Local Audio Call (AudioRecord / AudioTrack over UDP) ---
+    // --- Lightweight VoIP Audio Call (AudioRecord / AudioTrack + Hardware AEC/NS/AGC + DTX) ---
     private val callActive = AtomicBoolean(false)
     private val muted = AtomicBoolean(false)
+    private var initJob: Job? = null
     private var audioSocket: DatagramSocket? = null
     private var sendJob: Job? = null
     private var recvJob: Job? = null
     private var audioRecord: AudioRecord? = null
     private var audioTrack: AudioTrack? = null
     private var echoCanceler: AcousticEchoCanceler? = null
+    private var noiseSuppressor: NoiseSuppressor? = null
+    private var autoGainControl: AutomaticGainControl? = null
 
     @SuppressLint("MissingPermission")
     fun startAudioCall(
@@ -185,102 +190,156 @@ class MediaEngine(private val context: Context) {
     ) {
         if (!callActive.compareAndSet(false, true)) return
 
-        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        audioManager?.mode = AudioManager.MODE_IN_COMMUNICATION
-        @Suppress("DEPRECATION")
-        audioManager?.isSpeakerphoneOn = speakerOn
+        // Move ALL AudioRecord, AudioTrack, FX, and Socket initialization off the UI thread!
+        initJob = scope.launch(Dispatchers.IO) {
+            if (!isActive || !callActive.get()) return@launch
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            audioManager?.mode = AudioManager.MODE_IN_COMMUNICATION
+            @Suppress("DEPRECATION")
+            audioManager?.isSpeakerphoneOn = speakerOn
 
-        val minRecBuf = AudioRecord.getMinBufferSize(
-            AUDIO_SAMPLE_RATE,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(FRAME_BYTES * 2)
-
-        val minPlayBuf = AudioTrack.getMinBufferSize(
-            AUDIO_SAMPLE_RATE,
-            AudioFormat.CHANNEL_OUT_MONO,
-            AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(FRAME_BYTES * 2)
-
-        runCatching {
-            val recorder = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            val minRecBuf = AudioRecord.getMinBufferSize(
                 AUDIO_SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                minRecBuf
-            )
-            if (AcousticEchoCanceler.isAvailable()) {
-                echoCanceler = AcousticEchoCanceler.create(recorder.audioSessionId)?.apply {
-                    enabled = true
+                AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(FRAME_BYTES * 2)
+
+            val minPlayBuf = AudioTrack.getMinBufferSize(
+                AUDIO_SAMPLE_RATE,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(FRAME_BYTES * 2)
+
+            runCatching {
+                val recorder = AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                    AUDIO_SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    minRecBuf
+                )
+                if (AcousticEchoCanceler.isAvailable()) {
+                    echoCanceler = AcousticEchoCanceler.create(recorder.audioSessionId)?.apply {
+                        enabled = true
+                    }
                 }
-            }
-            val track = AudioTrack.Builder()
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(AUDIO_SAMPLE_RATE)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                        .build()
-                )
-                .setBufferSizeInBytes(minPlayBuf)
-                .setTransferMode(AudioTrack.MODE_STREAM)
-                .build()
+                if (NoiseSuppressor.isAvailable()) {
+                    noiseSuppressor = NoiseSuppressor.create(recorder.audioSessionId)?.apply {
+                        enabled = true
+                    }
+                }
+                if (AutomaticGainControl.isAvailable()) {
+                    autoGainControl = AutomaticGainControl.create(recorder.audioSessionId)?.apply {
+                        enabled = true
+                    }
+                }
 
-            val socket = DatagramSocket(null).apply {
-                reuseAddress = true
-                bind(java.net.InetSocketAddress(AUDIO_UDP_PORT))
-                soTimeout = 1000
-            }
+                val trackBuilder = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(AUDIO_SAMPLE_RATE)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(minPlayBuf)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    trackBuilder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+                }
+                val track = trackBuilder.build()
 
-            audioRecord = recorder
-            audioTrack = track
-            audioSocket = socket
+                val targetAddr = remoteIp?.takeIf { it.isNotBlank() }?.let {
+                    runCatching { InetAddress.getByName(it) }.getOrNull()
+                }
+                val socket = if (targetAddr != null) {
+                    DatagramSocket(null).apply {
+                        reuseAddress = true
+                        bind(java.net.InetSocketAddress(AUDIO_UDP_PORT))
+                        soTimeout = 1000
+                    }
+                } else null
 
-            recorder.startRecording()
-            track.play()
+                if (!callActive.get()) {
+                    runCatching { recorder.release() }
+                    runCatching { track.release() }
+                    runCatching { socket?.close() }
+                    return@launch
+                }
 
-            val targetAddr = remoteIp?.takeIf { it.isNotBlank() }?.let {
-                runCatching { InetAddress.getByName(it) }.getOrNull()
-            }
+                audioRecord = recorder
+                audioTrack = track
+                audioSocket = socket
 
-            if (targetAddr != null || onSendRemoteAudioFrame != null) {
-                sendJob = scope.launch(Dispatchers.IO) {
-                    val buf = ByteArray(FRAME_BYTES)
-                    while (isActive && callActive.get()) {
-                        val read = recorder.read(buf, 0, buf.size)
-                        if (read > 0 && !muted.get()) {
-                            if (targetAddr != null) {
-                                runCatching {
-                                    socket.send(DatagramPacket(buf, read, targetAddr, AUDIO_UDP_PORT))
+                recorder.startRecording()
+                track.play()
+
+                if (targetAddr != null || onSendRemoteAudioFrame != null) {
+                    sendJob = scope.launch(Dispatchers.IO) {
+                        val buf = ByteArray(FRAME_BYTES)
+                        var silentFrames = 0
+                        while (isActive && callActive.get()) {
+                            val read = recorder.read(buf, 0, buf.size)
+                            if (read > 0 && !muted.get()) {
+                                if (targetAddr != null && socket != null) {
+                                    runCatching {
+                                        socket.send(DatagramPacket(buf, read, targetAddr, AUDIO_UDP_PORT))
+                                    }
+                                } else if (onSendRemoteAudioFrame != null) {
+                                    // Lightweight DTX gating over mobile/online relay to save bandwidth during silence
+                                    val isSpeech = frameHasEnergy(buf, read)
+                                    if (isSpeech) {
+                                        silentFrames = 0
+                                        runCatching { onSendRemoteAudioFrame.invoke(buf, read) }
+                                    } else {
+                                        silentFrames++
+                                        if (silentFrames % 18 == 1) {
+                                            runCatching { onSendRemoteAudioFrame.invoke(buf, read) }
+                                        }
+                                    }
                                 }
-                            } else {
-                                runCatching { onSendRemoteAudioFrame?.invoke(buf, read) }
+                            }
+                        }
+                    }
+                }
+
+                if (socket != null) {
+                    recvJob = scope.launch(Dispatchers.IO) {
+                        val buf = ByteArray(FRAME_BYTES * 2)
+                        while (isActive && callActive.get()) {
+                            runCatching {
+                                val pkt = DatagramPacket(buf, buf.size)
+                                socket.receive(pkt)
+                                if (pkt.length > 0) {
+                                    track.write(pkt.data, pkt.offset, pkt.length)
+                                }
                             }
                         }
                     }
                 }
             }
-
-            recvJob = scope.launch(Dispatchers.IO) {
-                val buf = ByteArray(FRAME_BYTES * 2)
-                while (isActive && callActive.get()) {
-                    runCatching {
-                        val pkt = DatagramPacket(buf, buf.size)
-                        socket.receive(pkt)
-                        if (pkt.length > 0) {
-                            track.write(pkt.data, pkt.offset, pkt.length)
-                        }
-                    }
-                }
-            }
         }
+    }
+
+    private fun frameHasEnergy(pcm: ByteArray, len: Int): Boolean {
+        var sumAbs = 0L
+        var i = 0
+        var samples = 0
+        while (i + 1 < len) {
+            val lo = pcm[i].toInt() and 0xFF
+            val hi = pcm[i + 1].toInt()
+            val sample = (hi shl 8) or lo
+            sumAbs += kotlin.math.abs(sample)
+            samples++
+            i += 4 // stride 2 samples for fast peak/average check
+        }
+        return samples > 0 && (sumAbs / samples) >= 36L
     }
 
     fun feedRemoteAudioFrame(data: ByteArray, offset: Int, length: Int) {
@@ -311,10 +370,6 @@ class MediaEngine(private val context: Context) {
         return mgr?.createScreenCaptureIntent()
     }
 
-    /**
-     * Initializes an H.264 hardware encoder surface via MediaCodec and attaches
-     * MediaProjection VirtualDisplay for lightweight local screen sharing.
-     */
     fun startScreenShareHook(
         resultCode: Int,
         data: Intent,
@@ -329,7 +384,7 @@ class MediaEngine(private val context: Context) {
 
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, 800_000)
+                setInteger(MediaFormat.KEY_BIT_RATE, 600_000)
                 setInteger(MediaFormat.KEY_FRAME_RATE, 15)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
             }
@@ -375,8 +430,10 @@ class MediaEngine(private val context: Context) {
     fun endCall() {
         callActive.set(false)
         muted.set(false)
+        initJob?.cancel()
         sendJob?.cancel()
         recvJob?.cancel()
+        initJob = null
         sendJob = null
         recvJob = null
 
@@ -386,6 +443,10 @@ class MediaEngine(private val context: Context) {
         audioSocket = null
         runCatching { echoCanceler?.release() }
         echoCanceler = null
+        runCatching { noiseSuppressor?.release() }
+        noiseSuppressor = null
+        runCatching { autoGainControl?.release() }
+        autoGainControl = null
         runCatching { audioRecord?.stop() }
         runCatching { audioRecord?.release() }
         audioRecord = null

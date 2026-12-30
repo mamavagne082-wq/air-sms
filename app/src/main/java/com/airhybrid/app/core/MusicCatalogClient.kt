@@ -1,14 +1,13 @@
 package com.airhybrid.app.core
 
+import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
-import java.util.concurrent.ConcurrentHashMap
 
 data class OnlineTrack(
     val trackId: Long,
@@ -29,11 +28,9 @@ data class MusicClipSelection(
 
 /**
  * Keyless copyright-safe 30-second audio preview search powered by the public iTunes Search API.
- * Never bundles heavy MP3 files inside the APK.
+ * Uses ImageCacheHelper for bounded Memory + Disk artwork caching.
  */
 object MusicCatalogClient {
-
-    private val artCache = ConcurrentHashMap<String, Bitmap>()
 
     suspend fun searchTracks(query: String): List<OnlineTrack> = withContext(Dispatchers.IO) {
         val clean = query.trim().ifBlank { "top hits 2025" }
@@ -70,24 +67,6 @@ object MusicCatalogClient {
         }
     }
 
-    suspend fun loadArtwork(url: String): Bitmap? = withContext(Dispatchers.IO) {
-        if (url.isBlank()) return@withContext null
-        artCache[url]?.let { return@withContext it }
-        var conn: HttpURLConnection? = null
-        try {
-            conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 5000
-                readTimeout = 7000
-            }
-            if (conn.responseCode !in 200..299) return@withContext null
-            val bmp = conn.inputStream.use { BitmapFactory.decodeStream(it) } ?: return@withContext null
-            if (artCache.size > 60) artCache.clear()
-            artCache[url] = bmp
-            bmp
-        } catch (_: Exception) {
-            null
-        } finally {
-            conn?.disconnect()
-        }
-    }
+    suspend fun loadArtwork(url: String, context: Context? = null): Bitmap? =
+        ImageCacheHelper.loadUrlBitmap(url = url, context = context, reqW = 200, reqH = 200)
 }

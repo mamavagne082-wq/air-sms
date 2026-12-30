@@ -1,15 +1,15 @@
 package com.airhybrid.app.ui
 
-import android.graphics.BitmapFactory
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import com.airhybrid.app.R
 import com.airhybrid.app.core.FriendRequestEntry
-import java.io.File
+import com.airhybrid.app.core.ImageCacheHelper
 
 class FriendRequestAdapter(
     private val isIncomingList: Boolean,
@@ -20,9 +20,19 @@ class FriendRequestAdapter(
     private val items = mutableListOf<FriendRequestEntry>()
 
     fun submitList(list: List<FriendRequestEntry>) {
+        val next = list.sortedByDescending { it.timestamp }
+        val old = items.toList()
+        val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+            override fun getOldListSize(): Int = old.size
+            override fun getNewListSize(): Int = next.size
+            override fun areItemsTheSame(oldPos: Int, newPos: Int): Boolean =
+                old[oldPos].id == next[newPos].id
+            override fun areContentsTheSame(oldPos: Int, newPos: Int): Boolean =
+                old[oldPos] == next[newPos]
+        })
         items.clear()
-        items.addAll(list.sortedByDescending { it.timestamp })
-        notifyDataSetChanged()
+        items.addAll(next)
+        diff.dispatchUpdatesTo(this)
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ReqViewHolder {
@@ -50,21 +60,13 @@ class FriendRequestAdapter(
             tvAvatar.text = label.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
             tvName.text = label
 
-            val avatarFile = entry.avatarPath.takeIf { it.isNotBlank() }?.let { File(it) }
-            if (avatarFile != null && avatarFile.exists() && avatarFile.length() > 0L) {
-                val bmp = runCatching { BitmapFactory.decodeFile(avatarFile.absolutePath) }.getOrNull()
-                if (bmp != null) {
-                    ivAvatar.setImageBitmap(bmp)
-                    ivAvatar.visibility = View.VISIBLE
-                    tvAvatar.visibility = View.GONE
-                } else {
-                    ivAvatar.visibility = View.GONE
-                    tvAvatar.visibility = View.VISIBLE
-                }
-            } else {
-                ivAvatar.visibility = View.GONE
-                tvAvatar.visibility = View.VISIBLE
-            }
+            ImageCacheHelper.loadFileAsync(
+                imageView = ivAvatar,
+                fallbackView = tvAvatar,
+                filePath = entry.avatarPath,
+                reqW = 128,
+                reqH = 128
+            )
 
             // Strict Telegram-style privacy: show ONLY @username and User ID (never Gmail/phone)
             val metaParts = buildList {

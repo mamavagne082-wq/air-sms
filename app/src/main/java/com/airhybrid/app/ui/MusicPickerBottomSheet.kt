@@ -344,13 +344,13 @@ class MusicPickerBottomSheet(
             holder.ivArt.setImageResource(R.drawable.ic_bubble)
             holder.ivArt.tag = t.artworkUrl
             scope.launch {
-                val bmp = MusicCatalogClient.loadArtwork(t.artworkUrl)
+                val bmp = MusicCatalogClient.loadArtwork(t.artworkUrl, activity)
                 if (bmp != null && holder.ivArt.tag == t.artworkUrl) {
                     holder.ivArt.setImageBitmap(bmp)
                 }
             }
             holder.btnPlay.setOnClickListener {
-                onPlayToggle(t) { notifyDataSetChanged() }
+                onPlayToggle(t) { notifyItemChanged(holder.bindingAdapterPosition) }
             }
             holder.itemView.setOnClickListener {
                 onRowTap(t)

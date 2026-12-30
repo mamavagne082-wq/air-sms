@@ -22,13 +22,16 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.airhybrid.app.core.AppStore
+import com.airhybrid.app.core.ImageCacheHelper
 import com.airhybrid.app.core.MusicCatalogClient
 import com.airhybrid.app.core.StoryEntry
 import com.airhybrid.app.core.StoryFilterHelper
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -193,7 +196,7 @@ class StoryViewerActivity : AppCompatActivity() {
                 ivMusicArt.setImageResource(R.drawable.ic_bubble)
                 if (story.musicArtworkUrl.isNotBlank()) {
                     lifecycleScope.launch {
-                        val bmp = MusicCatalogClient.loadArtwork(story.musicArtworkUrl)
+                        val bmp = MusicCatalogClient.loadArtwork(story.musicArtworkUrl, this@StoryViewerActivity)
                         if (bmp != null) ivMusicArt.setImageBitmap(bmp)
                     }
                 }
@@ -233,17 +236,16 @@ class StoryViewerActivity : AppCompatActivity() {
 
         val imgFile = story.imagePath.takeIf { it.isNotBlank() }?.let { File(it) }
         if (imgFile != null && imgFile.exists()) {
-            val bmp = runCatching { BitmapFactory.decodeFile(imgFile.absolutePath) }.getOrNull()
-            if (bmp != null) {
-                ivImage.setImageBitmap(bmp)
-                ivImage.visibility = View.VISIBLE
-                tvText.visibility = if (story.text.isNotBlank()) View.VISIBLE else View.GONE
-                tvText.text = story.text
-            } else {
-                ivImage.visibility = View.GONE
-                tvText.visibility = View.VISIBLE
-                tvText.text = story.text
-            }
+            ivImage.visibility = View.GONE
+            tvText.visibility = if (story.text.isNotBlank()) View.VISIBLE else View.GONE
+            tvText.text = story.text
+            ImageCacheHelper.loadFileAsync(
+                imageView = ivImage,
+                fallbackView = null,
+                filePath = imgFile.absolutePath,
+                reqW = 1080,
+                reqH = 1920
+            )
         } else {
             ivImage.visibility = View.GONE
             tvText.visibility = View.VISIBLE
@@ -357,14 +359,20 @@ class StoryViewerActivity : AppCompatActivity() {
         popup.show()
     }
 
-    override fun onPause() {
-        super.onPause()
+    override fun onStop() {
+        super.onStop()
+        isPaused = true
+        progressJob?.cancel()
         stopMusicPlayback()
     }
 
     override fun onDestroy() {
         progressJob?.cancel()
         stopMusicPlayback()
+        runCatching {
+            ivImage.setImageDrawable(null)
+            ivMusicArt.setImageDrawable(null)
+        }
         super.onDestroy()
     }
 

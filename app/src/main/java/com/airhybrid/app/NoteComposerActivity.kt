@@ -15,6 +15,7 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.airhybrid.app.core.AppStore
+import com.airhybrid.app.core.ImageCacheHelper
 import com.airhybrid.app.core.NoteEntry
 import com.airhybrid.app.ui.MusicPickerBottomSheet
 import java.util.UUID
@@ -53,15 +54,13 @@ class NoteComposerActivity : AppCompatActivity() {
         val tvReactionsList = findViewById<TextView>(R.id.tvNoteReactionsList)
 
         tvAvatar.text = store.displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "A"
-        val avatarFile = store.getProfileAvatarFile()
-        if (avatarFile.exists() && avatarFile.length() > 0L) {
-            val bmp = runCatching { BitmapFactory.decodeFile(avatarFile.absolutePath) }.getOrNull()
-            if (bmp != null) {
-                ivAvatar.setImageBitmap(bmp)
-                ivAvatar.visibility = View.VISIBLE
-                tvAvatar.visibility = View.GONE
-            }
-        }
+        ImageCacheHelper.loadFileAsync(
+            imageView = ivAvatar,
+            fallbackView = tvAvatar,
+            filePath = store.getProfileAvatarFile().absolutePath,
+            reqW = 128,
+            reqH = 128
+        )
 
         // Pre-fill existing active note & show its reactions if any
         val existing = store.getActiveNotes().firstOrNull { it.isMine }

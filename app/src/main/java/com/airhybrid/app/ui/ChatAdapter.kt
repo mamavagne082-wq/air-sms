@@ -1,21 +1,19 @@
 package com.airhybrid.app.ui
 
 import android.content.res.ColorStateList
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.OvershootInterpolator
 import android.widget.ImageView
 import android.widget.TextView
-import androidx.core.content.ContextCompat
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import com.airhybrid.app.R
 import com.airhybrid.app.core.ChatMessage
+import com.airhybrid.app.core.ImageCacheHelper
 import com.airhybrid.app.core.MessageStatus
 import com.airhybrid.app.core.PacketType
-import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -38,17 +36,24 @@ class ChatAdapter(
     fun getItemAt(position: Int): ChatMessage? = items.getOrNull(position)
 
     fun setBubbleAccentColor(hex: String) {
+        if (bubbleOutTintHex == hex) return
         bubbleOutTintHex = hex
-        notifyDataSetChanged()
+        for (i in items.indices) {
+            if (items[i].isOutgoing) notifyItemChanged(i)
+        }
     }
 
     fun setPlaybackSpeed(speed: Float) {
-        playbackSpeedLabel = when {
+        val next = when {
             speed >= 1.9f -> "2x"
             speed >= 1.4f -> "1.5x"
             else -> "1x"
         }
-        notifyDataSetChanged()
+        if (playbackSpeedLabel == next) return
+        playbackSpeedLabel = next
+        for (i in items.indices) {
+            if (items[i].type == PacketType.VOICE) notifyItemChanged(i)
+        }
     }
 
     fun submitList(messages: List<ChatMessage>) {
@@ -56,25 +61,35 @@ class ChatAdapter(
             .distinctBy { it.id }
             .sortedWith(compareBy({ it.timestamp }, { it.id }))
         val prevLastId = items.lastOrNull()?.id
-        items.clear()
-        items.addAll(clean)
-        val newLastId = items.lastOrNull()?.id
+        val newLastId = clean.lastOrNull()?.id
         if (newLastId != null && newLastId != prevLastId && prevLastId != null) {
             lastAnimatedId = newLastId
         }
-        notifyDataSetChanged()
+        val old = items.toList()
+        val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+            override fun getOldListSize(): Int = old.size
+            override fun getNewListSize(): Int = clean.size
+            override fun areItemsTheSame(oldPos: Int, newPos: Int): Boolean =
+                old[oldPos].id == clean[newPos].id
+            override fun areContentsTheSame(oldPos: Int, newPos: Int): Boolean =
+                old[oldPos] == clean[newPos]
+        })
+        items.clear()
+        items.addAll(clean)
+        diff.dispatchUpdatesTo(this)
     }
 
     fun addOrUpdate(message: ChatMessage) {
         val idx = items.indexOfFirst { it.id == message.id }
         if (idx >= 0) {
-            items[idx] = message
-            notifyItemChanged(idx)
+            if (items[idx] != message) {
+                items[idx] = message
+                notifyItemChanged(idx)
+            }
         } else {
-            items.add(message)
-            items.sortWith(compareBy({ it.timestamp }, { it.id }))
+            val next = (items + message).distinctBy { it.id }.sortedWith(compareBy({ it.timestamp }, { it.id }))
             lastAnimatedId = message.id
-            notifyDataSetChanged()
+            submitList(next)
         }
     }
 
@@ -87,8 +102,14 @@ class ChatAdapter(
     }
 
     fun setPlayingMessage(messageId: String?) {
+        val prev = playingMessageId
+        if (prev == messageId) return
         playingMessageId = messageId
-        notifyDataSetChanged()
+        for (i in items.indices) {
+            if (items[i].id == prev || items[i].id == messageId) {
+                notifyItemChanged(i)
+            }
+        }
     }
 
     override fun getItemViewType(position: Int): Int =
@@ -159,7 +180,6 @@ class ChatAdapter(
                 tvDateChip.visibility = View.GONE
             }
 
-            // Reply quote preview
             if (msg.replyToPreview.isNotBlank() && !msg.deleted) {
                 layoutReplyQuote.visibility = View.VISIBLE
                 tvReplyPreview.text = msg.replyToPreview
@@ -169,7 +189,6 @@ class ChatAdapter(
 
             tvPinBadge.visibility = if (msg.isPinned && !msg.deleted) View.VISIBLE else View.GONE
 
-            // Reaction pill with subtle bounce
             val prevReaction = tvReactionPill.tag as? String
             if (msg.reaction.isNotBlank() && !msg.deleted) {
                 tvReactionPill.visibility = View.VISIBLE
@@ -192,7 +211,6 @@ class ChatAdapter(
             val timeLabel = timeFormat.format(Date(msg.timestamp))
             tvTime.text = if (msg.edited && !msg.deleted) "edited • $timeLabel" else timeLabel
 
-            // 4-state status tick via shared MessageStatusTickHelper (identical to Chats list row!)
             MessageStatusTickHelper.bindTick(
                 imageView = ivDelivered,
                 status = msg.deliveryStatus,
@@ -223,10 +241,16 @@ class ChatAdapter(
 
             when (msg.type) {
                 PacketType.IMAGE -> {
-                    val bmp = decodeSampledBitmap(msg.attachmentPath, 440, 320)
-                    if (bmp != null) {
+                    val f = java.io.File(msg.attachmentPath)
+                    if (msg.attachmentPath.isNotBlank() && f.exists()) {
+                        ImageCacheHelper.loadFileAsync(
+                            imageView = ivImage,
+                            fallbackView = null,
+                            filePath = msg.attachmentPath,
+                            reqW = 440,
+                            reqH = 320
+                        )
                         ivImage.visibility = View.VISIBLE
-                        ivImage.setImageBitmap(bmp)
                         ivImage.setOnClickListener { onAttachmentClick(msg) }
                         ivImage.setOnLongClickListener(longClickListener)
                     } else {
@@ -299,26 +323,6 @@ class ChatAdapter(
                 }
             }
         }
-    }
-
-    private fun decodeSampledBitmap(path: String, reqWidth: Int, reqHeight: Int): Bitmap? {
-        if (path.isBlank()) return null
-        val file = File(path)
-        if (!file.exists()) return null
-        return runCatching {
-            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(path, opts)
-            var inSample = 1
-            if (opts.outHeight > reqHeight || opts.outWidth > reqWidth) {
-                val halfH = opts.outHeight / 2
-                val halfW = opts.outWidth / 2
-                while (halfH / inSample >= reqHeight && halfW / inSample >= reqWidth) {
-                    inSample *= 2
-                }
-            }
-            val finalOpts = BitmapFactory.Options().apply { inSampleSize = inSample }
-            BitmapFactory.decodeFile(path, finalOpts)
-        }.getOrNull()
     }
 
     companion object {

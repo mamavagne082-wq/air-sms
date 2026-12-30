@@ -1,18 +1,18 @@
 package com.airhybrid.app.ui
 
 import android.content.res.ColorStateList
-import android.graphics.BitmapFactory
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import com.airhybrid.app.R
+import com.airhybrid.app.core.ImageCacheHelper
 import com.airhybrid.app.core.Peer
 import com.airhybrid.app.core.StoryEntry
-import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -23,9 +23,9 @@ class PeerAdapter(
     private val onAvatarClick: (Peer) -> Unit = onClick
 ) : RecyclerView.Adapter<PeerAdapter.PeerViewHolder>() {
 
-    private val items = mutableListOf<Peer>()
-    private var onlineStoriesByKey: Map<String, StoryEntry> = emptyMap()
-    private var isOnlineNow: Boolean = false
+    private data class PeerRow(val peer: Peer, val hasStory: Boolean)
+
+    private val items = mutableListOf<PeerRow>()
     private val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
     private val dateFormat = SimpleDateFormat("MM/dd/yy", Locale.getDefault())
 
@@ -34,11 +34,22 @@ class PeerAdapter(
         online: Boolean = false,
         storiesByKey: Map<String, StoryEntry> = emptyMap()
     ) {
-        isOnlineNow = online
-        onlineStoriesByKey = if (online) storiesByKey else emptyMap()
+        val next = peers.map { p ->
+            val hasStory = online && storiesByKey.containsKey(p.canonicalConversationKey())
+            PeerRow(p, hasStory)
+        }
+        val old = items.toList()
+        val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+            override fun getOldListSize(): Int = old.size
+            override fun getNewListSize(): Int = next.size
+            override fun areItemsTheSame(oldPos: Int, newPos: Int): Boolean =
+                old[oldPos].peer.canonicalConversationKey() == next[newPos].peer.canonicalConversationKey()
+            override fun areContentsTheSame(oldPos: Int, newPos: Int): Boolean =
+                old[oldPos] == next[newPos]
+        })
         items.clear()
-        items.addAll(peers)
-        notifyDataSetChanged()
+        items.addAll(next)
+        diff.dispatchUpdatesTo(this)
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PeerViewHolder {
@@ -48,7 +59,8 @@ class PeerAdapter(
     }
 
     override fun onBindViewHolder(holder: PeerViewHolder, position: Int) {
-        holder.bind(items[position])
+        val row = items[position]
+        holder.bind(row.peer, row.hasStory)
     }
 
     override fun getItemCount(): Int = items.size
@@ -65,32 +77,22 @@ class PeerAdapter(
         private val dot: View = itemView.findViewById(R.id.viewPeerDot)
         private val unread: TextView = itemView.findViewById(R.id.tvPeerUnread)
 
-        fun bind(peer: Peer) {
+        fun bind(peer: Peer, hasStory: Boolean) {
             val ctx = itemView.context
             val displayName = peer.displayTitle()
             avatar.text = displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
             name.text = if (peer.emojiStatus.isNotBlank()) "$displayName ${peer.emojiStatus}" else displayName
 
-            val convKey = peer.canonicalConversationKey()
-            val hasStory = isOnlineNow && onlineStoriesByKey.containsKey(convKey)
             storyRing.visibility = if (hasStory) View.VISIBLE else View.GONE
 
-            // Render synced peer DP photo if available
-            val avatarFile = peer.avatarPath.takeIf { it.isNotBlank() }?.let { File(it) }
-            if (avatarFile != null && avatarFile.exists() && avatarFile.length() > 0L) {
-                val bmp = runCatching { BitmapFactory.decodeFile(avatarFile.absolutePath) }.getOrNull()
-                if (bmp != null) {
-                    ivAvatar.setImageBitmap(bmp)
-                    ivAvatar.visibility = View.VISIBLE
-                    avatar.visibility = View.GONE
-                } else {
-                    ivAvatar.visibility = View.GONE
-                    avatar.visibility = View.VISIBLE
-                }
-            } else {
-                ivAvatar.visibility = View.GONE
-                avatar.visibility = View.VISIBLE
-            }
+            // Cached async downsampled DP load (zero main-thread decode stutter)
+            ImageCacheHelper.loadFileAsync(
+                imageView = ivAvatar,
+                fallbackView = avatar,
+                filePath = peer.avatarPath,
+                reqW = 128,
+                reqH = 128
+            )
 
             val colorRes = if (peer.isBlocked) R.color.status_danger else ThemeManager.routeColorRes(peer.route)
             dot.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(ctx, colorRes))
@@ -102,7 +104,6 @@ class PeerAdapter(
                 else dateFormat.format(Date(ts))
             } else ""
 
-            // Single source of truth tick icon (exact match with ChatScreen!)
             val showTick = peer.lastMessageOutgoing && peer.lastMessagePreview.isNotBlank() && !peer.isBlocked
             MessageStatusTickHelper.bindTick(
                 imageView = tick,
@@ -110,7 +111,6 @@ class PeerAdapter(
                 isVisible = showTick
             )
 
-            // Strict privacy: NEVER display Gmail/email in peer list subtitle
             subtitle.text = when {
                 peer.isBlocked -> "Blocked"
                 !peer.isAccepted -> "Tap to send request"
@@ -130,7 +130,6 @@ class PeerAdapter(
             }
 
             itemView.alpha = if (peer.isBlocked) 0.55f else 1.0f
-            // Messenger-style split tap: Avatar -> Story/Note (when Online), Name/Row -> Direct Chat
             avatarTapWrap.setOnClickListener { onAvatarClick(peer) }
             itemView.setOnClickListener { onClick(peer) }
             itemView.setOnLongClickListener {

@@ -55,6 +55,7 @@ import com.airhybrid.app.core.CryptoManager
 import com.airhybrid.app.core.DiscoverUser
 import com.airhybrid.app.core.DriveBackupManager
 import com.airhybrid.app.core.DriveOpResult
+import com.airhybrid.app.core.ImageCacheHelper
 import com.airhybrid.app.core.MediaSaveHelper
 import com.airhybrid.app.core.NoteEntry
 import com.airhybrid.app.core.OtpAuthManager
@@ -278,6 +279,10 @@ class MainActivity : AppCompatActivity() {
     private val driveRestoreConsentLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { res ->
+        val pickedEmail = res.data?.getStringExtra(android.accounts.AccountManager.KEY_ACCOUNT_NAME).orEmpty().trim()
+        if (pickedEmail.contains("@")) {
+            store.driveAccountEmail = pickedEmail
+        }
         if (res.resultCode == Activity.RESULT_OK) {
             store.driveBackupConnected = true
             runPostLoginDriveRestore(isRetryAfterConsent = true)
@@ -2405,18 +2410,13 @@ class MainActivity : AppCompatActivity() {
     private fun renderPeerAvatarInto(peer: Peer, fallback: TextView, imageView: android.widget.ImageView) {
         val label = peer.displayTitle()
         fallback.text = label.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
-        val file = peer.avatarPath.takeIf { it.isNotBlank() }?.let { File(it) }
-        if (file != null && file.exists() && file.length() > 0L) {
-            val bmp = runCatching { android.graphics.BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
-            if (bmp != null) {
-                imageView.setImageBitmap(bmp)
-                imageView.visibility = View.VISIBLE
-                fallback.visibility = View.GONE
-                return
-            }
-        }
-        imageView.visibility = View.GONE
-        fallback.visibility = View.VISIBLE
+        ImageCacheHelper.loadFileAsync(
+            imageView = imageView,
+            fallbackView = fallback,
+            filePath = peer.avatarPath,
+            reqW = 128,
+            reqH = 128
+        )
     }
 
     private fun updateChatGateState(peer: Peer, convKey: String) {
@@ -2738,13 +2738,19 @@ class MainActivity : AppCompatActivity() {
             "slate" -> rvMessages.setBackgroundColor(android.graphics.Color.parseColor("#0F172A"))
             "amoled" -> rvMessages.setBackgroundColor(android.graphics.Color.BLACK)
             "custom" -> {
-                val f = store.customWallpaperPath.takeIf { it.isNotBlank() }?.let { File(it) }
-                if (f != null && f.exists()) {
-                    val bmp = runCatching { android.graphics.BitmapFactory.decodeFile(f.absolutePath) }.getOrNull()
-                    if (bmp != null) {
-                        rvMessages.background = android.graphics.drawable.BitmapDrawable(resources, bmp)
-                        return
+                val path = store.customWallpaperPath.takeIf { it.isNotBlank() }
+                if (path != null) {
+                    lifecycleScope.launch {
+                        val bmp = withContext(Dispatchers.IO) {
+                            ImageCacheHelper.decodeSampledFile(path, 1080, 1920)
+                        }
+                        if (bmp != null && store.chatWallpaperId == "custom") {
+                            rvMessages.background = android.graphics.drawable.BitmapDrawable(resources, bmp)
+                        } else if (store.chatWallpaperId == "custom") {
+                            rvMessages.setBackgroundResource(R.drawable.bg_chat_wallpaper)
+                        }
                     }
+                    return
                 }
                 rvMessages.setBackgroundResource(R.drawable.bg_chat_wallpaper)
             }
@@ -3062,18 +3068,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderProfileAvatar() {
         tvProfileAvatar.text = store.displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "A"
-        val file = store.getProfileAvatarFile()
-        if (file.exists() && file.length() > 0L) {
-            val bmp = runCatching { android.graphics.BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
-            if (bmp != null) {
-                ivProfileAvatar.setImageBitmap(bmp)
-                ivProfileAvatar.visibility = View.VISIBLE
-                tvProfileAvatar.visibility = View.GONE
-                return
-            }
-        }
-        ivProfileAvatar.visibility = View.GONE
-        tvProfileAvatar.visibility = View.VISIBLE
+        ImageCacheHelper.loadFileAsync(
+            imageView = ivProfileAvatar,
+            fallbackView = tvProfileAvatar,
+            filePath = store.getProfileAvatarFile().absolutePath,
+            reqW = 256,
+            reqH = 256
+        )
     }
 
     private fun showProfilePhotoSheet() {
@@ -3089,6 +3090,7 @@ class MainActivity : AppCompatActivity() {
                     )
                     1 -> launchAvatarCamera()
                     2 -> {
+                        ImageCacheHelper.invalidatePath(store.getProfileAvatarFile().absolutePath)
                         store.clearProfileAvatar()
                         renderProfileAvatar()
                         relayService?.syncMyAvatarToAllPeersAsync()
@@ -3130,6 +3132,7 @@ class MainActivity : AppCompatActivity() {
                 }.getOrDefault(false)
             }
             if (ok) {
+                ImageCacheHelper.invalidatePath(store.getProfileAvatarFile().absolutePath)
                 renderProfileAvatar()
                 relayService?.syncMyAvatarToAllPeersAsync()
                 Toast.makeText(this@MainActivity, "Profile photo updated", Toast.LENGTH_SHORT).show()

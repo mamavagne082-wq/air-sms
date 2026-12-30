@@ -1218,6 +1218,7 @@ class RelayService : Service() {
                     store.setPeerAvatarPath(convKey, "")
                 } else {
                     val saved = store.savePeerAvatar(convKey, decryptedBytes)
+                    com.airhybrid.app.core.ImageCacheHelper.invalidatePath(saved.absolutePath)
                     store.setPeerAvatarPath(convKey, saved.absolutePath)
                 }
                 _peerUpdates.tryEmit(peer)

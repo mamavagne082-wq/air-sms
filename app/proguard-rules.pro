@@ -1,4 +1,4 @@
-# AirHybrid R8 / ProGuard rules
+# AM Air sms R8 / ProGuard rules
 
 # Preserve Kotlin metadata for coroutines and inline/suspend safety
 -keepattributes Signature,InnerClasses,EnclosingMethod,AnnotationDefault
@@ -7,19 +7,35 @@
 # Keep app data models and enums referenced by name or JSON serialization
 -keep class com.airhybrid.app.core.RouteMode { *; }
 -keep class com.airhybrid.app.core.PacketType { *; }
+-keep class com.airhybrid.app.core.MessageStatus { *; }
 -keep class com.airhybrid.app.core.AppTheme { *; }
 -keep class com.airhybrid.app.core.HybridPacket { *; }
 -keep class com.airhybrid.app.core.Peer { *; }
 -keep class com.airhybrid.app.core.ChatMessage { *; }
 -keep class com.airhybrid.app.core.CallLogEntry { *; }
+-keep class com.airhybrid.app.core.FriendRequestEntry { *; }
+-keep class com.airhybrid.app.core.CommunityMessage { *; }
+-keep class com.airhybrid.app.core.CommunitySubRoom { *; }
 -keep class com.airhybrid.app.core.OtpResult { *; }
 -keep class com.airhybrid.app.core.ReleaseInfo { *; }
+-keep class com.airhybrid.app.core.NoteEntry { *; }
+-keep class com.airhybrid.app.core.StoryEntry { *; }
+-keep class com.airhybrid.app.core.DiscoverUser { *; }
+-keep class com.airhybrid.app.core.OnlineTrack { *; }
+-keep class com.airhybrid.app.core.MusicClipSelection { *; }
+-keep class com.airhybrid.app.core.DriveOpResult** { *; }
 
-# Keep Android entry points
+# Keep Android entry points & managers
 -keep public class com.airhybrid.app.MainActivity { *; }
 -keep public class com.airhybrid.app.CallActivity { *; }
 -keep public class com.airhybrid.app.PhotoViewerActivity { *; }
+-keep public class com.airhybrid.app.StoryViewerActivity { *; }
+-keep public class com.airhybrid.app.StoryComposerActivity { *; }
+-keep public class com.airhybrid.app.NoteComposerActivity { *; }
+-keep public class com.airhybrid.app.CommunityActivity { *; }
+-keep public class com.airhybrid.app.ChatBackupActivity { *; }
 -keep public class com.airhybrid.app.service.RelayService { *; }
+-keep public class com.airhybrid.app.service.BootReceiver { *; }
 
 # Coroutines
 -dontwarn kotlinx.coroutines.debug.**
@@ -35,15 +51,12 @@
     public static int v(...);
 }
 
-# Google Nearby Connections, Auth & Play Services
+# Google Nearby Connections, Auth & Play Services (Drive appDataFolder)
 -dontwarn com.google.android.gms.**
+-dontwarn androidx.cardview.**
 -keep class com.google.android.gms.nearby.** { *; }
 -keep class com.google.android.gms.auth.** { *; }
--keep class com.airhybrid.app.core.NoteEntry { *; }
--keep class com.airhybrid.app.core.StoryEntry { *; }
--keep class com.airhybrid.app.core.DiscoverUser { *; }
--keep class com.airhybrid.app.core.OnlineTrack { *; }
--keep class com.airhybrid.app.core.MusicClipSelection { *; }
+-keep class com.google.android.gms.common.api.** { *; }
 
 # ZXing QR core
 -dontwarn com.google.zxing.**

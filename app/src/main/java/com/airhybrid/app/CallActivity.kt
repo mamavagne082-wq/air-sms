@@ -50,6 +50,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.DatagramPacket
@@ -102,6 +103,8 @@ class CallActivity : AppCompatActivity() {
     private var callStartMs = 0L
     private var routeBadgeLabel = "Online"
     private var isSwappedLocalMain = false
+    private var overlaysBroughtToFront = false
+    private val decodingVideoFrame = AtomicBoolean(false)
 
     // Views
     private lateinit var layoutAudioBackdrop: View
@@ -221,24 +224,32 @@ class CallActivity : AppCompatActivity() {
             }
 
             callMediaJob?.cancel()
-            callMediaJob = lifecycleScope.launch {
+            callMediaJob = lifecycleScope.launch(Dispatchers.Default) {
                 svc.callMediaFrames.collect { frame ->
                     if (isEnding.get() || frame.size < 2) return@collect
                     when (frame[0].toInt()) {
                         0x01 -> {
                             mediaEngine.feedRemoteAudioFrame(frame, 1, frame.size - 1)
-                            if (!callConnected) runOnUiThread { markCallConnected() }
+                            if (!callConnected) {
+                                withContext(Dispatchers.Main) { markCallConnected() }
+                            }
                         }
                         0x02 -> {
-                            val bmp = BitmapFactory.decodeByteArray(frame, 1, frame.size - 1)
-                            if (bmp != null) {
-                                runOnUiThread {
-                                    if (!isEnding.get() && !isFinishing && !isDestroyed) {
-                                        renderRemoteVideoBitmap(bmp)
-                                    } else {
-                                        bmp.recycle()
+                            // Drop overlapping backlog decode frames to stay at 60fps with zero stutter
+                            if (!decodingVideoFrame.compareAndSet(false, true)) return@collect
+                            try {
+                                val bmp = BitmapFactory.decodeByteArray(frame, 1, frame.size - 1)
+                                if (bmp != null) {
+                                    withContext(Dispatchers.Main) {
+                                        if (!isEnding.get() && !isFinishing && !isDestroyed) {
+                                            renderRemoteVideoBitmap(bmp)
+                                        } else {
+                                            bmp.recycle()
+                                        }
                                     }
                                 }
+                            } finally {
+                                decodingVideoFrame.set(false)
                             }
                         }
                     }
@@ -327,10 +338,13 @@ class CallActivity : AppCompatActivity() {
         layoutTopOverlay.visibility = View.VISIBLE
         if (isVideoEnabled && (!isIncoming || hasAnswered)) {
             cardLocalPreview.visibility = View.VISIBLE
-            cardLocalPreview.bringToFront()
         }
-        layoutTopOverlay.bringToFront()
-        layoutActiveControls.bringToFront()
+        if (!overlaysBroughtToFront) {
+            overlaysBroughtToFront = true
+            cardLocalPreview.bringToFront()
+            layoutTopOverlay.bringToFront()
+            layoutActiveControls.bringToFront()
+        }
         markCallConnected()
     }
 
@@ -756,6 +770,7 @@ class CallActivity : AppCompatActivity() {
 
         val showPip = isVideoEnabled && !awaitingAnswer
         cardLocalPreview.visibility = if (showPip) View.VISIBLE else View.GONE
+        overlaysBroughtToFront = false
         if (showPip) {
             if (isSwappedLocalMain) {
                 textureMainLocalPreview.visibility = View.VISIBLE
@@ -770,6 +785,7 @@ class CallActivity : AppCompatActivity() {
             cardLocalPreview.bringToFront()
             layoutTopOverlay.bringToFront()
             layoutActiveControls.bringToFront()
+            overlaysBroughtToFront = true
         } else {
             ivRemoteVideo.setImageDrawable(null)
             ivRemoteVideo.visibility = View.GONE
@@ -906,12 +922,19 @@ class CallActivity : AppCompatActivity() {
     private fun createPreviewSession(camera: CameraDevice) {
         if (isEnding.get()) return
         val st = activeLocalTextureView().surfaceTexture ?: return
-        st.setDefaultBufferSize(640, 480)
+        st.setDefaultBufferSize(480, 640)
         val previewSurface = Surface(st)
         runCatching {
             val reqBuilder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                 addTarget(previewSurface)
                 set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                runCatching {
+                    val mgr = getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+                    val chars = mgr?.getCameraCharacteristics(camera.id)
+                    val ranges = chars?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+                    val best = ranges?.firstOrNull { it.upper in 20..24 } ?: ranges?.minByOrNull { it.upper }
+                    if (best != null) set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, best)
+                }
             }
             @Suppress("DEPRECATION")
             camera.createCaptureSession(
@@ -994,39 +1017,67 @@ class CallActivity : AppCompatActivity() {
         }
 
         val svc = relayService
-        videoSendJob = lifecycleScope.launch(Dispatchers.IO) {
-                val out = ByteArrayOutputStream()
-                while (isActive && videoStreamActive.get() && !isEnding.get()) {
-                    val tex = activeLocalTextureView()
-                    if (isVideoEnabled && tex.isAvailable) {
-                        val w = if (target != null) 240 else 192
-                        val h = if (target != null) 320 else 256
-                        val q = if (target != null) 52 else 38
-                        val bmp = tex.getBitmap(w, h)
-                        if (bmp != null) {
-                            out.reset()
-                            val sendBmp = if (useFrontCamera) mirrorBitmap(bmp) else bmp
-                            sendBmp.compress(Bitmap.CompressFormat.JPEG, q, out)
-                            val bytes = out.toByteArray()
-                            if (!isEnding.get()) {
-                                if (target != null && socket != null && bytes.size <= 60_000) {
-                                    runCatching {
-                                        socket.send(DatagramPacket(bytes, bytes.size, target, VIDEO_UDP_PORT))
-                                    }
-                                } else if (bytes.size <= 36_000 && (callConnected || hasAnswered || remoteRingingAcked)) {
-                                    val framed = ByteArray(bytes.size + 1)
-                                    framed[0] = 0x02
-                                    System.arraycopy(bytes, 0, framed, 1, bytes.size)
-                                    (svc ?: relayService)?.sendOnlineCallMedia(convKey, framed)
-                                }
-                            }
-                            if (sendBmp !== bmp) sendBmp.recycle()
-                            bmp.recycle()
-                        }
+        videoSendJob = lifecycleScope.launch(Dispatchers.Default) {
+            val out = ByteArrayOutputStream(24 * 1024)
+            var slowConsecutive = 0
+            while (isActive && videoStreamActive.get() && !isEnding.get()) {
+                val tex = activeLocalTextureView()
+                val frameStart = System.currentTimeMillis()
+                if (isVideoEnabled && tex.isAvailable) {
+                    val congested = slowConsecutive >= 3
+                    val w = when {
+                        target != null -> 360
+                        congested -> 176
+                        else -> 240
                     }
-                    delay(if (target != null) 100 else 150)
+                    val h = when {
+                        target != null -> 480
+                        congested -> 224
+                        else -> 320
+                    }
+                    val q = when {
+                        target != null -> 52
+                        congested -> 30
+                        else -> 42
+                    }
+                    val maxBytes = when {
+                        target != null -> 60_000
+                        congested -> 18_000
+                        else -> 28_000
+                    }
+                    val bmp = tex.getBitmap(w, h)
+                    if (bmp != null) {
+                        out.reset()
+                        val sendBmp = if (useFrontCamera) mirrorBitmap(bmp) else bmp
+                        sendBmp.compress(Bitmap.CompressFormat.JPEG, q, out)
+                        val bytes = out.toByteArray()
+                        if (!isEnding.get()) {
+                            if (target != null && socket != null && bytes.size <= maxBytes) {
+                                runCatching {
+                                    socket.send(DatagramPacket(bytes, bytes.size, target, VIDEO_UDP_PORT))
+                                }
+                            } else if (bytes.size <= maxBytes && (callConnected || hasAnswered || remoteRingingAcked)) {
+                                val framed = ByteArray(bytes.size + 1)
+                                framed[0] = 0x02
+                                System.arraycopy(bytes, 0, framed, 1, bytes.size)
+                                (svc ?: relayService)?.sendOnlineCallMedia(convKey, framed)
+                            }
+                        }
+                        if (sendBmp !== bmp) sendBmp.recycle()
+                        bmp.recycle()
+                    }
                 }
+                val elapsed = System.currentTimeMillis() - frameStart
+                if (elapsed > 65L) slowConsecutive = (slowConsecutive + 1).coerceAtMost(6)
+                else if (elapsed < 40L && slowConsecutive > 0) slowConsecutive--
+                val targetInterval = when {
+                    target != null -> 50L
+                    slowConsecutive >= 3 -> 85L
+                    else -> 62L
+                }
+                delay((targetInterval - elapsed).coerceAtLeast(18L))
             }
+        }
         }
 
     private fun stopVideoUdpStreaming() {

@@ -21,6 +21,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.airhybrid.app.core.AppStore
+import com.airhybrid.app.core.ImageCacheHelper
 import com.airhybrid.app.core.MediaSaveHelper
 import com.airhybrid.app.core.MusicCatalogClient
 import com.airhybrid.app.core.StoryEntry
@@ -76,16 +77,18 @@ class StoryComposerActivity : AppCompatActivity() {
     ) { uri ->
         if (uri == null) return@registerForActivityResult
         lifecycleScope.launch {
-            val saved = withContext(Dispatchers.IO) {
+            val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
-                    val compressed = MediaSaveHelper.compressImageForOffline(bytes, 1080, 74)
-                    store.saveOwnMediaFile("story_${System.currentTimeMillis()}.jpg", compressed)
+                    val compressed = MediaSaveHelper.compressStoryImage(bytes, 1080, 75)
+                    val saved = store.saveOwnMediaFile("story_${System.currentTimeMillis()}.webp", compressed)
+                    val bmp = ImageCacheHelper.decodeSampledFile(saved.absolutePath, 1080, 1920)
+                    saved.absolutePath to bmp
                 }.getOrNull()
             }
-            if (saved != null) {
-                savedPhotoPath = saved.absolutePath
-                val bmp = runCatching { BitmapFactory.decodeFile(saved.absolutePath) }.getOrNull()
+            if (result != null) {
+                savedPhotoPath = result.first
+                val bmp = result.second
                 if (bmp != null) {
                     ivImage.setImageBitmap(bmp)
                     ivImage.visibility = View.VISIBLE
@@ -327,7 +330,7 @@ class StoryComposerActivity : AppCompatActivity() {
                 clipDurationMs = clip.clipDurationMs
                 renderMusicSticker()
                 lifecycleScope.launch {
-                    val bmp = MusicCatalogClient.loadArtwork(clip.artworkUrl)
+                    val bmp = MusicCatalogClient.loadArtwork(clip.artworkUrl, this@StoryComposerActivity)
                     if (bmp != null) ivMusicArt.setImageBitmap(bmp)
                 }
             }
