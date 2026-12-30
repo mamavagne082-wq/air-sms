@@ -301,6 +301,10 @@ class CallActivity : AppCompatActivity() {
                             updateRouteDiagnostic()
                             markCallConnected()
                         }
+                        is RelayService.CallEvent.P2pEndpoint -> {
+                            if (!matchesThisCall(svc, event.convKey, event.callId)) return@collect
+                            mediaEngine.updateP2pRemoteAddress(event.ip, event.port)
+                        }
                         is RelayService.CallEvent.Ping -> {
                             if (!matchesThisCall(svc, event.convKey, event.callId)) return@collect
                             lastRemoteActivityMs = System.currentTimeMillis()
@@ -339,10 +343,8 @@ class CallActivity : AppCompatActivity() {
     }
 
     private fun updateRouteDiagnostic() {
-        val ice = StunHelper.currentIceConfig()
-        val extra = if (routeBadgeLabel == "Online" && ice.hasTurnRelay()) " • Relay" else if (routeBadgeLabel == "Online") " • STUN" else ""
         tvRouteHint.visibility = View.VISIBLE
-        tvRouteHint.text = "$routeBadgeLabel$extra"
+        tvRouteHint.text = routeBadgeLabel
     }
 
     private fun setCallStatusText(text: String) {
@@ -878,11 +880,31 @@ class CallActivity : AppCompatActivity() {
 
     private fun startCallMedia() {
         if (isEnding.get()) return
+        val svcInit = relayService
+        if (svcInit != null && svcInit.networkMonitor.hasInternet()) {
+            svcInit.onlineTransport.ensureMediaConnected()
+        }
         mediaEngine.endCall()
         mediaEngine.startAudioCall(
             scope = lifecycleScope,
             remoteIp = activeRemoteIp,
             speakerOn = speakerOn,
+            onStunDiscovered = { pubIp, pubPort ->
+                val svc = relayService
+                if (svc != null && !isEnding.get() && svc.networkMonitor.hasInternet()) {
+                    cleanupScope.launch {
+                        val endpointJson = JSONObject().apply {
+                            put("action", "CALL_P2P_ENDPOINT")
+                            put("callId", callId)
+                            put("convKey", convKey)
+                            put("publicIp", pubIp)
+                            put("publicPort", pubPort)
+                            put("ts", System.currentTimeMillis())
+                        }.toString()
+                        svc.sendCallSignalAllTransports(convKey, endpointJson)
+                    }
+                }
+            },
             onSendRemoteMuLawFrame = { muLaw, len ->
                 val svc = relayService
                 if (svc != null && !isEnding.get() && (callConnected || hasAnswered || remoteRingingAcked)) {
@@ -973,6 +995,12 @@ class CallActivity : AppCompatActivity() {
             mgr.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == desiredFacing
         } ?: mgr.cameraIdList.firstOrNull() ?: return
 
+        openCameraById(mgr, camId, fallbackTried = false)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun openCameraById(mgr: CameraManager, camId: String, fallbackTried: Boolean) {
+        if (!isVideoEnabled || cameraDevice != null || isEnding.get()) return
         runCatching {
             mgr.openCamera(camId, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
@@ -992,6 +1020,12 @@ class CallActivity : AppCompatActivity() {
                 override fun onError(camera: CameraDevice, error: Int) {
                     runCatching { camera.close() }
                     cameraDevice = null
+                    if (!fallbackTried && isVideoEnabled && !isEnding.get()) {
+                        val altId = mgr.cameraIdList.firstOrNull { it != camId }
+                        if (altId != null) {
+                            runOnUiThread { openCameraById(mgr, altId, fallbackTried = true) }
+                        }
+                    }
                 }
             }, cameraHandler)
         }

@@ -6,6 +6,7 @@ import android.content.Intent
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
@@ -22,7 +23,9 @@ import android.media.audiofx.NoiseSuppressor
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
+import android.os.Process
 import android.view.Surface
+import com.airhybrid.app.core.StunHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -32,15 +35,20 @@ import java.io.File
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.util.Locale
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Lightweight native Android media engine — ZERO heavy WebRTC .so blobs.
  * - Voice notes: MediaRecorder (AAC/M4A 32 kbps) + MediaPlayer with live progress
- * - Audio calls: Off-UI-thread AudioRecord/AudioTrack (LOW_LATENCY) + Hardware AEC/NS/AGC + G.711 u-law 60ms batching
- * - Video & Screen share hooks: MediaCodec H.264 + MediaProjection VirtualDisplay
+ * - VoIP Audio calls:
+ *   • AudioFocus AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE + MODE_IN_COMMUNICATION
+ *   • AudioRecord fallback chain (VOICE_COMMUNICATION -> MIC) + Hardware AEC / NS / AGC
+ *   • Bounded 8-frame Jitter Buffer + high-priority Playout thread (never accumulates multi-second delay)
+ *   • Direct P2P UDP Hole-Punch via bound STUN socket + G.711 u-law 60ms Relay fallback
  */
 class MediaEngine(private val context: Context) {
 
@@ -115,8 +123,6 @@ class MediaEngine(private val context: Context) {
 
     private var currentPlaybackSpeed: Float = 1.0f
 
-    fun getPlaybackSpeed(): Float = currentPlaybackSpeed
-
     fun cyclePlaybackSpeed(): Float {
         currentPlaybackSpeed = when (currentPlaybackSpeed) {
             1.0f -> 1.5f
@@ -189,11 +195,6 @@ class MediaEngine(private val context: Context) {
         }
     }
 
-    fun formatDurationMs(ms: Int): String {
-        val totalSec = (ms / 1000).coerceAtLeast(0)
-        return String.format(Locale.US, "%d:%02d", totalSec / 60, totalSec % 60)
-    }
-
     fun stopPlayback() {
         mediaPlayer?.let {
             runCatching { it.stop() }
@@ -203,31 +204,153 @@ class MediaEngine(private val context: Context) {
         playingPath = null
     }
 
-    // --- Lightweight VoIP Audio Call (AudioRecord / AudioTrack + AEC/NS/AGC + G.711 u-law 60ms batching) ---
+    // --- Crystal-Clear VoIP Audio Call Engine (AudioFocus + AEC/NS + Jitter Buffer + P2P STUN Punch) ---
     private val callActive = AtomicBoolean(false)
     private val muted = AtomicBoolean(false)
     private var initJob: Job? = null
-    private var audioSocket: DatagramSocket? = null
     private var sendJob: Job? = null
     private var recvJob: Job? = null
+    private var playoutJob: Job? = null
+    private var audioSocket: DatagramSocket? = null
     private var audioRecord: AudioRecord? = null
     private var audioTrack: AudioTrack? = null
     private var echoCanceler: AcousticEchoCanceler? = null
     private var noiseSuppressor: NoiseSuppressor? = null
     private var autoGainControl: AutomaticGainControl? = null
+    private var focusRequest: AudioFocusRequest? = null
+    private val jitterQueue = ArrayBlockingQueue<ByteArray>(8)
+
+    @Volatile
+    private var p2pPunchTarget: InetSocketAddress? = null
+    @Volatile
+    private var p2pVerifiedEndpoint: InetSocketAddress? = null
+    @Volatile
+    private var p2pLastRecvAtMs: Long = 0L
+
+    fun updateP2pRemoteAddress(ip: String, port: Int) {
+        if (ip.isBlank() || port !in 1..65535) return
+        val addr = InetSocketAddress(ip, port)
+        p2pPunchTarget = addr
+        val sock = audioSocket ?: return
+        runCatching {
+            val punch = PUNCH_MAGIC
+            repeat(2) { sock.send(DatagramPacket(punch, punch.size, addr)) }
+        }
+    }
+
+    fun isUsingDirectP2p(): Boolean =
+        p2pVerifiedEndpoint != null && (System.currentTimeMillis() - p2pLastRecvAtMs < 5_000L)
+
+    @SuppressLint("MissingPermission")
+    private fun createBestAudioRecord(minBuf: Int): AudioRecord? {
+        val sources = listOf(
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            MediaRecorder.AudioSource.MIC
+        )
+        for (src in sources) {
+            val rec = runCatching {
+                AudioRecord(
+                    src,
+                    AUDIO_SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    minBuf
+                )
+            }.getOrNull()
+            if (rec != null && rec.state == AudioRecord.STATE_INITIALIZED) {
+                return rec
+            }
+            runCatching { rec?.release() }
+        }
+        return null
+    }
+
+    private fun createBestAudioTrack(bufBytes: Int): AudioTrack? {
+        val modes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            listOf(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY, AudioTrack.PERFORMANCE_MODE_NONE)
+        } else {
+            listOf(0)
+        }
+        for (perf in modes) {
+            val track = runCatching {
+                val b = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(AUDIO_SAMPLE_RATE)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(bufBytes)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    b.setPerformanceMode(perf)
+                }
+                b.build()
+            }.getOrNull()
+            if (track != null && track.state == AudioTrack.STATE_INITIALIZED) {
+                return track
+            }
+            runCatching { track?.release() }
+        }
+        return null
+    }
+
+    private fun requestVoiceFocus(am: AudioManager?) {
+        if (am == null) return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .build()
+                focusRequest = req
+                am.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(null, AudioManager.STREAM_VOICE_CALL, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+            }
+        }
+    }
+
+    private fun abandonVoiceFocus(am: AudioManager?) {
+        if (am == null) return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                focusRequest?.let { am.abandonAudioFocusRequest(it) }
+                focusRequest = null
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(null)
+            }
+        }
+    }
 
     @SuppressLint("MissingPermission")
     fun startAudioCall(
         scope: CoroutineScope,
         remoteIp: String?,
         speakerOn: Boolean = false,
+        onStunDiscovered: ((String, Int) -> Unit)? = null,
         onSendRemoteMuLawFrame: ((ByteArray, Int) -> Unit)? = null
     ) {
         if (!callActive.compareAndSet(false, true)) return
+        jitterQueue.clear()
 
         initJob = scope.launch(Dispatchers.IO) {
             if (!isActive || !callActive.get()) return@launch
             val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            requestVoiceFocus(audioManager)
             runCatching {
                 audioManager?.mode = AudioManager.MODE_IN_COMMUNICATION
                 audioManager?.isMicrophoneMute = false
@@ -245,115 +368,150 @@ class MediaEngine(private val context: Context) {
                 AUDIO_SAMPLE_RATE,
                 AudioFormat.CHANNEL_OUT_MONO,
                 AudioFormat.ENCODING_PCM_16BIT
-            ).coerceAtLeast(FRAME_BYTES * 4)
+            ).coerceAtLeast(ONLINE_PCM_BATCH_BYTES * 3)
+
+            val recorder = createBestAudioRecord(minRecBuf)
+            val track = createBestAudioTrack(minPlayBuf)
+            if (recorder == null || track == null || !callActive.get()) {
+                runCatching { recorder?.release() }
+                runCatching { track?.release() }
+                return@launch
+            }
 
             runCatching {
-                val recorder = AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                    AUDIO_SAMPLE_RATE,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    minRecBuf
-                )
                 if (AcousticEchoCanceler.isAvailable()) {
-                    echoCanceler = AcousticEchoCanceler.create(recorder.audioSessionId)?.apply {
-                        enabled = true
-                    }
+                    echoCanceler = AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true }
                 }
                 if (NoiseSuppressor.isAvailable()) {
-                    noiseSuppressor = NoiseSuppressor.create(recorder.audioSessionId)?.apply {
-                        enabled = true
-                    }
+                    noiseSuppressor = NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true }
                 }
                 if (AutomaticGainControl.isAvailable()) {
-                    autoGainControl = AutomaticGainControl.create(recorder.audioSessionId)?.apply {
-                        enabled = true
+                    autoGainControl = AutomaticGainControl.create(recorder.audioSessionId)?.apply { enabled = true }
+                }
+            }
+
+            val socket = runCatching {
+                DatagramSocket(null).apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(AUDIO_UDP_PORT))
+                    soTimeout = 600
+                }
+            }.getOrElse {
+                runCatching { DatagramSocket().apply { soTimeout = 600 } }.getOrNull()
+            }
+
+            audioRecord = recorder
+            audioTrack = track
+            audioSocket = socket
+
+            runCatching { recorder.startRecording() }
+            runCatching { track.play() }
+
+            // Launch smooth anti-jitter Playout coroutine
+            playoutJob = scope.launch(Dispatchers.IO) {
+                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
+                while (isActive && callActive.get()) {
+                    val frame = jitterQueue.poll()
+                    if (frame != null) {
+                        runCatching { track.write(frame, 0, frame.size) }
+                    } else {
+                        kotlinx.coroutines.delay(12)
                     }
                 }
+            }
 
-                val trackBuilder = AudioTrack.Builder()
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                            .build()
-                    )
-                    .setAudioFormat(
-                        AudioFormat.Builder()
-                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                            .setSampleRate(AUDIO_SAMPLE_RATE)
-                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                            .build()
-                    )
-                    .setBufferSizeInBytes(minPlayBuf)
-                    .setTransferMode(AudioTrack.MODE_STREAM)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    trackBuilder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+            val targetLanAddr = remoteIp?.takeIf { it.isNotBlank() }?.let {
+                runCatching { InetSocketAddress(InetAddress.getByName(it), AUDIO_UDP_PORT) }.getOrNull()
+            }
+
+            // Probe STUN on THIS active socket so NAT port matches AUDIO_UDP_PORT cleanly
+            if (socket != null && onStunDiscovered != null) {
+                scope.launch(Dispatchers.IO) {
+                    runCatching { StunHelper.sendBindingProbeOnSocket(socket) }
                 }
-                val track = trackBuilder.build()
+            }
 
-                val targetAddr = remoteIp?.takeIf { it.isNotBlank() }?.let {
-                    runCatching { InetAddress.getByName(it) }.getOrNull()
-                }
-                val socket = if (targetAddr != null) {
-                    DatagramSocket(null).apply {
-                        reuseAddress = true
-                        bind(java.net.InetSocketAddress(AUDIO_UDP_PORT))
-                        soTimeout = 1000
-                    }
-                } else null
-
-                if (!callActive.get()) {
-                    runCatching { recorder.release() }
-                    runCatching { track.release() }
-                    runCatching { socket?.close() }
-                    return@launch
-                }
-
-                audioRecord = recorder
-                audioTrack = track
-                audioSocket = socket
-
-                recorder.startRecording()
-                track.play()
-
-                if (targetAddr != null || onSendRemoteMuLawFrame != null) {
-                    sendJob = scope.launch(Dispatchers.IO) {
-                        val rawBuf = ByteArray(FRAME_BYTES)
-                        val onlineBatchPcm = ByteArray(ONLINE_PCM_BATCH_BYTES) // 60ms = 960 samples
-                        val muLawOut = ByteArray(ONLINE_MULAW_BATCH_BYTES) // 960 bytes (16 KB/sec, 16.6 pkt/s)
-                        var batchOffset = 0
-                        while (isActive && callActive.get()) {
-                            val read = recorder.read(rawBuf, 0, rawBuf.size)
-                            if (read > 0 && !muted.get()) {
-                                if (targetAddr != null && socket != null) {
-                                    runCatching {
-                                        socket.send(DatagramPacket(rawBuf, read, targetAddr, AUDIO_UDP_PORT))
-                                    }
-                                } else if (onSendRemoteMuLawFrame != null) {
-                                    val copyLen = minOf(read, ONLINE_PCM_BATCH_BYTES - batchOffset)
-                                    System.arraycopy(rawBuf, 0, onlineBatchPcm, batchOffset, copyLen)
-                                    batchOffset += copyLen
-                                    if (batchOffset >= ONLINE_PCM_BATCH_BYTES) {
-                                        encodePcm16ToMuLaw(onlineBatchPcm, ONLINE_PCM_BATCH_BYTES, muLawOut)
-                                        batchOffset = 0
-                                        runCatching { onSendRemoteMuLawFrame.invoke(muLawOut, ONLINE_MULAW_BATCH_BYTES) }
-                                    }
+            // UDP Receiver + STUN Response + Hole-Punch Detection
+            if (socket != null) {
+                recvJob = scope.launch(Dispatchers.IO) {
+                    runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
+                    val buf = ByteArray(4096)
+                    var stunReported = false
+                    while (isActive && callActive.get()) {
+                        runCatching {
+                            val pkt = DatagramPacket(buf, buf.size)
+                            socket.receive(pkt)
+                            val len = pkt.length
+                            if (len >= 20 && !stunReported) {
+                                val stunRes = StunHelper.tryParseStunResponse(buf, len)
+                                if (stunRes != null) {
+                                    stunReported = true
+                                    onStunDiscovered?.invoke(stunRes.publicIp, stunRes.publicPort)
+                                    return@runCatching
                                 }
+                            }
+                            if (len == PUNCH_MAGIC.size && buf.copyOfRange(0, len).contentEquals(PUNCH_MAGIC)) {
+                                val sa = pkt.socketAddress as? InetSocketAddress
+                                if (sa != null) {
+                                    p2pVerifiedEndpoint = sa
+                                    p2pLastRecvAtMs = System.currentTimeMillis()
+                                    runCatching { socket.send(DatagramPacket(PUNCH_MAGIC, PUNCH_MAGIC.size, sa)) }
+                                }
+                                return@runCatching
+                            }
+                            if (len > 1 && buf[0] == 0x04.toByte()) {
+                                val sa = pkt.socketAddress as? InetSocketAddress
+                                if (sa != null) {
+                                    p2pVerifiedEndpoint = sa
+                                    p2pLastRecvAtMs = System.currentTimeMillis()
+                                }
+                                val pcmOut = ByteArray((len - 1) * 2)
+                                decodeMuLawToPcm16(buf, 1, len - 1, pcmOut)
+                                enqueuePlayout(pcmOut)
+                            } else if (len > 32) {
+                                enqueuePlayout(buf.copyOfRange(pkt.offset, pkt.offset + len))
                             }
                         }
                     }
                 }
+            }
 
-                if (socket != null) {
-                    recvJob = scope.launch(Dispatchers.IO) {
-                        val buf = ByteArray(FRAME_BYTES * 2)
-                        while (isActive && callActive.get()) {
-                            runCatching {
-                                val pkt = DatagramPacket(buf, buf.size)
-                                socket.receive(pkt)
-                                if (pkt.length > 0) {
-                                    track.write(pkt.data, pkt.offset, pkt.length)
+            // Capture & Transmit loop (Direct LAN / P2P STUN UDP first, seamlessly keeping Relay warm)
+            sendJob = scope.launch(Dispatchers.IO) {
+                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
+                val rawBuf = ByteArray(FRAME_BYTES)
+                val onlineBatchPcm = ByteArray(ONLINE_PCM_BATCH_BYTES)
+                val muLawOut = ByteArray(ONLINE_MULAW_BATCH_BYTES)
+                val udpFramedMuLaw = ByteArray(ONLINE_MULAW_BATCH_BYTES + 1).also { it[0] = 0x04 }
+                var batchOffset = 0
+                var loopCount = 0
+
+                while (isActive && callActive.get()) {
+                    val read = recorder.read(rawBuf, 0, rawBuf.size)
+                    if (read > 0 && !muted.get()) {
+                        loopCount++
+                        if (socket != null && targetLanAddr != null) {
+                            runCatching { socket.send(DatagramPacket(rawBuf, read, targetLanAddr)) }
+                        } else {
+                            // Periodic P2P punch retries if STUN endpoint provided
+                            val punchTarget = p2pPunchTarget
+                            if (socket != null && punchTarget != null && loopCount % 25 == 1 && !isUsingDirectP2p()) {
+                                runCatching { socket.send(DatagramPacket(PUNCH_MAGIC, PUNCH_MAGIC.size, punchTarget)) }
+                            }
+                            val copyLen = minOf(read, ONLINE_PCM_BATCH_BYTES - batchOffset)
+                            System.arraycopy(rawBuf, 0, onlineBatchPcm, batchOffset, copyLen)
+                            batchOffset += copyLen
+                            if (batchOffset >= ONLINE_PCM_BATCH_BYTES) {
+                                encodePcm16ToMuLaw(onlineBatchPcm, ONLINE_PCM_BATCH_BYTES, muLawOut)
+                                batchOffset = 0
+                                val verifiedUdp = p2pVerifiedEndpoint
+                                if (socket != null && verifiedUdp != null && isUsingDirectP2p()) {
+                                    System.arraycopy(muLawOut, 0, udpFramedMuLaw, 1, ONLINE_MULAW_BATCH_BYTES)
+                                    runCatching {
+                                        socket.send(DatagramPacket(udpFramedMuLaw, udpFramedMuLaw.size, verifiedUdp))
+                                    }
+                                } else {
+                                    runCatching { onSendRemoteMuLawFrame?.invoke(muLawOut, ONLINE_MULAW_BATCH_BYTES) }
                                 }
                             }
                         }
@@ -363,16 +521,25 @@ class MediaEngine(private val context: Context) {
         }
     }
 
+    private fun enqueuePlayout(pcm: ByteArray) {
+        if (!callActive.get() || pcm.isEmpty()) return
+        // Bounded 6-frame cap prevents multi-second latency backlog; drops oldest stale audio cleanly
+        while (jitterQueue.size >= 6) {
+            jitterQueue.poll()
+        }
+        jitterQueue.offer(pcm)
+    }
+
     fun feedRemoteAudioFrame(data: ByteArray, offset: Int, length: Int) {
         if (!callActive.get() || length <= 0) return
-        runCatching { audioTrack?.write(data, offset, length) }
+        enqueuePlayout(data.copyOfRange(offset, offset + length))
     }
 
     fun feedRemoteMuLawAudioFrame(data: ByteArray, offset: Int, length: Int) {
         if (!callActive.get() || length <= 0) return
         val pcmOut = ByteArray(length * 2)
         decodeMuLawToPcm16(data, offset, length, pcmOut)
-        runCatching { audioTrack?.write(pcmOut, 0, pcmOut.size) }
+        enqueuePlayout(pcmOut)
     }
 
     fun setMuted(mute: Boolean) {
@@ -402,7 +569,7 @@ class MediaEngine(private val context: Context) {
             val lo = pcm[i * 2].toInt() and 0xFF
             val hi = pcm[i * 2 + 1].toInt()
             var sample = (hi shl 8) or lo
-            var sign = (sample shr 8) and 0x80
+            val sign = (sample shr 8) and 0x80
             if (sign != 0) sample = -sample
             if (sample > 32635) sample = 32635
             sample += 0x84
@@ -453,7 +620,7 @@ class MediaEngine(private val context: Context) {
 
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, 600_000)
+                setInteger(MediaFormat.KEY_BIT_RATE, 450_000)
                 setInteger(MediaFormat.KEY_FRAME_RATE, 15)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
             }
@@ -499,12 +666,17 @@ class MediaEngine(private val context: Context) {
     fun endCall() {
         callActive.set(false)
         muted.set(false)
+        p2pPunchTarget = null
+        p2pVerifiedEndpoint = null
+        jitterQueue.clear()
         initJob?.cancel()
         sendJob?.cancel()
         recvJob?.cancel()
+        playoutJob?.cancel()
         initJob = null
         sendJob = null
         recvJob = null
+        playoutJob = null
 
         stopScreenShareHook()
 
@@ -524,6 +696,7 @@ class MediaEngine(private val context: Context) {
         audioTrack = null
 
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        abandonVoiceFocus(audioManager)
         runCatching {
             audioManager?.isMicrophoneMute = false
             audioManager?.mode = AudioManager.MODE_NORMAL
@@ -542,5 +715,6 @@ class MediaEngine(private val context: Context) {
         private const val FRAME_BYTES = 640 // 20 ms PCM16 @ 16 kHz
         private const val ONLINE_PCM_BATCH_BYTES = 1920 // 60 ms PCM16 (960 samples)
         private const val ONLINE_MULAW_BATCH_BYTES = 960 // 60 ms u-law (16.6 pkt/s, 16 KB/s)
+        private val PUNCH_MAGIC = "AM_UDP_PUNCH_V1".toByteArray(Charsets.US_ASCII)
     }
 }

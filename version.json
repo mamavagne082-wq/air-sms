@@ -1,7 +1,7 @@
 {
-  "versionCode": 330,
-  "versionName": "3.3.0",
-  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v3.3.0/app-arm64-v8a-release.apk",
-  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v3.3.0/app-armeabi-v7a-release.apk",
-  "changelog": "Two-way instant CALL_END sync & 6s CALL_PING heartbeat (no stuck calls), G.711 u-law low-traffic Online call audio + unblocked instant messaging, and WhatsApp-style Hold/Tap Voice Note recording with live progress bar & duration."
+  "versionCode": 340,
+  "versionName": "3.4.0",
+  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v3.4.0/app-arm64-v8a-release.apk",
+  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v3.4.0/app-armeabi-v7a-release.apk",
+  "changelog": "Crystal-clear Audio & Video Calls (AudioFocus + AEC/NS/AGC + bounded jitter buffer + STUN P2P hole-punch + dedicated media WSS socket), clean 'Online' call badge, camera auto-fallback, and sub-second DELIVERY_ACK messaging with 2.5s retry."
 }

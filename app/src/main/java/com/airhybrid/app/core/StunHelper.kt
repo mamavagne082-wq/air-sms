@@ -64,6 +64,29 @@ object StunHelper {
             null
         }
 
+    fun buildBindingRequest(): ByteArray {
+        val txId = ByteArray(12).apply { SecureRandom().nextBytes(this) }
+        return ByteBuffer.allocate(20).apply {
+            putShort(0x0001.toShort())
+            putShort(0x0000.toShort())
+            putInt(STUN_MAGIC_COOKIE)
+            put(txId)
+        }.array()
+    }
+
+    fun sendBindingProbeOnSocket(socket: DatagramSocket) {
+        val req = buildBindingRequest()
+        for ((host, port) in STUN_SERVERS.take(2)) {
+            runCatching {
+                val addr = InetAddress.getByName(host)
+                socket.send(DatagramPacket(req, req.size, addr, port))
+            }
+        }
+    }
+
+    fun tryParseStunResponse(data: ByteArray, length: Int, server: String = "stun"): StunEndpoint? =
+        parseBindingResponse(data, length, server)
+
     private fun probeSingleServer(host: String, port: Int, timeoutMs: Int): StunEndpoint? {
         return runCatching {
             val txId = ByteArray(12).apply { SecureRandom().nextBytes(this) }

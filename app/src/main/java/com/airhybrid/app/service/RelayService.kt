@@ -101,6 +101,7 @@ class RelayService : Service() {
     sealed class CallEvent {
         data class Ringing(val convKey: String, val callId: String, val route: RouteMode) : CallEvent()
         data class Accepted(val convKey: String, val callId: String, val route: RouteMode) : CallEvent()
+        data class P2pEndpoint(val convKey: String, val callId: String, val ip: String, val port: Int) : CallEvent()
         data class Ping(val convKey: String, val callId: String) : CallEvent()
         data class Ended(val convKey: String, val callId: String, val action: String) : CallEvent()
     }
@@ -534,10 +535,10 @@ class RelayService : Service() {
             }
         }
 
-        // 3. Re-push recent un-acknowledged SENT text messages once Online WSS is active (self-heals single ticks)
+        // 3. Re-push recent un-acknowledged SENT text messages after 2.5s once Online WSS is active (self-heals single ticks)
         if (onlineTransport.isConnected()) {
             val now = System.currentTimeMillis()
-            val unacked = store.getRecentUnackedSentTextMessages().filter { now - it.timestamp >= 3500L }
+            val unacked = store.getRecentUnackedSentTextMessages().filter { now - it.timestamp >= 2500L }
             for (msg in unacked.take(10)) {
                 val convKey = store.resolveConversationKey(msg.peerId)
                 val targetWireId = store.getPeerByAnyId(convKey)?.id ?: convKey
@@ -892,6 +893,9 @@ class RelayService : Service() {
     ) {
         val convKey = store.resolveConversationKey(peerIdOrKey)
         val sentTargets = resolveWireTargets(peerIdOrKey)
+        if (sentTargets.isNotEmpty()) {
+            if (onlineTransport.isConnected()) onlineTransport.ensureMediaConnected()
+        }
         val primaryTarget = store.getPeerByAnyId(convKey)?.id ?: sentTargets.firstOrNull() ?: peerIdOrKey
         val json = org.json.JSONObject().apply {
             put("action", action)
@@ -1582,6 +1586,11 @@ class RelayService : Service() {
 
                 when (action) {
                     "invite", "CALL_OFFER" -> {
+                        val pubIp = obj?.optString("publicIp").orEmpty()
+                        val pubPort = obj?.optInt("publicPort", 0) ?: 0
+                        if (pubIp.isNotBlank() && pubPort > 0) {
+                            _callEvents.tryEmit(CallEvent.P2pEndpoint(convKey, callId, pubIp, pubPort))
+                        }
                         val dedupKey = callId.ifBlank { "$convKey:${packet.messageId}" }
                         val now = System.currentTimeMillis()
                         val prevTs = seenCallOfferIds.putIfAbsent(dedupKey, now)
@@ -1616,12 +1625,24 @@ class RelayService : Service() {
                             callId = callId
                         )
                     }
+                    "CALL_P2P_ENDPOINT" -> {
+                        val pubIp = obj?.optString("publicIp").orEmpty()
+                        val pubPort = obj?.optInt("publicPort", 0) ?: 0
+                        if (pubIp.isNotBlank() && pubPort > 0) {
+                            _callEvents.tryEmit(CallEvent.P2pEndpoint(convKey, callId, pubIp, pubPort))
+                        }
+                    }
                     "CALL_RINGING" -> {
                         Log.d(TAG_CALL, "RINGING remote=$convKey callId=$callId route=$route")
                         _callEvents.tryEmit(CallEvent.Ringing(convKey, callId, route))
                     }
                     "accept", "CALL_ACCEPT", "CALL_ANSWER" -> {
                         Log.d(TAG_CALL, "CONNECTED remote=$convKey callId=$callId route=$route")
+                        val pubIp = obj?.optString("publicIp").orEmpty()
+                        val pubPort = obj?.optInt("publicPort", 0) ?: 0
+                        if (pubIp.isNotBlank() && pubPort > 0) {
+                            _callEvents.tryEmit(CallEvent.P2pEndpoint(convKey, callId, pubIp, pubPort))
+                        }
                         stopIncomingCallAlert()
                         _callEvents.tryEmit(CallEvent.Accepted(convKey, callId, route))
                     }
@@ -1645,6 +1666,8 @@ class RelayService : Service() {
             }
 
             PacketType.TEXT -> {
+                // High-priority instant DELIVERY_ACK before DB/notification work so sender sees ✓✓ in <1s
+                sendAckAsync(packet.senderId, packet.messageId, resolveWireTargets(convKey))
                 val text = String(decryptedBytes, Charsets.UTF_8)
                 val msg = ChatMessage(
                     id = packet.messageId,
@@ -1658,10 +1681,10 @@ class RelayService : Service() {
                     delivered = true
                 )
                 deliverIncomingMessage(msg, peer.displayTitle(), text, convKey)
-                sendAckAsync(packet.senderId, packet.messageId, resolveWireTargets(convKey))
             }
 
             PacketType.VOICE, PacketType.IMAGE, PacketType.FILE -> {
+                sendAckAsync(packet.senderId, packet.messageId, resolveWireTargets(convKey))
                 val fallbackExt = when (packet.type) {
                     PacketType.VOICE -> "voice_${packet.timestamp}.m4a"
                     PacketType.IMAGE -> "img_${packet.timestamp}.jpg"
@@ -1688,7 +1711,6 @@ class RelayService : Service() {
                     delivered = true
                 )
                 deliverIncomingMessage(msg, peer.displayTitle(), label, convKey)
-                sendAckAsync(packet.senderId, packet.messageId, resolveWireTargets(convKey))
             }
         }
     }

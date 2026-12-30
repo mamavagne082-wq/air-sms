@@ -61,12 +61,17 @@ class OnlineTransport(
 
     private val running = AtomicBoolean(false)
     private val connected = AtomicBoolean(false)
+    private val mediaConnected = AtomicBoolean(false)
     private val packetIdSeq = AtomicInteger(1)
     private val secureRandom = SecureRandom()
     private val writeBusy = AtomicBoolean(false)
+    private val mediaWriteBusy = AtomicBoolean(false)
 
     @Volatile
     private var activeBroker: String = ""
+
+    @Volatile
+    private var activeSpec: BrokerSpec = SHARED_CLUSTER[0]
 
     @Volatile
     private var activeSocket: Socket? = null
@@ -75,18 +80,29 @@ class OnlineTransport(
     private var rawOutput: BufferedOutputStream? = null
 
     @Volatile
+    private var mediaSocket: Socket? = null
+
+    @Volatile
+    private var mediaOutput: BufferedOutputStream? = null
+
+    @Volatile
     private var lastRxMs: Long = 0L
     private val writeLock = Any()
+    private val mediaWriteLock = Any()
 
     private var connectionJob: Job? = null
+    private var mediaConnectionJob: Job? = null
     private var pingJob: Job? = null
     private var scopeRef: CoroutineScope? = null
 
     private val clientId: String by lazy {
+        val uname = normalizeTarget(localUsername()).replace(Regex("[^a-z0-9._-]"), "")
         val hash = CryptoManager.sha256("amairsms:$localDeviceId".toByteArray(Charsets.UTF_8))
-            .take(8).joinToString("") { "%02x".format(it) }
-        "amairsms_$hash"
+            .take(4).joinToString("") { "%02x".format(it) }
+        if (uname.isNotEmpty()) "amair_${uname.take(12)}_$hash" else "amair_${localDeviceId.take(12).lowercase()}_$hash"
     }
+
+    private val mediaClientId: String by lazy { "${clientId}_m" }
 
     fun start(scope: CoroutineScope) {
         scopeRef = scope
@@ -95,9 +111,8 @@ class OnlineTransport(
             var backoffMs = INITIAL_BACKOFF_MS
             var primaryFailures = 0
             while (isActive && running.get()) {
-                // Strongly prefer primary EMQX cluster so Wi-Fi & mobile peers stay on the same broker;
-                // only try HiveMQ fallback after 2 consecutive primary failures.
-                val spec = if (primaryFailures < 2) SHARED_CLUSTER[0] else SHARED_CLUSTER[1]
+                // Prefer primary EMQX cluster so both peers match; fast-failover to HiveMQ after 1 failure
+                val spec = if (primaryFailures < 1) SHARED_CLUSTER[0] else SHARED_CLUSTER[1]
                 try {
                     connectWssMqttAndRead(spec)
                     primaryFailures = 0
@@ -127,6 +142,9 @@ class OnlineTransport(
                     } else {
                         sendMqttPingReq()
                     }
+                }
+                if (mediaConnected.get()) {
+                    sendMediaPingReq()
                 }
             }
         }
@@ -208,7 +226,53 @@ class OnlineTransport(
         pingJob = null
         connectionJob?.cancel()
         connectionJob = null
+        mediaConnectionJob?.cancel()
+        mediaConnectionJob = null
         closeSocket()
+        closeMediaSocket()
+    }
+
+    /** Opens a dedicated second WebSocket solely for QoS-0 voice/video frames so chat SMS & CALL_END never stall. */
+    fun ensureMediaConnected() {
+        if (!running.get() || mediaConnected.get() || mediaConnectionJob?.isActive == true) return
+        val scope = scopeRef ?: return
+        mediaConnectionJob = scope.launch(Dispatchers.IO) {
+            val spec = activeSpec
+            try {
+                val rawSock = SSLSocketFactory.getDefault().createSocket()
+                rawSock.connect(InetSocketAddress(spec.host, spec.port), CONNECT_TIMEOUT_MS)
+                rawSock.tcpNoDelay = true
+                rawSock.soTimeout = READ_TIMEOUT_MS
+                if (rawSock is SSLSocket) {
+                    runCatching {
+                        val params = rawSock.sslParameters
+                        params.serverNames = listOf(SNIHostName(spec.host))
+                        rawSock.sslParameters = params
+                    }
+                    rawSock.startHandshake()
+                }
+                val out = BufferedOutputStream(rawSock.getOutputStream(), 16 * 1024)
+                val rawIn = BufferedInputStream(rawSock.getInputStream(), 16 * 1024)
+                performWebSocketUpgrade(rawIn, out, spec)
+                val wsIn = DataInputStream(rawIn)
+                val rxBuf = ByteArrayOutputStream(4096)
+
+                mediaSocket = rawSock
+                mediaOutput = out
+                sendMqttConnectTo(out, mediaClientId, cleanSession = true, lock = mediaWriteLock)
+                val connack = readNextMqttPacketFromWs(wsIn, out, rxBuf, mediaWriteLock)
+                if (connack?.type == TYPE_CONNACK && connack.payload.size >= 2 && connack.payload[1].toInt() == 0) {
+                    mediaConnected.set(true)
+                    // Drain server PINGRESPs until call closes socket
+                    while (running.get() && mediaConnected.get() && !rawSock.isClosed) {
+                        readNextMqttPacketFromWs(wsIn, out, rxBuf, mediaWriteLock) ?: break
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                closeMediaSocket()
+            }
+        }
     }
 
     fun isConnected(): Boolean = connected.get()
@@ -290,12 +354,29 @@ class OnlineTransport(
 
     fun sendCallMedia(targetIds: List<String>, payload: ByteArray): Boolean {
         if (!connected.get() || payload.isEmpty()) return false
-        // Never let QoS-0 audio/video frames stall TEXT or CALL_END packets waiting on writeLock
-        if (writeBusy.get()) return false
+        val isVideo = payload[0].toInt() == 0x02
         val preferredTarget = targetIds.asSequence()
             .map { normalizeTarget(it) }
             .firstOrNull { it.isNotEmpty() && it != "*" }
             ?: return false
+
+        // Prefer dedicated media socket so chat SMS & CALL_END NEVER contend with live video/audio
+        val mOut = if (mediaConnected.get()) mediaOutput else null
+        if (mOut != null) {
+            if (isVideo && mediaWriteBusy.get()) return false
+            return publishMqttTo(
+                out = mOut,
+                lock = mediaWriteLock,
+                busyFlag = mediaWriteBusy,
+                topic = "$TOPIC_MEDIA_PREFIX$preferredTarget",
+                payload = payload,
+                qos = 0,
+                retain = false,
+                onFail = { closeMediaSocket() }
+            )
+        }
+        ensureMediaConnected()
+        if (isVideo && writeBusy.get()) return false
         return publishMqtt("$TOPIC_MEDIA_PREFIX$preferredTarget", payload, qos = 0)
     }
 
@@ -324,8 +405,9 @@ class OnlineTransport(
 
         activeSocket = rawSocket
         rawOutput = out
+        activeSpec = spec
 
-        sendMqttConnect(out)
+        sendMqttConnectTo(out, clientId, cleanSession = false, lock = writeLock)
 
         val connack = readNextMqttPacketFromWs(wsIn, out, rxBuffer)
             ?: throw IllegalStateException("No MQTT CONNACK over WSS from ${spec.host}")
@@ -402,7 +484,8 @@ class OnlineTransport(
     private fun readNextMqttPacketFromWs(
         wsIn: DataInputStream,
         out: BufferedOutputStream,
-        rxBuffer: ByteArrayOutputStream
+        rxBuffer: ByteArrayOutputStream,
+        lock: Any = writeLock
     ): MqttPacket? {
         while (true) {
             val existing = rxBuffer.toByteArray()
@@ -453,7 +536,7 @@ class OnlineTransport(
                 WS_OPCODE_CLOSE -> return null
                 WS_OPCODE_PING -> {
                     lastRxMs = System.currentTimeMillis()
-                    writeWsFrame(out, WS_OPCODE_PONG, framePayload)
+                    writeWsFrame(out, WS_OPCODE_PONG, framePayload, lock)
                 }
                 WS_OPCODE_PONG -> lastRxMs = System.currentTimeMillis()
                 WS_OPCODE_CONT, WS_OPCODE_TEXT, WS_OPCODE_BINARY -> {
@@ -595,21 +678,26 @@ class OnlineTransport(
         }
     }
 
-    private fun sendMqttConnect(out: BufferedOutputStream) {
+    private fun sendMqttConnectTo(
+        out: BufferedOutputStream,
+        cid: String,
+        cleanSession: Boolean,
+        lock: Any
+    ) {
         val varAndPayload = ByteArrayOutputStream()
         writeUtf8(varAndPayload, "MQTT")
         varAndPayload.write(0x04) // MQTT 3.1.1
-        varAndPayload.write(0x00) // cleanSession = false (keeps queued QoS 1 packets offline)
+        varAndPayload.write(if (cleanSession) 0x02 else 0x00)
         varAndPayload.write((KEEP_ALIVE_SEC shr 8) and 0xFF)
         varAndPayload.write(KEEP_ALIVE_SEC and 0xFF)
-        writeUtf8(varAndPayload, clientId)
+        writeUtf8(varAndPayload, cid)
 
         val body = varAndPayload.toByteArray()
         val mqttFrame = ByteArrayOutputStream(body.size + 4)
         mqttFrame.write(TYPE_CONNECT shl 4)
         writeVarInt(mqttFrame, body.size)
         mqttFrame.write(body)
-        writeWsFrame(out, WS_OPCODE_BINARY, mqttFrame.toByteArray())
+        writeWsFrame(out, WS_OPCODE_BINARY, mqttFrame.toByteArray(), lock)
     }
 
     private fun sendMqttSubscribe(topics: List<Pair<String, Int>>) {
@@ -632,6 +720,19 @@ class OnlineTransport(
 
     private fun publishMqtt(topic: String, payload: ByteArray, qos: Int, retain: Boolean = false): Boolean {
         val out = rawOutput ?: return false
+        return publishMqttTo(out, writeLock, writeBusy, topic, payload, qos, retain) { closeSocket() }
+    }
+
+    private fun publishMqttTo(
+        out: BufferedOutputStream,
+        lock: Any,
+        busyFlag: AtomicBoolean,
+        topic: String,
+        payload: ByteArray,
+        qos: Int,
+        retain: Boolean,
+        onFail: () -> Unit
+    ): Boolean {
         val body = ByteArrayOutputStream(topic.length + 8 + payload.size)
         writeUtf8(body, topic)
         if (qos > 0) {
@@ -647,10 +748,10 @@ class OnlineTransport(
         writeVarInt(mqttFrame, full.size)
         mqttFrame.write(full)
         return try {
-            writeWsFrame(out, WS_OPCODE_BINARY, mqttFrame.toByteArray())
+            writeWsFrame(out, WS_OPCODE_BINARY, mqttFrame.toByteArray(), lock, busyFlag)
             true
         } catch (_: Exception) {
-            closeSocket()
+            onFail()
             false
         }
     }
@@ -671,7 +772,23 @@ class OnlineTransport(
         }
     }
 
-    private fun writeWsFrame(out: BufferedOutputStream, opcode: Int, payload: ByteArray) {
+    private fun sendMediaPingReq() {
+        val out = mediaOutput ?: return
+        try {
+            val pkt = byteArrayOf((TYPE_PINGREQ shl 4).toByte(), 0)
+            writeWsFrame(out, WS_OPCODE_BINARY, pkt, mediaWriteLock, mediaWriteBusy)
+        } catch (_: Exception) {
+            closeMediaSocket()
+        }
+    }
+
+    private fun writeWsFrame(
+        out: BufferedOutputStream,
+        opcode: Int,
+        payload: ByteArray,
+        lock: Any = writeLock,
+        busyFlag: AtomicBoolean = writeBusy
+    ) {
         val mask = ByteArray(4).also { secureRandom.nextBytes(it) }
         val len = payload.size
         val header = ByteArrayOutputStream(14)
@@ -698,14 +815,14 @@ class OnlineTransport(
             maskedPayload[i] = (payload[i].toInt() xor (mask[i and 3].toInt() and 0xFF)).toByte()
         }
 
-        synchronized(writeLock) {
-            writeBusy.set(true)
+        synchronized(lock) {
+            busyFlag.set(true)
             try {
                 out.write(header.toByteArray())
                 if (len > 0) out.write(maskedPayload)
                 out.flush()
             } finally {
-                writeBusy.set(false)
+                busyFlag.set(false)
             }
         }
     }
@@ -746,6 +863,16 @@ class OnlineTransport(
         activeSocket = null
     }
 
+    private fun closeMediaSocket() {
+        mediaConnected.set(false)
+        mediaOutput = null
+        try {
+            mediaSocket?.close()
+        } catch (_: Exception) {
+        }
+        mediaSocket = null
+    }
+
     companion object {
         private const val TAG = "OnlineTransport"
         private const val TOPIC_USER_PREFIX = "amairsms/v1/user/"
@@ -767,13 +894,13 @@ class OnlineTransport(
             BrokerSpec("broker.hivemq.com", 8884, true, "/mqtt")
         )
 
-        private const val CONNECT_TIMEOUT_MS = 5000
-        private const val READ_TIMEOUT_MS = 40_000
-        private const val DEAD_SOCKET_MS = 32_000L
-        private const val KEEP_ALIVE_SEC = 30
-        private const val INITIAL_BACKOFF_MS = 400L
-        private const val MAX_BACKOFF_MS = 8_000L
-        private const val PING_INTERVAL_MS = 15_000L
+        private const val CONNECT_TIMEOUT_MS = 2500
+        private const val READ_TIMEOUT_MS = 35_000
+        private const val DEAD_SOCKET_MS = 30_000L
+        private const val KEEP_ALIVE_SEC = 15
+        private const val INITIAL_BACKOFF_MS = 350L
+        private const val MAX_BACKOFF_MS = 6_000L
+        private const val PING_INTERVAL_MS = 12_000L
         private const val MAX_FRAME_BYTES = 16 * 1024 * 1024
 
         private const val WS_OPCODE_CONT = 0x0
