@@ -35,65 +35,7 @@ class ChatBackupActivity : AppCompatActivity() {
     private lateinit var switchWifiOnly: SwitchCompat
 
     private var pendingDriveAction: String = "backup" // "backup", "restore", or "link"
-
-    private val driveConsentLauncher: ActivityResultLauncher<Intent> =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
-            val pickedEmail = res.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME).orEmpty().trim()
-            if (pickedEmail.contains("@")) {
-                store.driveAccountEmail = pickedEmail
-                renderSummary()
-            }
-            if (res.resultCode == Activity.RESULT_OK) {
-                if (pickedEmail.isEmpty()) {
-                    runCatching {
-                        val acct = GoogleSignIn.getSignedInAccountFromIntent(res.data).getResult(ApiException::class.java)
-                        acct?.email?.takeIf { it.contains("@") }?.let { store.driveAccountEmail = it }
-                    }
-                }
-                store.driveBackupConnected = true
-                renderSummary()
-                when (pendingDriveAction) {
-                    "restore" -> runGoogleDriveRestore()
-                    "backup" -> startBackupCoroutine()
-                    else -> Toast.makeText(
-                        this,
-                        "Linked ${store.driveAccountEmail}. Tap Back Up Now to save chats.",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-                return@registerForActivityResult
-            }
-
-            pbProgress.visibility = View.GONE
-            btnBackUpNow.isEnabled = true
-
-            // Diagnose exact Sign-In error code if returned by GoogleSignInClient
-            val signInErrorMsg = try {
-                val task = res.data?.let { GoogleSignIn.getSignedInAccountFromIntent(it) }
-                task?.getResult(ApiException::class.java)
-                null
-            } catch (e: ApiException) {
-                DriveBackupManager.describeSignInStatusCode(e.statusCode)
-            } catch (_: Exception) {
-                null
-            }
-
-            val msg = signInErrorMsg
-                ?: "Google Drive authorization was cancelled. Try selecting your phone's Google Account or use Local Backup (.ambak)."
-            AlertDialog.Builder(this)
-                .setTitle("Google Drive Authorization")
-                .setMessage(msg)
-                .setPositiveButton("Select Google Account") { _, _ ->
-                    driveConsentLauncher.launch(
-                        DriveBackupManager.createChooseGoogleAccountIntent(store.driveAccountEmail)
-                    )
-                }
-                .setNeutralButton("Use Local .ambak") { _, _ ->
-                    exportLocalLauncher.launch("am_air_sms_backup.ambak")
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
-        }
+    private lateinit var driveConsentLauncher: ActivityResultLauncher<Intent>
 
     private val exportLocalLauncher =
         registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
@@ -131,6 +73,63 @@ class ChatBackupActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        driveConsentLauncher =
+            registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+                val pickedEmail = res.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME).orEmpty().trim()
+                if (pickedEmail.contains("@")) {
+                    store.driveAccountEmail = pickedEmail
+                    renderSummary()
+                }
+                if (res.resultCode == Activity.RESULT_OK) {
+                    if (pickedEmail.isEmpty()) {
+                        runCatching {
+                            val acct = GoogleSignIn.getSignedInAccountFromIntent(res.data).getResult(ApiException::class.java)
+                            acct?.email?.takeIf { it.contains("@") }?.let { store.driveAccountEmail = it }
+                        }
+                    }
+                    store.driveBackupConnected = true
+                    renderSummary()
+                    when (pendingDriveAction) {
+                        "restore" -> runGoogleDriveRestore()
+                        "backup" -> startBackupCoroutine()
+                        else -> Toast.makeText(
+                            this,
+                            "Linked ${store.driveAccountEmail}. Tap Back Up Now to save chats.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    return@registerForActivityResult
+                }
+
+                pbProgress.visibility = View.GONE
+                btnBackUpNow.isEnabled = true
+
+                val signInErrorMsg = try {
+                    val task = res.data?.let { GoogleSignIn.getSignedInAccountFromIntent(it) }
+                    task?.getResult(ApiException::class.java)
+                    null
+                } catch (e: ApiException) {
+                    DriveBackupManager.describeSignInStatusCode(e.statusCode)
+                } catch (_: Exception) {
+                    null
+                }
+
+                val msg = signInErrorMsg
+                    ?: "Google Drive authorization was cancelled. Try selecting your phone's Google Account or use Local Backup (.ambak)."
+                AlertDialog.Builder(this)
+                    .setTitle("Google Drive Authorization")
+                    .setMessage(msg)
+                    .setPositiveButton("Select Google Account") { _, _ ->
+                        driveConsentLauncher.launch(
+                            DriveBackupManager.createChooseGoogleAccountIntent(store.driveAccountEmail)
+                        )
+                    }
+                    .setNeutralButton("Use Local .ambak") { _, _ ->
+                        exportLocalLauncher.launch("am_air_sms_backup.ambak")
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
         setContentView(R.layout.activity_chat_backup)
         store = AppStore.getInstance(this)
 
