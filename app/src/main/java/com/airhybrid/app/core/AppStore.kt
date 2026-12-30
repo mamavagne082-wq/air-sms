@@ -363,6 +363,12 @@ class AppStore private constructor(context: Context) {
             prefs.edit().putBoolean(KEY_BACKUP_PROMPT_SHOWN, value).apply()
         }
 
+    var offlineModeEnabled: Boolean
+        get() = prefs.getBoolean(KEY_OFFLINE_MODE_ENABLED, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_OFFLINE_MODE_ENABLED, value).apply()
+        }
+
     @Synchronized
     fun exportBackupJson(): JSONObject {
         val now = System.currentTimeMillis()
@@ -2106,6 +2112,7 @@ class AppStore private constructor(context: Context) {
         private const val KEY_DRIVE_BACKUP_CONNECTED = "drive_backup_connected"
         private const val KEY_DRIVE_ACCOUNT_EMAIL = "drive_account_email"
         private const val KEY_BACKUP_PROMPT_SHOWN = "backup_prompt_shown"
+        private const val KEY_OFFLINE_MODE_ENABLED = "offline_mode_enabled"
         const val SAVED_MESSAGES_KEY = "saved_messages"
         const val OWNER_USER_ID = "985487"
         const val OWNER_USERNAME = "alaminislam3829"

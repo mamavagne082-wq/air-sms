@@ -29,8 +29,11 @@ import com.airhybrid.app.core.StunHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.sin
 import java.io.File
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -205,6 +208,11 @@ class MediaEngine(private val context: Context) {
     }
 
     // --- Crystal-Clear VoIP Audio Call Engine (AudioFocus + AEC/NS + Jitter Buffer + P2P STUN Punch) ---
+    private val ringbackActive = AtomicBoolean(false)
+    private var ringbackJob: Job? = null
+    @Volatile
+    private var ringbackTrack: AudioTrack? = null
+
     private val callActive = AtomicBoolean(false)
     private val muted = AtomicBoolean(false)
     private var initJob: Job? = null
@@ -336,6 +344,130 @@ class MediaEngine(private val context: Context) {
         }
     }
 
+    /**
+     * Plays a soft, looping WhatsApp / Instagram style double-chime ringback tone ("kung... kung...")
+     * while an outgoing call is Calling/Ringing, routed cleanly to earpiece or speakerphone.
+     */
+    fun startRingbackTone(scope: CoroutineScope, speakerOn: Boolean = false) {
+        if (callActive.get()) return
+        if (!ringbackActive.compareAndSet(false, true)) return
+
+        ringbackJob = scope.launch(Dispatchers.IO) {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            requestVoiceFocus(am)
+            runCatching {
+                am?.mode = AudioManager.MODE_IN_COMMUNICATION
+                am?.isMicrophoneMute = false
+                @Suppress("DEPRECATION")
+                am?.isSpeakerphoneOn = speakerOn
+            }
+
+            // Build one 2.7s cycle: pulse1 (320ms) + gap (160ms) + pulse2 (320ms) + pause (1900ms)
+            val sr = AUDIO_SAMPLE_RATE
+            val chunkSamples = sr / 25 // 40ms chunks -> instant interruptibility
+            val p1Samples = (sr * 0.32).toInt()
+            val gapSamples = (sr * 0.16).toInt()
+            val p2Samples = (sr * 0.32).toInt()
+            val pauseSamples = (sr * 1.90).toInt()
+            val fadeSamples = (sr * 0.025).toInt()
+
+            fun buildPulsePcm(samples: Int): ByteArray {
+                val out = ByteArray(samples * 2)
+                for (i in 0 until samples) {
+                    val env = when {
+                        i < fadeSamples -> 0.5 * (1.0 - kotlin.math.cos(PI * i / fadeSamples))
+                        i > samples - fadeSamples -> 0.5 * (1.0 - kotlin.math.cos(PI * (samples - i) / fadeSamples))
+                        else -> 1.0
+                    }
+                    val t = i.toDouble() / sr
+                    val wave = 0.55 * sin(2.0 * PI * 425.0 * t) + 0.45 * sin(2.0 * PI * 480.0 * t)
+                    val s = (wave * env * 4600.0).toInt().coerceIn(-32767, 32767)
+                    out[i * 2] = (s and 0xFF).toByte()
+                    out[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
+                }
+                return out
+            }
+
+            val pulse1 = buildPulsePcm(p1Samples)
+            val gapBuf = ByteArray(gapSamples * 2)
+            val pulse2 = buildPulsePcm(p2Samples)
+            val cyclePcm = pulse1 + gapBuf + pulse2
+
+            val minBuf = AudioTrack.getMinBufferSize(
+                sr,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(chunkSamples * 2 * 4)
+
+            val track = runCatching {
+                AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sr)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(minBuf)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+            }.getOrNull()
+
+            if (track == null || track.state != AudioTrack.STATE_INITIALIZED || !ringbackActive.get() || callActive.get()) {
+                runCatching { track?.release() }
+                ringbackActive.set(false)
+                return@launch
+            }
+            ringbackTrack = track
+            runCatching { track.play() }
+
+            val chunkBytes = chunkSamples * 2
+            val pauseDurationMs = (pauseSamples * 1000L) / sr
+            try {
+                while (isActive && ringbackActive.get() && !callActive.get()) {
+                    var offset = 0
+                    while (isActive && ringbackActive.get() && !callActive.get() && offset < cyclePcm.size) {
+                        val len = minOf(chunkBytes, cyclePcm.size - offset)
+                        val written = runCatching { track.write(cyclePcm, offset, len) }.getOrDefault(-1)
+                        if (written <= 0) break
+                        offset += written
+                    }
+                    var waited = 0L
+                    while (isActive && ringbackActive.get() && !callActive.get() && waited < pauseDurationMs) {
+                        delay(80L)
+                        waited += 80L
+                    }
+                }
+            } finally {
+                runCatching { track.pause() }
+                runCatching { track.flush() }
+                runCatching { track.stop() }
+                runCatching { track.release() }
+                if (ringbackTrack === track) ringbackTrack = null
+            }
+        }
+    }
+
+    fun stopRingbackTone() {
+        ringbackActive.set(false)
+        ringbackJob?.cancel()
+        ringbackJob = null
+        val t = ringbackTrack
+        ringbackTrack = null
+        if (t != null) {
+            runCatching { t.pause() }
+            runCatching { t.flush() }
+            runCatching { t.stop() }
+            runCatching { t.release() }
+        }
+    }
+
     @SuppressLint("MissingPermission")
     fun startAudioCall(
         scope: CoroutineScope,
@@ -345,6 +477,8 @@ class MediaEngine(private val context: Context) {
         onSendRemoteMuLawFrame: ((ByteArray, Int) -> Unit)? = null
     ) {
         if (!callActive.compareAndSet(false, true)) return
+        // Ensure ringback AudioTrack is stopped and released BEFORE opening call AudioTrack (MIUI fix)
+        stopRingbackTone()
         jitterQueue.clear()
 
         initJob = scope.launch(Dispatchers.IO) {
@@ -664,6 +798,7 @@ class MediaEngine(private val context: Context) {
     }
 
     fun endCall() {
+        stopRingbackTone()
         callActive.set(false)
         muted.set(false)
         p2pPunchTarget = null

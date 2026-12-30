@@ -28,6 +28,7 @@ class AutoRoutingEngine(
     private val localUserId: () -> String = { "" },
     private val localPublicKey: String,
     private val networkMonitor: NetworkMonitor,
+    private val offlineModeEnabled: () -> Boolean = { false },
     private val onlineTransport: OnlineTransport,
     private val lanTransport: LanTransport,
     private val nearbyMeshTransport: NearbyMeshTransport,
@@ -64,9 +65,10 @@ class AutoRoutingEngine(
     fun computeBestRoute(targetPeerId: String? = null): RouteMode {
         return when {
             networkMonitor.hasInternet() -> RouteMode.ONLINE
-            networkMonitor.isConnectedToWifiRouter() &&
+            offlineModeEnabled() && networkMonitor.isConnectedToWifiRouter() &&
                 (targetPeerId == null || lanTransport.isPeerReachable(targetPeerId)) -> RouteMode.LAN
-            else -> RouteMode.MESH
+            offlineModeEnabled() -> RouteMode.MESH
+            else -> RouteMode.ONLINE
         }
     }
 
@@ -242,13 +244,13 @@ class AutoRoutingEngine(
             } else {
                 runCatching { onlineTransport.sendHttpFallbackOnly(packet, onlineTargets) }.getOrDefault(false)
             }
-            if (!ok) {
-                // Only touch offline transports if Online send actually failed
+            if (!ok && offlineModeEnabled()) {
+                // Only touch offline transports if Online send failed AND manual Offline Mode is enabled
                 if (networkMonitor.isConnectedToWifiRouter()) runCatching { lanTransport.send(packet) }
                 if (nearbyMeshTransport.hasConnectedPeers()) runCatching { nearbyMeshTransport.sendPacket(packet) }
                 runCatching { meshTransport.broadcastEncryptedPacket(packet) }
             }
-        } else {
+        } else if (offlineModeEnabled()) {
             if (networkMonitor.isConnectedToWifiRouter()) {
                 runCatching { lanTransport.send(packet) }
             }
@@ -308,6 +310,7 @@ class AutoRoutingEngine(
                 }
             }
         }
+        if (!offlineModeEnabled()) return@withContext false
         var sent = false
         if (networkMonitor.isConnectedToWifiRouter()) {
             sent = runCatching { lanTransport.forwardEncryptedPacket(packet); true }.getOrDefault(false) || sent
@@ -346,8 +349,8 @@ class AutoRoutingEngine(
                 }
             }
 
-            // 2. Local Router / Sub-line LAN ONLY when Internet is absent or Online relay truly failed
-            if (!sent && networkMonitor.isConnectedToWifiRouter()) {
+            // 2. Local Router / Sub-line LAN ONLY when Offline Mode enabled and Internet absent/failed
+            if (!sent && offlineModeEnabled() && networkMonitor.isConnectedToWifiRouter()) {
                 val ok = runCatching { lanTransport.send(packet) }.getOrDefault(false)
                 if (ok) {
                     sent = true
@@ -356,7 +359,7 @@ class AutoRoutingEngine(
             }
 
             // 3. Google Nearby Connections API (P2P_CLUSTER)
-            if (!sent && nearbyMeshTransport.hasConnectedPeers()) {
+            if (!sent && offlineModeEnabled() && nearbyMeshTransport.hasConnectedPeers()) {
                 val ok = runCatching { nearbyMeshTransport.sendPacket(packet) }.getOrDefault(false)
                 if (ok) {
                     sent = true
@@ -365,10 +368,13 @@ class AutoRoutingEngine(
             }
 
             // 4. Legacy Wi-Fi Direct / BLE / Bluetooth Classic RFCOMM fallback
-            if (!sent) {
+            if (!sent && offlineModeEnabled()) {
                 val ok = runCatching { meshTransport.broadcastEncryptedPacket(packet) }.getOrDefault(false)
                 sent = ok
                 mode = RouteMode.MESH
+            }
+            if (!sent && !offlineModeEnabled()) {
+                mode = RouteMode.ONLINE
             }
 
         // Store compact SMS / ACK / Voice / Location / Contact / SOS in DTN buffer.
@@ -450,10 +456,10 @@ class AutoRoutingEngine(
                 }.getOrDefault(false)
             }
         }
-        if (!sent && networkMonitor.isConnectedToWifiRouter() && lanTransport.isPeerReachable(receiverId)) {
+        if (!sent && offlineModeEnabled() && networkMonitor.isConnectedToWifiRouter() && lanTransport.isPeerReachable(receiverId)) {
             sent = runCatching { lanTransport.send(packet) }.getOrDefault(false)
         }
-        if (!sent && nearbyMeshTransport.hasConnectedPeers()) {
+        if (!sent && offlineModeEnabled() && nearbyMeshTransport.hasConnectedPeers()) {
             sent = runCatching { nearbyMeshTransport.sendPacket(packet) }.getOrDefault(false)
         }
         sent

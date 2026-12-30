@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
+import android.media.MediaPlayer
 import android.media.Ringtone
 import android.media.RingtoneManager
 import android.os.Binder
@@ -92,6 +93,7 @@ class RelayService : Service() {
     private val ephemeralRelayCache = ConcurrentHashMap<String, RelayEntry>()
     private var relayWakeLock: PowerManager.WakeLock? = null
     private var incomingRingtone: Ringtone? = null
+    private var incomingMediaPlayer: MediaPlayer? = null
     private var incomingVibrator: Vibrator? = null
     private var incomingRingTimeoutJob: Job? = null
     private val seenCallOfferIds = ConcurrentHashMap<String, Long>()
@@ -277,6 +279,7 @@ class RelayService : Service() {
             localUserId = { store.userId },
             localPublicKey = store.publicKeyBase64,
             networkMonitor = networkMonitor,
+            offlineModeEnabled = { store.offlineModeEnabled },
             onlineTransport = onlineTransport,
             lanTransport = lanTransport,
             nearbyMeshTransport = nearbyMeshTransport,
@@ -373,16 +376,22 @@ class RelayService : Service() {
         started = true
         networkMonitor.start()
         onlineTransport.start(serviceScope)
-        lanTransport.start(serviceScope)
-        nearbyMeshTransport.start()
-        meshTransport.start(serviceScope)
+        if (store.offlineModeEnabled) {
+            lanTransport.start(serviceScope)
+            nearbyMeshTransport.start()
+            meshTransport.start(serviceScope)
+        } else {
+            lanTransport.stop()
+            nearbyMeshTransport.stop()
+            meshTransport.stop()
+        }
 
         // React automatically to network changes (zero user intervention) + instant flush
         serviceScope.launch {
             networkMonitor.state.collect { snap ->
                 routingEngine.refreshRoute()
                 if (snap.hasValidatedInternet) onlineTransport.triggerReconnect()
-                if (snap.isConnectedToWifi) lanTransport.triggerDiscovery()
+                if (store.offlineModeEnabled && snap.isConnectedToWifi) lanTransport.triggerDiscovery()
                 flushPendingAndDtnQueue()
             }
         }
@@ -408,11 +417,13 @@ class RelayService : Service() {
                     if (networkMonitor.hasInternet() && !onlineTransport.isConnected()) {
                         onlineTransport.triggerReconnect()
                     }
-                    lanTransport.triggerDiscovery()
-                    if (!nearbyMeshTransport.hasConnectedPeers()) {
-                        nearbyMeshTransport.restartDiscovery()
+                    if (store.offlineModeEnabled) {
+                        lanTransport.triggerDiscovery()
+                        if (!nearbyMeshTransport.hasConnectedPeers()) {
+                            nearbyMeshTransport.restartDiscovery()
+                        }
+                        meshTransport.triggerManualDiscovery()
                     }
-                    meshTransport.triggerManualDiscovery()
                 }
             }
         }
@@ -432,12 +443,29 @@ class RelayService : Service() {
         }
     }
 
-    fun triggerFindNearby() {
-        lanTransport.triggerDiscovery()
-        if (!nearbyMeshTransport.hasConnectedPeers()) {
-            nearbyMeshTransport.restartDiscovery()
+    fun setOfflineModeEnabled(enabled: Boolean) {
+        store.offlineModeEnabled = enabled
+        if (enabled) {
+            lanTransport.start(serviceScope)
+            nearbyMeshTransport.start()
+            meshTransport.start(serviceScope)
+            triggerFindNearby()
+        } else {
+            lanTransport.stop()
+            nearbyMeshTransport.stop()
+            meshTransport.stop()
         }
-        meshTransport.triggerManualDiscovery()
+        routingEngine.refreshRoute()
+    }
+
+    fun triggerFindNearby() {
+        if (store.offlineModeEnabled) {
+            lanTransport.triggerDiscovery()
+            if (!nearbyMeshTransport.hasConnectedPeers()) {
+                nearbyMeshTransport.restartDiscovery()
+            }
+            meshTransport.triggerManualDiscovery()
+        }
         serviceScope.launch { flushPendingAndDtnQueue() }
     }
 
@@ -1617,12 +1645,14 @@ class RelayService : Service() {
                         serviceScope.launch {
                             sendCallControlAllTransports(convKey, "CALL_RINGING", isVideo, callId)
                         }
+                        val latestPeer = store.getPeerByAnyId(convKey) ?: peer
                         showIncomingCallFullScreenNotification(
                             wirePeerId = packet.senderId,
                             convKey = convKey,
-                            peerName = peer.displayTitle(),
+                            peerName = latestPeer.displayTitle(),
                             isVideo = isVideo,
-                            callId = callId
+                            callId = callId,
+                            avatarPath = latestPeer.avatarPath
                         )
                     }
                     "CALL_P2P_ENDPOINT" -> {
@@ -1768,13 +1798,15 @@ class RelayService : Service() {
                 if (networkMonitor.hasInternet()) {
                     onlineTransport.send(packet)
                 }
-                if (networkMonitor.isConnectedToWifiRouter()) {
-                    lanTransport.forwardEncryptedPacket(packet)
+                if (store.offlineModeEnabled) {
+                    if (networkMonitor.isConnectedToWifiRouter()) {
+                        lanTransport.forwardEncryptedPacket(packet)
+                    }
+                    if (nearbyMeshTransport.hasConnectedPeers()) {
+                        nearbyMeshTransport.sendPacket(packet)
+                    }
+                    meshTransport.broadcastEncryptedPacket(packet)
                 }
-                if (nearbyMeshTransport.hasConnectedPeers()) {
-                    nearbyMeshTransport.sendPacket(packet)
-                }
-                meshTransport.broadcastEncryptedPacket(packet)
             } finally {
                 // Immediately delete relayed packet from cache once forwarded
                 ephemeralRelayCache.remove(packet.messageId)
@@ -1923,7 +1955,8 @@ class RelayService : Service() {
         convKey: String,
         peerName: String,
         isVideo: Boolean,
-        callId: String = ""
+        callId: String = "",
+        avatarPath: String = ""
     ) {
         stopIncomingCallAlert()
         val callIntent = Intent(this, CallActivity::class.java).apply {
@@ -1931,6 +1964,7 @@ class RelayService : Service() {
             putExtra(CallActivity.EXTRA_CONV_KEY, convKey)
             putExtra(CallActivity.EXTRA_CALL_ID, callId)
             putExtra(CallActivity.EXTRA_PEER_NAME, peerName)
+            putExtra(CallActivity.EXTRA_PEER_AVATAR_PATH, avatarPath)
             putExtra(CallActivity.EXTRA_IS_VIDEO, isVideo)
             putExtra(CallActivity.EXTRA_IS_INCOMING, true)
             putExtra(CallActivity.EXTRA_AUTO_ANSWER, false)
@@ -1952,6 +1986,7 @@ class RelayService : Service() {
                 putExtra(CallActivity.EXTRA_CONV_KEY, convKey)
                 putExtra(CallActivity.EXTRA_CALL_ID, callId)
                 putExtra(CallActivity.EXTRA_PEER_NAME, peerName)
+                putExtra(CallActivity.EXTRA_PEER_AVATAR_PATH, avatarPath)
                 putExtra(CallActivity.EXTRA_IS_VIDEO, isVideo)
             },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
@@ -2004,11 +2039,39 @@ class RelayService : Service() {
 
     @Suppress("DEPRECATION")
     private fun startIncomingCallAlert() {
-        runCatching {
-            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-            val rt = RingtoneManager.getRingtone(applicationContext, uri)
-            incomingRingtone = rt
-            rt?.play()
+        val callAttrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+
+        var ringStarted = false
+        if (uri != null) {
+            runCatching {
+                val rt = RingtoneManager.getRingtone(applicationContext, uri)
+                if (rt != null) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        rt.audioAttributes = callAttrs
+                        rt.isLooping = true
+                    }
+                    rt.play()
+                    incomingRingtone = rt
+                    ringStarted = true
+                }
+            }
+            if (!ringStarted) {
+                runCatching {
+                    val mp = MediaPlayer().apply {
+                        setAudioAttributes(callAttrs)
+                        setDataSource(applicationContext, uri)
+                        isLooping = true
+                        prepare()
+                        start()
+                    }
+                    incomingMediaPlayer = mp
+                }
+            }
         }
         runCatching {
             val vib = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -2019,7 +2082,7 @@ class RelayService : Service() {
             incomingVibrator = vib
             val pattern = longArrayOf(0, 700, 600)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vib?.vibrate(VibrationEffect.createWaveform(pattern, 0))
+                vib?.vibrate(VibrationEffect.createWaveform(pattern, 0), callAttrs)
             } else {
                 vib?.vibrate(pattern, 0)
             }
@@ -2031,6 +2094,9 @@ class RelayService : Service() {
         incomingRingTimeoutJob = null
         runCatching { incomingRingtone?.stop() }
         incomingRingtone = null
+        runCatching { incomingMediaPlayer?.stop() }
+        runCatching { incomingMediaPlayer?.release() }
+        incomingMediaPlayer = null
         runCatching { incomingVibrator?.cancel() }
         incomingVibrator = null
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager

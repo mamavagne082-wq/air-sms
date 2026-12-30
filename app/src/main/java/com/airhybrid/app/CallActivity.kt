@@ -39,6 +39,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.airhybrid.app.core.AppStore
+import com.airhybrid.app.core.ImageCacheHelper
 import com.airhybrid.app.core.RouteMode
 import com.airhybrid.app.core.StunHelper
 import com.airhybrid.app.media.MediaEngine
@@ -106,6 +107,7 @@ class CallActivity : AppCompatActivity() {
     @Volatile
     private var lastRemoteActivityMs = System.currentTimeMillis()
     private var routeBadgeLabel = "Online"
+    private var peerAvatarPath = ""
     private var isSwappedLocalMain = false
     private var overlaysBroughtToFront = false
     private val decodingVideoFrame = AtomicBoolean(false)
@@ -117,6 +119,8 @@ class CallActivity : AppCompatActivity() {
     private lateinit var layoutActiveControls: View
     private lateinit var ivRemoteVideo: ImageView
     private lateinit var ivPipRemoteVideo: ImageView
+    private lateinit var tvAvatarLarge: TextView
+    private lateinit var ivAvatarLarge: ImageView
     private lateinit var textureMainLocalPreview: TextureView
     private lateinit var cardLocalPreview: View
     private lateinit var textureLocalPreview: TextureView
@@ -157,8 +161,12 @@ class CallActivity : AppCompatActivity() {
             isVideoEnabled = false
             updateCallUiMode()
         }
-        if ((grants.isNotEmpty() || audioOk) && (!isIncoming || hasAnswered)) {
-            startCallMedia()
+        if (grants.isNotEmpty() || audioOk) {
+            if (callConnected || (isIncoming && hasAnswered)) {
+                startCallMedia()
+            } else if (!isIncoming) {
+                startOutgoingPreviewAndRingback()
+            }
         }
     }
 
@@ -171,6 +179,11 @@ class CallActivity : AppCompatActivity() {
 
             val resolvedPeer = svc.store.getPeerByAnyId(convKey) ?: svc.store.getPeerByAnyId(peerId)
             val targetWireId = resolvedPeer?.id ?: peerId
+            val freshAvatar = resolvedPeer?.avatarPath.orEmpty()
+            if (freshAvatar.isNotBlank() && freshAvatar != peerAvatarPath) {
+                peerAvatarPath = freshAvatar
+                loadCallAvatar()
+            }
             if (svc.wasCallEnded(callId)) {
                 endCall(sendRemoteSignal = false, toast = "Call ended")
                 return
@@ -224,8 +237,10 @@ class CallActivity : AppCompatActivity() {
                 )
             )
 
-            if (!isIncoming || hasAnswered) {
+            if (callConnected || (isIncoming && hasAnswered)) {
                 startCallMedia()
+            } else if (!isIncoming) {
+                startOutgoingPreviewAndRingback()
             }
 
             lastRemoteActivityMs = System.currentTimeMillis()
@@ -246,16 +261,16 @@ class CallActivity : AppCompatActivity() {
                     lastRemoteActivityMs = System.currentTimeMillis()
                     when (frame[0].toInt()) {
                         0x01 -> {
-                            mediaEngine.feedRemoteAudioFrame(frame, 1, frame.size - 1)
                             if (!callConnected) {
                                 withContext(Dispatchers.Main) { markCallConnected() }
                             }
+                            mediaEngine.feedRemoteAudioFrame(frame, 1, frame.size - 1)
                         }
                         0x03 -> {
-                            mediaEngine.feedRemoteMuLawAudioFrame(frame, 1, frame.size - 1)
                             if (!callConnected) {
                                 withContext(Dispatchers.Main) { markCallConnected() }
                             }
+                            mediaEngine.feedRemoteMuLawAudioFrame(frame, 1, frame.size - 1)
                         }
                         0x02 -> {
                             // Drop overlapping backlog decode frames to stay at 60fps with zero stutter
@@ -429,6 +444,8 @@ class CallActivity : AppCompatActivity() {
         convKey = rawConv.ifBlank { store.resolveConversationKey(peerId) }
         callId = intent.getStringExtra(EXTRA_CALL_ID).orEmpty().ifBlank { UUID.randomUUID().toString() }
         peerName = intent.getStringExtra(EXTRA_PEER_NAME).orEmpty().ifBlank { peerId.take(8) }
+        peerAvatarPath = intent.getStringExtra(EXTRA_PEER_AVATAR_PATH).orEmpty()
+            .ifBlank { (store.getPeerByAnyId(convKey) ?: store.getPeerByAnyId(peerId))?.avatarPath.orEmpty() }
         isVideoEnabled = intent.getBooleanExtra(EXTRA_IS_VIDEO, false)
         isIncoming = intent.getBooleanExtra(EXTRA_IS_INCOMING, false)
         autoAnswer = intent.getBooleanExtra(EXTRA_AUTO_ANSWER, false)
@@ -472,8 +489,28 @@ class CallActivity : AppCompatActivity() {
         }
         if (missing.isNotEmpty()) {
             permLauncher.launch(missing.toTypedArray())
-        } else {
+        } else if (callConnected || (isIncoming && hasAnswered)) {
             startCallMedia()
+        } else if (!isIncoming) {
+            startOutgoingPreviewAndRingback()
+        }
+    }
+
+    private fun startOutgoingPreviewAndRingback() {
+        if (isEnding.get() || isIncoming || callConnected) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            == PackageManager.PERMISSION_GRANTED
+        ) {
+            mediaEngine.startRingbackTone(lifecycleScope, speakerOn)
+        }
+        val svcInit = relayService
+        if (svcInit != null && svcInit.networkMonitor.hasInternet()) {
+            svcInit.onlineTransport.ensureMediaConnected()
+        }
+        if (isVideoEnabled && ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+            == PackageManager.PERMISSION_GRANTED
+        ) {
+            openCameraWhenReady()
         }
     }
 
@@ -704,6 +741,8 @@ class CallActivity : AppCompatActivity() {
         layoutActiveControls = findViewById(R.id.layoutActiveControls)
         ivRemoteVideo = findViewById(R.id.ivRemoteVideo)
         ivPipRemoteVideo = findViewById(R.id.ivPipRemoteVideo)
+        tvAvatarLarge = findViewById(R.id.tvCallAvatarLarge)
+        ivAvatarLarge = findViewById(R.id.ivCallAvatarLarge)
         textureMainLocalPreview = findViewById(R.id.textureMainLocalPreview)
         cardLocalPreview = findViewById(R.id.cardLocalPreview)
         textureLocalPreview = findViewById(R.id.textureLocalPreview)
@@ -716,11 +755,21 @@ class CallActivity : AppCompatActivity() {
         btnVideoToggle = findViewById(R.id.btnCallVideoToggle)
         btnFlip = findViewById(R.id.btnCallFlip)
 
-        findViewById<TextView>(R.id.tvCallAvatarLarge).text =
-            peerName.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
         findViewById<TextView>(R.id.tvCallPeerName).text = peerName
         findViewById<TextView>(R.id.tvCallPeerNameVideo).text = peerName
+        loadCallAvatar()
         btnSpeaker.alpha = if (speakerOn) 1.0f else 0.55f
+    }
+
+    private fun loadCallAvatar() {
+        tvAvatarLarge.text = peerName.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+        ImageCacheHelper.loadFileAsync(
+            imageView = ivAvatarLarge,
+            fallbackView = tvAvatarLarge,
+            filePath = peerAvatarPath,
+            reqW = 256,
+            reqH = 256
+        )
     }
 
     private fun setupButtons() {
@@ -880,6 +929,13 @@ class CallActivity : AppCompatActivity() {
 
     private fun startCallMedia() {
         if (isEnding.get()) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            ensureMediaPermissionsAndStart()
+            return
+        }
+        mediaEngine.stopRingbackTone()
         val svcInit = relayService
         if (svcInit != null && svcInit.networkMonitor.hasInternet()) {
             svcInit.onlineTransport.ensureMediaConnected()
@@ -927,6 +983,10 @@ class CallActivity : AppCompatActivity() {
         callConnected = true
         lastRemoteActivityMs = System.currentTimeMillis()
         offerRetryJob?.cancel()
+        mediaEngine.stopRingbackTone()
+        if (!isIncoming) {
+            startCallMedia()
+        }
         relayService?.setActiveCall(
             RelayService.ActiveCallState(peerId, peerName, isVideoEnabled, isIncoming, connected = true)
         )
@@ -1229,6 +1289,7 @@ class CallActivity : AppCompatActivity() {
         const val EXTRA_CONV_KEY = "conv_key"
         const val EXTRA_CALL_ID = "call_id"
         const val EXTRA_PEER_NAME = "peer_name"
+        const val EXTRA_PEER_AVATAR_PATH = "peer_avatar_path"
         const val EXTRA_IS_VIDEO = "is_video"
         const val EXTRA_IS_INCOMING = "is_incoming"
         const val EXTRA_AUTO_ANSWER = "auto_answer"
@@ -1246,14 +1307,20 @@ class CallActivity : AppCompatActivity() {
             isVideo: Boolean,
             isIncoming: Boolean,
             callId: String = UUID.randomUUID().toString(),
-            autoAnswer: Boolean = false
+            autoAnswer: Boolean = false,
+            avatarPath: String = ""
         ) {
-            val convKey = AppStore.getInstance(context).resolveConversationKey(peerId)
+            val store = AppStore.getInstance(context)
+            val convKey = store.resolveConversationKey(peerId)
+            val resolvedAvatar = avatarPath.ifBlank {
+                (store.getPeerByAnyId(convKey) ?: store.getPeerByAnyId(peerId))?.avatarPath.orEmpty()
+            }
             val intent = Intent(context, CallActivity::class.java).apply {
                 putExtra(EXTRA_PEER_ID, peerId)
                 putExtra(EXTRA_CONV_KEY, convKey)
                 putExtra(EXTRA_CALL_ID, callId)
                 putExtra(EXTRA_PEER_NAME, peerName)
+                putExtra(EXTRA_PEER_AVATAR_PATH, resolvedAvatar)
                 putExtra(EXTRA_IS_VIDEO, isVideo)
                 putExtra(EXTRA_IS_INCOMING, isIncoming)
                 putExtra(EXTRA_AUTO_ANSWER, autoAnswer)

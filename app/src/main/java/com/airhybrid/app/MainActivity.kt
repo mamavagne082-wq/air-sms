@@ -399,14 +399,16 @@ class MainActivity : AppCompatActivity() {
     private val bluetoothEnableLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) {
-        relayService?.triggerFindNearby()
+        if (store.offlineModeEnabled) relayService?.triggerFindNearby()
     }
 
     private val permissionsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
-        relayService?.triggerFindNearby()
-        ensureOfflineRadiosEnabled(promptLocation = true)
+        if (store.offlineModeEnabled) {
+            relayService?.triggerFindNearby()
+            ensureOfflineRadiosEnabled(promptLocation = true)
+        }
     }
 
     private val filePickerLauncher = registerForActivityResult(
@@ -491,7 +493,6 @@ class MainActivity : AppCompatActivity() {
                 appUnlocked = true
             }
             requestRuntimePermissions()
-            ensureOfflineRadiosEnabled(promptLocation = false)
             checkBatteryOptimization()
             startRelayAnchor()
             checkForAppUpdateSilently()
@@ -499,7 +500,7 @@ class MainActivity : AppCompatActivity() {
             showAuthScreen()
         }
 
-        updateStatusDots(RouteMode.MESH)
+        updateStatusDots(RouteMode.ONLINE)
         handleOpenChatIntent(intent)
     }
 
@@ -1401,7 +1402,6 @@ class MainActivity : AppCompatActivity() {
     private fun finishPostLoginFlow(offerBackupSetup: Boolean) {
         showHomeScreen()
         requestRuntimePermissions()
-        ensureOfflineRadiosEnabled(promptLocation = true)
         checkBatteryOptimization()
         startRelayAnchor()
         checkForAppUpdateSilently()
@@ -1622,11 +1622,15 @@ class MainActivity : AppCompatActivity() {
             cm.setPrimaryClip(ClipData.newPlainText("AM Air sms ID", "@${store.username} | ID: ${store.userId}"))
             Toast.makeText(this, "Copied @${store.username} & ID: ${store.userId}", Toast.LENGTH_SHORT).show()
         }
-        val mode = relayService?.activeRoute?.value ?: RouteMode.MESH
-        val modeText = when (mode) {
-            RouteMode.ONLINE -> "🟢 Online (Internet)"
-            RouteMode.LAN -> "🔵 Local Router / LAN"
-            RouteMode.MESH -> "🟠 Offline E2EE Mesh"
+        val mode = relayService?.activeRoute?.value ?: RouteMode.ONLINE
+        val modeText = if (!store.offlineModeEnabled) {
+            "🟢 Online Mode (Fast • Offline Radio Off)"
+        } else {
+            when (mode) {
+                RouteMode.ONLINE -> "🟢 Online (Internet) + Offline Ready"
+                RouteMode.LAN -> "🔵 Local Router / LAN"
+                RouteMode.MESH -> "🟠 Offline E2EE Mesh"
+            }
         }
         tvSettingNetworkSub.text = modeText
         tvSettingDeviceSub.text = "ID: ${store.userId} (${store.deviceId})"
@@ -1793,23 +1797,44 @@ class MainActivity : AppCompatActivity() {
 
     private fun showNetworkStatusDialog() {
         val svc = relayService
-        val mode = svc?.activeRoute?.value ?: RouteMode.MESH
-        val desc = when (mode) {
-            RouteMode.ONLINE -> "🟢 Online Mode — Internet validated"
-            RouteMode.LAN -> "🔵 Local Router / LAN — Subnet direct link"
-            RouteMode.MESH -> "🟠 Offline E2EE Mesh — Nearby / Wi-Fi Direct / BLE"
+        val offlineOn = store.offlineModeEnabled
+        val mode = svc?.activeRoute?.value ?: RouteMode.ONLINE
+        val desc = if (!offlineOn) {
+            "🟢 Pure Online Mode (MQTT-over-WSS) — Offline Mesh & auto-Bluetooth OFF"
+        } else {
+            when (mode) {
+                RouteMode.ONLINE -> "🟢 Online Mode — Internet validated (Offline Mesh standing by)"
+                RouteMode.LAN -> "🔵 Local Router / LAN — Subnet direct link"
+                RouteMode.MESH -> "🟠 Offline E2EE Mesh — Nearby / Wi-Fi Direct / BLE"
+            }
         }
-        val nearbyCount = svc?.nearbyMeshTransport?.connectedCount() ?: 0
+        val nearbyCount = if (offlineOn) svc?.nearbyMeshTransport?.connectedCount() ?: 0 else 0
         val dtnCount = svc?.dtnBuffer?.getAllIds()?.size ?: 0
+        val toggleLabel = if (offlineOn) "Disable Offline Mode" else "Enable Offline Mode (LAN/Mesh)"
         AlertDialog.Builder(this)
-            .setTitle("Network Mode Status")
+            .setTitle("Network Mode")
             .setMessage(
                 "$desc\n\n" +
-                    "• Nearby P2P_CLUSTER links: $nearbyCount\n" +
-                    "• DTN Relay buffer (48h, TTL=25): $dtnCount packets\n\n" +
-                    "Auto-routing switches silently with zero manual action."
+                    "• Offline Mesh Mode: ${if (offlineOn) "ON" else "OFF (Recommended)"}\n" +
+                    "• Nearby P2P links: $nearbyCount\n" +
+                    "• Pending queue / DTN buffer: $dtnCount packets\n\n" +
+                    "Keeping Offline Mode OFF avoids unwanted Bluetooth popups and saves battery."
             )
             .setPositiveButton("OK", null)
+            .setNeutralButton(toggleLabel) { _, _ ->
+                val next = !offlineOn
+                svc?.setOfflineModeEnabled(next) ?: run { store.offlineModeEnabled = next }
+                if (next) {
+                    radioPromptedOnce = false
+                    requestOfflineMeshPermissions()
+                    ensureOfflineRadiosEnabled(promptLocation = true)
+                    Toast.makeText(this, "Offline LAN / Mesh Mode enabled", Toast.LENGTH_SHORT).show()
+                } else {
+                    updateStatusDots(RouteMode.ONLINE)
+                    Toast.makeText(this, "Pure Online Mode active (Offline disabled)", Toast.LENGTH_SHORT).show()
+                }
+                tvSettingNetworkSub.text = if (next) "🟠 Hybrid Online + Offline Mesh" else "🟢 Online Mode (Fast • Offline Radio Off)"
+            }
             .show()
     }
 
@@ -3116,9 +3141,19 @@ class MainActivity : AppCompatActivity() {
         }
 
         val hasInternet = relayService?.networkMonitor?.hasInternet() == true
-        if (!hasInternet && !areOfflineRadiosReady()) {
-            showOfflineRadioPromptDialog(peer, isVideo)
-            return
+        if (!hasInternet) {
+            if (!store.offlineModeEnabled) {
+                Toast.makeText(
+                    this,
+                    "Internet connection required. Turn on Offline Mode in Settings if offline.",
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            }
+            if (!areOfflineRadiosReady()) {
+                showOfflineRadioPromptDialog(peer, isVideo)
+                return
+            }
         }
 
         val route = relayService?.activeRoute?.value ?: RouteMode.MESH
@@ -3656,6 +3691,23 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun requestRuntimePermissions() {
+        val perms = mutableListOf(
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.MODIFY_AUDIO_SETTINGS,
+            Manifest.permission.CAMERA
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            perms.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        val missing = perms.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isNotEmpty()) {
+            permissionsLauncher.launch(missing.toTypedArray())
+        }
+    }
+
+    private fun requestOfflineMeshPermissions() {
         val perms = mutableListOf(
             Manifest.permission.ACCESS_FINE_LOCATION,
             Manifest.permission.RECORD_AUDIO,

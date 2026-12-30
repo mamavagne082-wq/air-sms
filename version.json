@@ -1,7 +1,7 @@
 {
-  "versionCode": 340,
-  "versionName": "3.4.0",
-  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v3.4.0/app-arm64-v8a-release.apk",
-  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v3.4.0/app-armeabi-v7a-release.apk",
-  "changelog": "Crystal-clear Audio & Video Calls (AudioFocus + AEC/NS/AGC + bounded jitter buffer + STUN P2P hole-punch + dedicated media WSS socket), clean 'Online' call badge, camera auto-fallback, and sub-second DELIVERY_ACK messaging with 2.5s retry."
+  "versionCode": 350,
+  "versionName": "3.5.0",
+  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v3.5.0/app-arm64-v8a-release.apk",
+  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v3.5.0/app-armeabi-v7a-release.apk",
+  "changelog": "Xiaomi Redmi Note 10 fixes: pure fast Online Mode by default (zero auto-Bluetooth or offline radio popups, manual Offline toggle in Settings), real profile picture shown on Call screen, smooth WhatsApp-style outgoing ringback tone, reliable MIUI incoming call ringtone/vibration, and conflict-free call audio."
 }
