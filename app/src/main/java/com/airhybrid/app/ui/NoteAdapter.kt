@@ -32,7 +32,7 @@ class NoteAdapter(
         val note: NoteEntry?
     )
 
-    private sealed class StripRow {
+    sealed class StripRow {
         data class Mine(
             val online: Boolean,
             val displayName: String,

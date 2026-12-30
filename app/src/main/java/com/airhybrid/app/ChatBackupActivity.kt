@@ -2,11 +2,13 @@ package com.airhybrid.app
 
 import android.accounts.AccountManager
 import android.app.Activity
+import android.content.Intent
 import android.os.Bundle
 import android.view.View
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -34,7 +36,7 @@ class ChatBackupActivity : AppCompatActivity() {
 
     private var pendingDriveAction: String = "backup" // "backup", "restore", or "link"
 
-    private val driveConsentLauncher =
+    private val driveConsentLauncher: ActivityResultLauncher<Intent> =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
             val pickedEmail = res.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME).orEmpty().trim()
             if (pickedEmail.contains("@")) {

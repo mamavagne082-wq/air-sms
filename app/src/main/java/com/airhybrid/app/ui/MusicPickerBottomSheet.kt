@@ -350,7 +350,10 @@ class MusicPickerBottomSheet(
                 }
             }
             holder.btnPlay.setOnClickListener {
-                onPlayToggle(t) { notifyItemChanged(holder.bindingAdapterPosition) }
+                val pos = holder.adapterPosition
+                if (pos != RecyclerView.NO_POSITION) {
+                    onPlayToggle(t) { notifyItemChanged(pos) }
+                }
             }
             holder.itemView.setOnClickListener {
                 onRowTap(t)

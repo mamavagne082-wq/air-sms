@@ -22,7 +22,7 @@ class DiscoverUserAdapter(
     private val onFollowClick: (DiscoverUser) -> Unit
 ) : RecyclerView.Adapter<DiscoverUserAdapter.VH>() {
 
-    private data class DiscRow(
+    data class DiscRow(
         val user: DiscoverUser,
         val friends: Boolean,
         val following: Boolean,
