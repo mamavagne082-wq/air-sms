@@ -59,8 +59,8 @@ object VerifiedBadgeHelper {
             StaffRole.MODERATOR -> R.drawable.ic_verified_mod
             StaffRole.USER -> 0
         }
-        val drawable = if (iconRes != 0) ContextCompat.getDrawable(textView.context, iconRes)?.mutate() else null
-            ?: return null
+        if (iconRes == 0) return null
+        val drawable = ContextCompat.getDrawable(textView.context, iconRes)?.mutate() ?: return null
         val density = textView.resources.displayMetrics.density
         val sizePx = (textView.textSize * 0.92f).toInt().coerceIn((14 * density).toInt(), (24 * density).toInt())
         drawable.setBounds(0, 0, sizePx, sizePx)

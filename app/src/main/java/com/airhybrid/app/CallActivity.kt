@@ -776,9 +776,9 @@ class CallActivity : AppCompatActivity() {
     private fun startCallStatsLogger() {
         statsLogJob?.cancel()
         statsLogJob = lifecycleScope.launch(Dispatchers.IO) {
-            while (isActive && !released.get()) {
+            while (isActive && !isEnding.get()) {
                 delay(3_000L)
-                if (released.get()) break
+                if (isEnding.get()) break
                 val pathStats = mediaEngine.getAudioPathStats(cellularMode.get(), activeRemoteIp != null)
                 Log.i(TAG, "CALL_STATS $pathStats audio=pcmu-tuned usedtx=0 buffer<=60ms video=$isVideoEnabled")
             }
