@@ -59,6 +59,7 @@ class OnlineTransport(
     private val onDirectoryUserReceived: (DiscoverUser) -> Unit = {},
     private val onConnectedCallback: () -> Unit = {},
     private val onDirectPacketReceived: ((HybridPacket, Boolean) -> Unit)? = null,
+    private val onPresenceReceived: (String, Boolean, Long) -> Unit = { _, _, _ -> },
     private val onStrangerQueueMessage: (String) -> Unit = {},
     private val onStrangerSessionMessage: (String, String) -> Unit = { _, _ -> },
     private val onAdminRolePacket: (String) -> Unit = {},
@@ -94,6 +95,10 @@ class OnlineTransport(
 
     @Volatile
     private var lastRxMs: Long = 0L
+    @Volatile
+    private var lastPresenceBeatMs: Long = 0L
+    @Volatile
+    private var appInForeground: Boolean = true
     private val writeLock = Any()
     private val mediaWriteLock = Any()
 
@@ -102,36 +107,36 @@ class OnlineTransport(
     private var pingJob: Job? = null
     private var scopeRef: CoroutineScope? = null
 
-    private val clientId: String by lazy {
-        val uname = normalizeTarget(localUsername()).replace(Regex("[^a-z0-9._-]"), "")
-        val hash = CryptoManager.sha256("amairsms:$localDeviceId".toByteArray(Charsets.UTF_8))
-            .take(4).joinToString("") { "%02x".format(it) }
-        if (uname.isNotEmpty()) "amair_${uname.take(12)}_$hash" else "amair_${localDeviceId.take(12).lowercase()}_$hash"
+    private fun canonicalSelfToken(): String {
+        val u = normalizeTarget(localUsername()).replace(Regex("[^a-z0-9._-]"), "")
+        if (u.isNotEmpty()) return u
+        val uid = normalizeTarget(localUserId()).replace(Regex("[^a-z0-9._-]"), "")
+        if (uid.isNotEmpty()) return uid
+        return localDeviceId.take(12).lowercase().replace(Regex("[^a-z0-9._-]"), "")
     }
 
-    private val mediaClientId: String by lazy { "${clientId}_m" }
+    private fun buildClientId(): String =
+        "amair_${canonicalSelfToken()}".take(23)
+
+    private val mediaClientId: String
+        get() = "${buildClientId().take(20)}_m"
 
     fun start(scope: CoroutineScope) {
         scopeRef = scope
         if (!running.compareAndSet(false, true)) return
         connectionJob = scope.launch(Dispatchers.IO) {
             var backoffMs = INITIAL_BACKOFF_MS
-            var primaryFailures = 0
+            var brokerIdx = 0
             while (isActive && running.get()) {
-                // Prefer primary EMQX cluster so both peers match; fast-failover to HiveMQ after 1 failure
-                val spec = if (primaryFailures < 1) SHARED_CLUSTER[0] else SHARED_CLUSTER[1]
+                val spec = SHARED_CLUSTER[brokerIdx % SHARED_CLUSTER.size]
                 try {
                     connectWssMqttAndRead(spec)
-                    primaryFailures = 0
+                    brokerIdx = 0
                     backoffMs = INITIAL_BACKOFF_MS
                 } catch (e: Exception) {
                     Log.w(TAG, "WSS Relay (${spec.host}:${spec.port}) error: ${e.message}")
                     closeSocket()
-                    if (spec == SHARED_CLUSTER[0]) {
-                        primaryFailures++
-                    } else {
-                        primaryFailures = 0
-                    }
+                    brokerIdx = (brokerIdx + 1) % SHARED_CLUSTER.size
                 }
                 if (!running.get()) break
                 delay(backoffMs)
@@ -142,18 +147,30 @@ class OnlineTransport(
             while (isActive && running.get()) {
                 delay(PING_INTERVAL_MS)
                 if (connected.get()) {
-                    val staleMs = System.currentTimeMillis() - lastRxMs
+                    val now = System.currentTimeMillis()
+                    val staleMs = now - lastRxMs
                     if (lastRxMs > 0L && staleMs > DEAD_SOCKET_MS) {
                         Log.w(TAG, "WSS zombie socket detected (${staleMs}ms silent) — reconnecting")
                         closeSocket()
                     } else {
                         sendMqttPingReq()
+                        if (appInForeground && now - lastPresenceBeatMs >= PRESENCE_HEARTBEAT_MS) {
+                            publishOnlinePresence(online = true)
+                        }
                     }
                 }
                 if (mediaConnected.get()) {
                     sendMediaPingReq()
                 }
             }
+        }
+    }
+
+    fun setAppForeground(inForeground: Boolean) {
+        appInForeground = inForeground
+        if (inForeground && connected.get()) {
+            val scope = scopeRef ?: return
+            scope.launch(Dispatchers.IO) { publishOnlinePresence(online = true) }
         }
     }
 
@@ -165,6 +182,33 @@ class OnlineTransport(
             delay(50)
         }
         return connected.get()
+    }
+
+    fun forceReconnectNow() {
+        if (!running.get()) return
+        closeSocket()
+        closeMediaSocket()
+        connectionJob?.cancel()
+        connectionJob = null
+        val scope = scopeRef ?: return
+        connectionJob = scope.launch(Dispatchers.IO) {
+            var backoffMs = INITIAL_BACKOFF_MS
+            var brokerIdx = 0
+            while (isActive && running.get()) {
+                val spec = SHARED_CLUSTER[brokerIdx % SHARED_CLUSTER.size]
+                try {
+                    connectWssMqttAndRead(spec)
+                    brokerIdx = 0
+                    backoffMs = INITIAL_BACKOFF_MS
+                } catch (_: Exception) {
+                    closeSocket()
+                    brokerIdx = (brokerIdx + 1) % SHARED_CLUSTER.size
+                }
+                if (!running.get()) break
+                delay(backoffMs)
+                backoffMs = (backoffMs * 2).coerceAtMost(MAX_BACKOFF_MS)
+            }
+        }
     }
 
     fun triggerReconnect() {
@@ -191,6 +235,7 @@ class OnlineTransport(
             runCatching {
                 subscribeAllIdentityTopics()
                 publishDirectoryPresence()
+                publishOnlinePresence(online = true)
             }
         }
     }
@@ -300,6 +345,9 @@ class OnlineTransport(
     }
 
     fun stop() {
+        if (connected.get()) {
+            runCatching { publishOnlinePresence(online = false) }
+        }
         running.set(false)
         pingJob?.cancel()
         pingJob = null
@@ -384,13 +432,10 @@ class OnlineTransport(
                 if (publishMqtt("${TOPIC_USER_PREFIX}$target$SUFFIX_CALLS", jsonBytes, qos = 1)) {
                     anySent = true
                 }
-            }
-            if (!isPing || packet.type != PacketType.CALL_SIGNAL) {
                 if (publishMqtt("${TOPIC_USER_PREFIX}$target$SUFFIX_INBOX", jsonBytes, qos = 1)) {
                     anySent = true
                 }
-            } else {
-                // Deliver ALL non-ping CALL_SIGNAL (OFFER/ACCEPT/END/REJECT/RINGING) on BOTH /calls and /inbox
+            } else if (!isPing) {
                 if (publishMqtt("${TOPIC_USER_PREFIX}$target$SUFFIX_INBOX", jsonBytes, qos = 1)) {
                     anySent = true
                 }
@@ -486,7 +531,27 @@ class OnlineTransport(
         rawOutput = out
         activeSpec = spec
 
-        sendMqttConnectTo(out, clientId, cleanSession = false, lock = writeLock)
+        val cid = buildClientId()
+        val selfToken = canonicalSelfToken()
+        val lwtTopic = if (selfToken.isNotEmpty()) "$TOPIC_PRESENCE_PREFIX$selfToken" else null
+        val lwtPayload = if (selfToken.isNotEmpty()) {
+            JSONObject().apply {
+                put("status", "offline")
+                put("u", normalizeTarget(localUsername()))
+                put("uid", localUserId().trim())
+                put("did", localDeviceId)
+                put("ts", System.currentTimeMillis())
+            }.toString()
+        } else null
+
+        sendMqttConnectTo(
+            out = out,
+            cid = cid,
+            cleanSession = false,
+            lock = writeLock,
+            willTopic = lwtTopic,
+            willPayload = lwtPayload
+        )
 
         val connack = readNextMqttPacketFromWs(wsIn, out, rxBuffer)
             ?: throw IllegalStateException("No MQTT CONNACK over WSS from ${spec.host}")
@@ -497,8 +562,10 @@ class OnlineTransport(
         activeBroker = "wss://${spec.host}:${spec.port}${spec.path}"
         lastRxMs = System.currentTimeMillis()
         connected.set(true)
-        Log.d(TAG, "Connected to WSS relay $activeBroker as $clientId")
+        Log.d(TAG, "Connected to WSS relay $activeBroker as $cid")
 
+        // Immediately announce "online" (retained, QoS 1) the exact millisecond connected on Wi-Fi or Mobile Data
+        publishOnlinePresence(online = true)
         subscribeAllIdentityTopics()
         publishDirectoryPresence()
         runCatching { onConnectedCallback() }
@@ -661,6 +728,7 @@ class OnlineTransport(
         topics.add(TOPIC_BROADCAST_ALL to 0)
         topics.add("$TOPIC_DIR_ANNOUNCE_PREFIX#" to 0)
         topics.add(TOPIC_DIR_ANNOUNCE_ROOT to 0)
+        topics.add("$TOPIC_PRESENCE_PREFIX#" to 1)
         topics.add(TOPIC_ADMIN_ROLES_ROOT to 1)
         topics.add("$TOPIC_ADMIN_ROLES_PREFIX#" to 1)
         if (isStaff()) {
@@ -670,6 +738,29 @@ class OnlineTransport(
             topics.add("$TOPIC_ADMIN_REPORTS_PREFIX#" to 1)
         }
         sendMqttSubscribe(topics.distinctBy { it.first })
+    }
+
+    private fun publishOnlinePresence(online: Boolean) {
+        if (!connected.get()) return
+        val now = System.currentTimeMillis()
+        if (online) lastPresenceBeatMs = now
+        val uname = normalizeTarget(localUsername())
+        val uid = localUserId().trim()
+        val payload = JSONObject().apply {
+            put("status", if (online) "online" else "offline")
+            put("u", uname)
+            put("uid", uid)
+            put("did", localDeviceId)
+            put("ts", now)
+        }.toString().toByteArray(Charsets.UTF_8)
+        val publishTokens = listOfNotNull(
+            uname.takeIf { it.isNotEmpty() },
+            uid.takeIf { it.isNotEmpty() },
+            localDeviceId.trim().lowercase().takeIf { it.isNotEmpty() }
+        ).distinct()
+        publishTokens.forEach { tok ->
+            publishMqtt("$TOPIC_PRESENCE_PREFIX$tok", payload, qos = 1, retain = true)
+        }
     }
 
     private fun publishDirectoryPresence() {
@@ -743,6 +834,27 @@ class OnlineTransport(
         val payload = data.copyOfRange(pos, data.size)
         when {
             topic.startsWith(TOPIC_MEDIA_PREFIX) -> onCallMediaReceived(payload)
+            topic.startsWith(TOPIC_PRESENCE_PREFIX) -> {
+                val raw = String(payload, Charsets.UTF_8).trim()
+                val token = topic.removePrefix(TOPIC_PRESENCE_PREFIX).trim().lowercase()
+                if (raw.startsWith("{")) {
+                    val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return
+                    val isOnline = obj.optString("status").equals("online", ignoreCase = true)
+                    val ts = obj.optLong("ts", System.currentTimeMillis())
+                    val u = obj.optString("u").trim().lowercase().removePrefix("@")
+                    val uid = obj.optString("uid").trim().lowercase()
+                    val did = obj.optString("did").trim().lowercase()
+                    val selfDid = localDeviceId.trim().lowercase()
+                    val selfU = normalizeTarget(localUsername())
+                    if (did == selfDid || (u.isNotEmpty() && u == selfU)) return
+                    listOf(token, u, uid, did).filter { it.isNotEmpty() }.distinct().forEach { k ->
+                        onPresenceReceived(k, isOnline, ts)
+                    }
+                } else if (token.isNotEmpty() && token != canonicalSelfToken()) {
+                    val isOnline = raw.equals("online", ignoreCase = true)
+                    onPresenceReceived(token, isOnline, System.currentTimeMillis())
+                }
+            }
             topic == TOPIC_STRANGER_QUEUE -> {
                 onStrangerQueueMessage(String(payload, Charsets.UTF_8))
             }
@@ -791,15 +903,23 @@ class OnlineTransport(
         out: BufferedOutputStream,
         cid: String,
         cleanSession: Boolean,
-        lock: Any
+        lock: Any,
+        willTopic: String? = null,
+        willPayload: String? = null
     ) {
+        val hasWill = !willTopic.isNullOrBlank() && willPayload != null
+        val flags = (if (cleanSession) 0x02 else 0x00) or (if (hasWill) 0x2C else 0x00)
         val varAndPayload = ByteArrayOutputStream()
         writeUtf8(varAndPayload, "MQTT")
         varAndPayload.write(0x04) // MQTT 3.1.1
-        varAndPayload.write(if (cleanSession) 0x02 else 0x00)
+        varAndPayload.write(flags)
         varAndPayload.write((KEEP_ALIVE_SEC shr 8) and 0xFF)
         varAndPayload.write(KEEP_ALIVE_SEC and 0xFF)
         writeUtf8(varAndPayload, cid)
+        if (hasWill) {
+            writeUtf8(varAndPayload, willTopic!!)
+            writeUtf8(varAndPayload, willPayload!!)
+        }
 
         val body = varAndPayload.toByteArray()
         val mqttFrame = ByteArrayOutputStream(body.size + 4)
@@ -1007,6 +1127,7 @@ class OnlineTransport(
         private const val TOPIC_MEDIA_PREFIX = "amairsms/v1/m/"
         private const val TOPIC_DIR_ANNOUNCE_ROOT = "amairsms/v1/directory/announce"
         private const val TOPIC_DIR_ANNOUNCE_PREFIX = "amairsms/v1/directory/announce/"
+        private const val TOPIC_PRESENCE_PREFIX = "amairsms/v1/presence/"
         const val TOPIC_STRANGER_QUEUE = "amairsms/v1/stranger/queue"
         const val TOPIC_STRANGER_SESSION_PREFIX = "amairsms/v1/stranger/session/"
         const val TOPIC_ADMIN_ROLES_ROOT = "amairsms/v1/admin/roles"
@@ -1021,19 +1142,21 @@ class OnlineTransport(
 
         private data class BrokerSpec(val host: String, val port: Int, val useTls: Boolean, val path: String)
 
-        // Primary: broker.emqx.io WSS 8084, Automatic Fallback: broker.hivemq.com WSS 8884
+        // Global multi-ISP WSS cluster with fast 2s failover across telecom firewalls
         private val SHARED_CLUSTER = listOf(
             BrokerSpec("broker.emqx.io", 8084, true, "/mqtt"),
-            BrokerSpec("broker.hivemq.com", 8884, true, "/mqtt")
+            BrokerSpec("broker.hivemq.com", 8884, true, "/mqtt"),
+            BrokerSpec("test.mosquitto.org", 8081, true, "/mqtt")
         )
 
-        private const val CONNECT_TIMEOUT_MS = 2500
+        private const val CONNECT_TIMEOUT_MS = 2000
         private const val READ_TIMEOUT_MS = 35_000
         private const val DEAD_SOCKET_MS = 30_000L
         private const val KEEP_ALIVE_SEC = 15
-        private const val INITIAL_BACKOFF_MS = 350L
-        private const val MAX_BACKOFF_MS = 6_000L
-        private const val PING_INTERVAL_MS = 12_000L
+        private const val INITIAL_BACKOFF_MS = 300L
+        private const val MAX_BACKOFF_MS = 5_000L
+        private const val PING_INTERVAL_MS = 10_000L
+        private const val PRESENCE_HEARTBEAT_MS = 20_000L
         private const val MAX_FRAME_BYTES = 16 * 1024 * 1024
 
         private const val WS_OPCODE_CONT = 0x0

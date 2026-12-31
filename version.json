@@ -1,7 +1,7 @@
 {
-  "versionCode": 360,
-  "versionName": "3.6.0",
-  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v3.6.0/app-arm64-v8a-release.apk",
-  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v3.6.0/app-armeabi-v7a-release.apk",
-  "changelog": "Community Anonymous Stranger Chat (HeyStrangers-style setup, smart interest/gender matching with 5s fallback, hidden identities, bottom-left Next button, mutual Reveal, Report) + Meta-style 3-Tier RBAC Admin Dashboard (OWNER -> ADMIN -> MODERATOR, Overview metrics, Reports queue with evidence, User Inspector, and instant Ban/Suspension enforcement)."
+  "versionCode": 370,
+  "versionName": "3.7.0",
+  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v3.7.0/app-arm64-v8a-release.apk",
+  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v3.7.0/app-armeabi-v7a-release.apk",
+  "changelog": "Global Cross-Network & Zero-Lag Calling Update: real-time MQTT LWT presence ('online'/'offline') on Wi-Fi & Mobile Data, ConnectivityManager instant socket failover across Wi-Fi <-> Cellular handoffs, 3-broker WSS cluster (EMQX/HiveMQ/Mosquitto), high-priority DELIVERY_ACK + 2.5s retry, multi-port STUN/TURN CGNAT traversal + automatic mid-call recovery, and adaptive cellular/Wi-Fi audio & video bitrates."
 }

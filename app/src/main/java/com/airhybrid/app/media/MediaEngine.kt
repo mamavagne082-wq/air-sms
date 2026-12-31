@@ -229,6 +229,9 @@ class MediaEngine(private val context: Context) {
     private val jitterQueue = ArrayBlockingQueue<ByteArray>(8)
 
     @Volatile
+    var isCellularMode: Boolean = false
+
+    @Volatile
     private var p2pPunchTarget: InetSocketAddress? = null
     @Volatile
     private var p2pVerifiedEndpoint: InetSocketAddress? = null
@@ -248,6 +251,22 @@ class MediaEngine(private val context: Context) {
 
     fun isUsingDirectP2p(): Boolean =
         p2pVerifiedEndpoint != null && (System.currentTimeMillis() - p2pLastRecvAtMs < 5_000L)
+
+    /** Triggers a fresh STUN binding probe on the active UDP socket after a Wi-Fi <-> Mobile Data switch. */
+    fun triggerNetworkReprobe() {
+        if (!callActive.get()) return
+        p2pVerifiedEndpoint = null
+        val sock = audioSocket ?: return
+        val probeScope = initJob
+        Thread {
+            runCatching { StunHelper.sendBindingProbeOnSocket(sock) }
+            p2pPunchTarget?.let { target ->
+                runCatching {
+                    repeat(3) { sock.send(DatagramPacket(PUNCH_MAGIC, PUNCH_MAGIC.size, target)) }
+                }
+            }
+        }.start()
+    }
 
     @SuppressLint("MissingPermission")
     private fun createBestAudioRecord(minBuf: Int): AudioRecord? {
@@ -614,9 +633,10 @@ class MediaEngine(private val context: Context) {
             sendJob = scope.launch(Dispatchers.IO) {
                 runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
                 val rawBuf = ByteArray(FRAME_BYTES)
-                val onlineBatchPcm = ByteArray(ONLINE_PCM_BATCH_BYTES)
-                val muLawOut = ByteArray(ONLINE_MULAW_BATCH_BYTES)
-                val udpFramedMuLaw = ByteArray(ONLINE_MULAW_BATCH_BYTES + 1).also { it[0] = 0x04 }
+                val maxBatchBytes = maxOf(WIFI_PCM_BATCH_BYTES, CELLULAR_PCM_BATCH_BYTES)
+                val onlineBatchPcm = ByteArray(maxBatchBytes)
+                val muLawOut = ByteArray(maxBatchBytes / 2)
+                val udpFramedMuLaw = ByteArray(maxBatchBytes / 2 + 1).also { it[0] = 0x04 }
                 var batchOffset = 0
                 var loopCount = 0
 
@@ -629,23 +649,25 @@ class MediaEngine(private val context: Context) {
                         } else {
                             // Periodic P2P punch retries if STUN endpoint provided
                             val punchTarget = p2pPunchTarget
-                            if (socket != null && punchTarget != null && loopCount % 25 == 1 && !isUsingDirectP2p()) {
+                            if (socket != null && punchTarget != null && loopCount % 20 == 1 && !isUsingDirectP2p()) {
                                 runCatching { socket.send(DatagramPacket(PUNCH_MAGIC, PUNCH_MAGIC.size, punchTarget)) }
                             }
-                            val copyLen = minOf(read, ONLINE_PCM_BATCH_BYTES - batchOffset)
+                            val activeBatchPcmBytes = if (isCellularMode) CELLULAR_PCM_BATCH_BYTES else WIFI_PCM_BATCH_BYTES
+                            val activeMuLawBytes = activeBatchPcmBytes / 2
+                            val copyLen = minOf(read, activeBatchPcmBytes - batchOffset)
                             System.arraycopy(rawBuf, 0, onlineBatchPcm, batchOffset, copyLen)
                             batchOffset += copyLen
-                            if (batchOffset >= ONLINE_PCM_BATCH_BYTES) {
-                                encodePcm16ToMuLaw(onlineBatchPcm, ONLINE_PCM_BATCH_BYTES, muLawOut)
+                            if (batchOffset >= activeBatchPcmBytes) {
+                                encodePcm16ToMuLaw(onlineBatchPcm, activeBatchPcmBytes, muLawOut)
                                 batchOffset = 0
                                 val verifiedUdp = p2pVerifiedEndpoint
                                 if (socket != null && verifiedUdp != null && isUsingDirectP2p()) {
-                                    System.arraycopy(muLawOut, 0, udpFramedMuLaw, 1, ONLINE_MULAW_BATCH_BYTES)
+                                    System.arraycopy(muLawOut, 0, udpFramedMuLaw, 1, activeMuLawBytes)
                                     runCatching {
-                                        socket.send(DatagramPacket(udpFramedMuLaw, udpFramedMuLaw.size, verifiedUdp))
+                                        socket.send(DatagramPacket(udpFramedMuLaw, activeMuLawBytes + 1, verifiedUdp))
                                     }
                                 } else {
-                                    runCatching { onSendRemoteMuLawFrame?.invoke(muLawOut, ONLINE_MULAW_BATCH_BYTES) }
+                                    runCatching { onSendRemoteMuLawFrame?.invoke(muLawOut, activeMuLawBytes) }
                                 }
                             }
                         }
@@ -848,8 +870,9 @@ class MediaEngine(private val context: Context) {
         const val AUDIO_UDP_PORT = 45457
         private const val AUDIO_SAMPLE_RATE = 16_000
         private const val FRAME_BYTES = 640 // 20 ms PCM16 @ 16 kHz
-        private const val ONLINE_PCM_BATCH_BYTES = 1920 // 60 ms PCM16 (960 samples)
-        private const val ONLINE_MULAW_BATCH_BYTES = 960 // 60 ms u-law (16.6 pkt/s, 16 KB/s)
+        private const val ONLINE_PCM_BATCH_BYTES = 1920 // 60 ms PCM16 baseline buffer size
+        private const val WIFI_PCM_BATCH_BYTES = 1920 // 60 ms PCM16 (960 samples @ 16.6 pkt/s)
+        private const val CELLULAR_PCM_BATCH_BYTES = 2560 // 80 ms PCM16 (1280 samples @ 12.5 pkt/s, lower cellular overhead)
         private val PUNCH_MAGIC = "AM_UDP_PUNCH_V1".toByteArray(Charsets.US_ASCII)
     }
 }

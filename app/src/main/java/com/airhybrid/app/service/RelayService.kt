@@ -141,6 +141,17 @@ class RelayService : Service() {
     private val _scanStatus = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val scanStatus: SharedFlow<String> = _scanStatus.asSharedFlow()
 
+    data class PeerPresenceState(
+        val online: Boolean,
+        val lastSeenMs: Long
+    )
+
+    private val _peerPresence = kotlinx.coroutines.flow.MutableStateFlow<Map<String, PeerPresenceState>>(emptyMap())
+    val peerPresenceFlow: StateFlow<Map<String, PeerPresenceState>> = _peerPresence
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val ackDispatcher = Dispatchers.IO.limitedParallelism(2)
+
     data class ActiveCallState(
         val peerId: String,
         val peerName: String,
@@ -235,6 +246,9 @@ class RelayService : Service() {
             },
             onDirectPacketReceived = { packet, isDirectMailbox ->
                 routingEngine.onIncomingPacket(packet, RouteMode.ONLINE, isDirectMailbox)
+            },
+            onPresenceReceived = { token, isOnline, ts ->
+                updatePeerPresence(token, isOnline, ts)
             },
             onStrangerQueueMessage = { json ->
                 if (::strangerEngine.isInitialized) strangerEngine.onQueueMessage(json)
@@ -413,23 +427,28 @@ class RelayService : Service() {
             meshTransport.stop()
         }
 
-        // React automatically to network changes (zero user intervention) + instant flush
+        // React automatically to network changes (Wi-Fi <-> Mobile Data / carrier handoff) + instant flush
         serviceScope.launch {
-            networkMonitor.state.collect { snap ->
+            networkMonitor.networkChangeEvents.collect { snap ->
                 routingEngine.refreshRoute()
-                if (snap.hasValidatedInternet) onlineTransport.triggerReconnect()
-                if (store.offlineModeEnabled && snap.isConnectedToWifi) lanTransport.triggerDiscovery()
+                if (snap.hasValidatedInternet) {
+                    onlineTransport.forceReconnectNow()
+                }
+                if (store.offlineModeEnabled && snap.isConnectedToWifi) {
+                    lanTransport.triggerDiscovery()
+                }
                 flushPendingAndDtnQueue()
             }
         }
 
-        // Fast 2-second retry loop whenever outgoing messages are PENDING (light 8s sleep when idle)
+        // Fast 1.5s-2.5s retry loop for BOTH PENDING messages and unacknowledged SENT text messages
         serviceScope.launch {
             while (true) {
                 val hasPending = store.hasPendingOutgoingMessages()
-                delay(if (hasPending) FAST_RETRY_INTERVAL_MS else IDLE_FLUSH_INTERVAL_MS)
+                val hasUnacked = store.getRecentUnackedSentTextMessages().isNotEmpty()
+                delay(if (hasPending || hasUnacked) FAST_RETRY_INTERVAL_MS else IDLE_FLUSH_INTERVAL_MS)
                 runCatching {
-                    if (store.hasPendingOutgoingMessages() || dtnBuffer.getAllIds().isNotEmpty()) {
+                    if (hasPending || hasUnacked || dtnBuffer.getAllIds().isNotEmpty()) {
                         flushPendingAndDtnQueue()
                     }
                 }
@@ -467,6 +486,30 @@ class RelayService : Service() {
                 endedCallIds.entries.removeIf { now - it.value > 5 * 60 * 1000L }
                 routingEngine.pruneExpiredSeenIds()
             }
+        }
+    }
+
+    fun setUiForeground(inForeground: Boolean) {
+        onlineTransport.setAppForeground(inForeground)
+    }
+
+    private fun updatePeerPresence(rawToken: String, isOnline: Boolean, ts: Long) {
+        val norm = rawToken.trim().lowercase().removePrefix("@")
+        if (norm.isEmpty()) return
+        val convKey = store.resolveConversationKey(norm)
+        val entry = PeerPresenceState(online = isOnline, lastSeenMs = ts)
+        val next = _peerPresence.value.toMutableMap()
+        next[norm] = entry
+        if (convKey.isNotBlank()) next[convKey] = entry
+        _peerPresence.value = next
+
+        val peer = store.getPeerByAnyId(convKey) ?: store.getPeerByAnyId(norm)
+        if (peer != null) {
+            val updated = peer.copy(
+                lastSeen = maxOf(peer.lastSeen, ts),
+                route = if (isOnline) RouteMode.ONLINE else peer.route
+            )
+            if (updated.isAccepted) store.upsertPeer(updated) else store.upsertKnownPeerOnly(updated)
         }
     }
 
@@ -1963,7 +2006,8 @@ class RelayService : Service() {
         messageId: String,
         extraTargets: List<String> = emptyList()
     ) {
-        serviceScope.launch {
+        serviceScope.launch(ackDispatcher) {
+            runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY) }
             runCatching { routingEngine.sendAck(peerId, messageId, extraTargets) }
         }
     }

@@ -751,6 +751,7 @@ class MainActivity : AppCompatActivity() {
                     showAppLockOverlay()
                 }
             }
+            relayService?.setUiForeground(true)
             relayService?.triggerFindNearby()
             renderNotesStrip(store.getActiveNotes())
             checkForAppUpdateSilently()
@@ -761,6 +762,7 @@ class MainActivity : AppCompatActivity() {
         super.onStop()
         lastBackgroundAtMs = System.currentTimeMillis()
         if (serviceBound) {
+            relayService?.setUiForeground(false)
             relayService?.activeChatPeerId = null
             cancelServiceFlows()
             unbindService(serviceConnection)
@@ -2383,6 +2385,13 @@ class MainActivity : AppCompatActivity() {
             svc.activeRoute.collect { mode -> updateStatusDots(mode) }
         }
         serviceCollectJobs += lifecycleScope.launch {
+            svc.peerPresenceFlow.collect {
+                refreshChatHeaderSubtitle()
+                refreshPeersList()
+            }
+        }
+        svc.setUiForeground(true)
+        serviceCollectJobs += lifecycleScope.launch {
             svc.callSignals.collect { (peerId, jsonStr) -> handleIncomingCallSignal(peerId, jsonStr) }
         }
         serviceCollectJobs += lifecycleScope.launch {
@@ -2414,7 +2423,43 @@ class MainActivity : AppCompatActivity() {
         val color = ContextCompat.getColor(this, ThemeManager.routeColorRes(mode))
         val tint = ColorStateList.valueOf(color)
         viewPeersStatusDot.backgroundTintList = tint
-        viewChatStatusDot.backgroundTintList = tint
+        refreshChatHeaderSubtitle()
+    }
+
+    private fun refreshChatHeaderSubtitle() {
+        val svc = relayService
+        val mode = svc?.activeRoute?.value ?: RouteMode.ONLINE
+        val convKey = currentConversationKey
+        val p = currentPeer
+        val pMap = svc?.peerPresenceFlow?.value.orEmpty()
+        val presence = if (p != null) {
+            pMap[convKey.orEmpty()]
+                ?: pMap[p.canonicalConversationKey()]
+                ?: pMap[p.username.trim().lowercase().removePrefix("@")]
+                ?: pMap[p.userId.trim().lowercase()]
+                ?: pMap[p.id.trim().lowercase()]
+        } else null
+
+        val onlineGreen = ContextCompat.getColor(this, ThemeManager.routeColorRes(RouteMode.ONLINE))
+        val routeColor = ContextCompat.getColor(this, ThemeManager.routeColorRes(mode))
+        if (presence != null) {
+            if (presence.online) {
+                viewChatStatusDot.backgroundTintList = ColorStateList.valueOf(onlineGreen)
+                tvChatSubtitle.text = "online"
+            } else {
+                viewChatStatusDot.backgroundTintList = ColorStateList.valueOf(android.graphics.Color.parseColor("#64748B"))
+                val agoSec = ((System.currentTimeMillis() - presence.lastSeenMs) / 1000L).coerceAtLeast(0L)
+                tvChatSubtitle.text = when {
+                    agoSec < 60 -> "last seen just now"
+                    agoSec < 3600 -> "last seen ${agoSec / 60}m ago"
+                    agoSec < 86400 -> "last seen ${agoSec / 3600}h ago"
+                    else -> "last seen ${SimpleDateFormat("dd MMM", Locale.getDefault()).format(Date(presence.lastSeenMs))}"
+                }
+            }
+            return
+        }
+
+        viewChatStatusDot.backgroundTintList = ColorStateList.valueOf(routeColor)
         tvChatSubtitle.text = when (mode) {
             RouteMode.ONLINE -> "online"
             RouteMode.LAN -> "connected via local router"
@@ -2464,7 +2509,15 @@ class MainActivity : AppCompatActivity() {
         val storiesByKey = if (online) {
             store.getActiveStories().filterNot { it.isMine }.associateBy { it.peerKey }
         } else emptyMap()
-        peerAdapter.submitList(filtered, online = online, storiesByKey = storiesByKey)
+        val presenceBoolMap = relayService?.peerPresenceFlow?.value
+            ?.mapValues { it.value.online }
+            .orEmpty()
+        peerAdapter.submitList(
+            filtered,
+            online = online,
+            storiesByKey = storiesByKey,
+            presenceByKey = presenceBoolMap
+        )
         layoutEmptyPeers.visibility = if (filtered.isEmpty()) View.VISIBLE else View.GONE
         rvPeers.visibility = if (filtered.isEmpty()) View.GONE else View.VISIBLE
     }
@@ -2496,6 +2549,7 @@ class MainActivity : AppCompatActivity() {
         renderPeerAvatarInto(resolvedPeer, tvChatAvatar, ivChatAvatar)
         tvChatPeerName.text = displayName
         updateChatGateState(resolvedPeer, convKey)
+        refreshChatHeaderSubtitle()
 
         // Prune disappearing messages + emit read receipt
         store.pruneDisappearingMessages(convKey)

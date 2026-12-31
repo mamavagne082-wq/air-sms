@@ -79,6 +79,7 @@ class CallActivity : AppCompatActivity() {
     private var serviceBound = false
     private var callEventsJob: Job? = null
     private var callMediaJob: Job? = null
+    private var networkEventsJob: Job? = null
     private var offerRetryJob: Job? = null
     private var pingHeartbeatJob: Job? = null
     private var timerJob: Job? = null
@@ -106,6 +107,9 @@ class CallActivity : AppCompatActivity() {
     private var callStartMs = 0L
     @Volatile
     private var lastRemoteActivityMs = System.currentTimeMillis()
+    @Volatile
+    private var lastRecoveryAtMs = 0L
+    private val cellularMode = AtomicBoolean(false)
     private var routeBadgeLabel = "Online"
     private var peerAvatarPath = ""
     private var isSwappedLocalMain = false
@@ -189,6 +193,9 @@ class CallActivity : AppCompatActivity() {
                 return
             }
             val hasInternet = svc.networkMonitor.hasInternet()
+            val isCell = svc.networkMonitor.isCellularConnection()
+            cellularMode.set(isCell)
+            mediaEngine.isCellularMode = isCell
             if (hasInternet) {
                 if (!svc.onlineTransport.isConnected()) svc.onlineTransport.triggerReconnect()
                 activeRemoteIp = null
@@ -249,9 +256,29 @@ class CallActivity : AppCompatActivity() {
             if (!isIncoming) {
                 setCallStatusText("Calling…")
                 startOutgoingOfferWithRetries(svc, targetWireId)
-                startUnansweredTimeout(svc)
+                startUnansweredTimeout(svc, targetWireId)
             } else {
-                startActiveHeartbeatWatchdog()
+                startActiveHeartbeatWatchdog(svc, targetWireId)
+            }
+
+            networkEventsJob?.cancel()
+            networkEventsJob = lifecycleScope.launch {
+                var firstEmit = true
+                svc.networkMonitor.networkChangeEvents.collect { snap ->
+                    if (isEnding.get()) return@collect
+                    cellularMode.set(snap.isCellular)
+                    mediaEngine.isCellularMode = snap.isCellular
+                    if (firstEmit) {
+                        firstEmit = false
+                        return@collect
+                    }
+                    if (snap.hasValidatedInternet) {
+                        activeRemoteIp = null
+                        routeBadgeLabel = "Online"
+                        updateRouteDiagnostic()
+                        triggerIceOrNetworkRecovery(svc, targetWireId)
+                    }
+                }
             }
 
             callMediaJob?.cancel()
@@ -336,9 +363,56 @@ class CallActivity : AppCompatActivity() {
         override fun onServiceDisconnected(name: ComponentName?) {
             callEventsJob?.cancel()
             callMediaJob?.cancel()
+            networkEventsJob?.cancel()
             offerRetryJob?.cancel()
             relayService = null
             serviceBound = false
+        }
+    }
+
+    private fun triggerIceOrNetworkRecovery(svc: RelayService, targetWireId: String) {
+        if (isEnding.get()) return
+        val now = System.currentTimeMillis()
+        if (now - lastRecoveryAtMs < 3_500L) return
+        lastRecoveryAtMs = now
+        lifecycleScope.launch(Dispatchers.IO) {
+            runCatching {
+                svc.onlineTransport.awaitConnected(2000L)
+                svc.onlineTransport.ensureMediaConnected()
+                mediaEngine.triggerNetworkReprobe()
+                val ice = StunHelper.currentIceConfig()
+                val stun = if (svc.networkMonitor.hasInternet()) {
+                    runCatching { StunHelper.discoverReflexiveAddress(1200) }.getOrNull()
+                } else null
+                if (stun != null) {
+                    val endpointJson = JSONObject().apply {
+                        put("action", "CALL_P2P_ENDPOINT")
+                        put("callId", callId)
+                        put("convKey", convKey)
+                        put("publicIp", stun.publicIp)
+                        put("publicPort", stun.publicPort)
+                        put("stun", stun.serverUsed)
+                        put("icePool", ice.iceCandidatePoolSize)
+                        put("iceRestart", true)
+                        put("ts", System.currentTimeMillis())
+                    }.toString()
+                    svc.sendCallSignalAllTransports(convKey, endpointJson)
+                }
+                if (callConnected || hasAnswered || remoteRingingAcked) {
+                    svc.sendCallControlAllTransports(convKey, "CALL_PING", isVideoEnabled, callId)
+                } else if (!isIncoming) {
+                    val offerJson = JSONObject().apply {
+                        put("action", "CALL_OFFER")
+                        put("callId", callId)
+                        put("convKey", convKey)
+                        put("video", isVideoEnabled)
+                        put("icePool", ice.iceCandidatePoolSize)
+                        put("iceRestart", true)
+                        put("ts", System.currentTimeMillis())
+                    }.toString()
+                    svc.sendCallSignalAllTransports(targetWireId, offerJson)
+                }
+            }
         }
     }
 
@@ -609,25 +683,30 @@ class CallActivity : AppCompatActivity() {
         }
     }
 
-    private fun startActiveHeartbeatWatchdog() {
+    private fun startActiveHeartbeatWatchdog(svc: RelayService, targetWireId: String) {
         timeoutJob?.cancel()
         timeoutJob = lifecycleScope.launch {
             while (isActive && !isEnding.get()) {
-                delay(2000L)
-                if (callConnected && System.currentTimeMillis() - lastRemoteActivityMs >= ACTIVE_SILENCE_TIMEOUT_MS) {
-                    endCall(sendRemoteSignal = true, toast = "Call ended")
-                    break
+                delay(1500L)
+                if (callConnected) {
+                    val silentMs = System.currentTimeMillis() - lastRemoteActivityMs
+                    if (silentMs >= ICE_RECOVERY_SILENCE_MS && silentMs < ACTIVE_SILENCE_TIMEOUT_MS) {
+                        triggerIceOrNetworkRecovery(svc, targetWireId)
+                    } else if (silentMs >= ACTIVE_SILENCE_TIMEOUT_MS) {
+                        endCall(sendRemoteSignal = true, toast = "Call ended")
+                        break
+                    }
                 }
             }
         }
     }
 
-    private fun startUnansweredTimeout(svc: RelayService) {
+    private fun startUnansweredTimeout(svc: RelayService, targetWireId: String) {
         timeoutJob?.cancel()
         val startedAt = System.currentTimeMillis()
         timeoutJob = lifecycleScope.launch {
             while (isActive && !isEnding.get()) {
-                delay(2000L)
+                delay(1500L)
                 val elapsed = System.currentTimeMillis() - startedAt
                 if (!callConnected) {
                     if (!remoteRingingAcked && elapsed >= NO_RESPONSE_TIMEOUT_MS) {
@@ -644,9 +723,14 @@ class CallActivity : AppCompatActivity() {
                         endCall(sendRemoteSignal = true, toast = reason)
                         break
                     }
-                } else if (System.currentTimeMillis() - lastRemoteActivityMs >= ACTIVE_SILENCE_TIMEOUT_MS) {
-                    endCall(sendRemoteSignal = true, toast = "Call ended")
-                    break
+                } else {
+                    val silentMs = System.currentTimeMillis() - lastRemoteActivityMs
+                    if (silentMs >= ICE_RECOVERY_SILENCE_MS && silentMs < ACTIVE_SILENCE_TIMEOUT_MS) {
+                        triggerIceOrNetworkRecovery(svc, targetWireId)
+                    } else if (silentMs >= ACTIVE_SILENCE_TIMEOUT_MS) {
+                        endCall(sendRemoteSignal = true, toast = "Call ended")
+                        break
+                    }
                 }
             }
         }
@@ -699,6 +783,8 @@ class CallActivity : AppCompatActivity() {
         timerJob = null
         callEventsJob = null
         callMediaJob = null
+        networkEventsJob?.cancel()
+        networkEventsJob = null
 
         stopVideoUdpStreaming()
         closeCamera()
@@ -1094,7 +1180,9 @@ class CallActivity : AppCompatActivity() {
     private fun createPreviewSession(camera: CameraDevice) {
         if (isEnding.get()) return
         val st = activeLocalTextureView().surfaceTexture ?: return
-        st.setDefaultBufferSize(480, 640)
+        val isCell = cellularMode.get()
+        if (isCell) st.setDefaultBufferSize(360, 480) else st.setDefaultBufferSize(480, 640)
+        val targetMaxFps = if (isCell) 20 else 24
         val previewSurface = Surface(st)
         runCatching {
             val reqBuilder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
@@ -1104,7 +1192,7 @@ class CallActivity : AppCompatActivity() {
                     val mgr = getSystemService(Context.CAMERA_SERVICE) as? CameraManager
                     val chars = mgr?.getCameraCharacteristics(camera.id)
                     val ranges = chars?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
-                    val best = ranges?.firstOrNull { it.upper in 20..24 } ?: ranges?.minByOrNull { it.upper }
+                    val best = ranges?.firstOrNull { it.upper in 18..targetMaxFps } ?: ranges?.minByOrNull { it.upper }
                     if (best != null) set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, best)
                 }
             }
@@ -1192,29 +1280,42 @@ class CallActivity : AppCompatActivity() {
         videoSendJob = lifecycleScope.launch(Dispatchers.Default) {
             val out = ByteArrayOutputStream(24 * 1024)
             var slowConsecutive = 0
+            var budgetWindowStart = System.currentTimeMillis()
+            var bytesInWindow = 0L
             while (isActive && videoStreamActive.get() && !isEnding.get()) {
                 val tex = activeLocalTextureView()
                 val frameStart = System.currentTimeMillis()
+                val isCell = cellularMode.get() || (svc?.networkMonitor?.isCellularConnection() == true)
+                if (frameStart - budgetWindowStart >= 1000L) {
+                    budgetWindowStart = frameStart
+                    bytesInWindow = 0L
+                }
+                // Cap rolling video bitrate strictly: 300 kbps on Cellular (37.5 KB/s), 450 kbps on Wi-Fi (56.25 KB/s)
+                val maxBytesPerSec = if (isCell) 37_500L else 56_250L
                 if (isVideoEnabled && tex.isAvailable) {
-                    val congested = slowConsecutive >= 3
+                    val congested = slowConsecutive >= 3 || (target == null && bytesInWindow >= (maxBytesPerSec * 85L / 100L))
                     val w = when {
-                        target != null -> 360
-                        congested -> 144
-                        else -> 176
+                        target != null -> if (isCell) 240 else 360
+                        congested -> 128
+                        isCell -> 160
+                        else -> 208
                     }
                     val h = when {
-                        target != null -> 480
-                        congested -> 192
-                        else -> 224
+                        target != null -> if (isCell) 320 else 480
+                        congested -> 170
+                        isCell -> 212
+                        else -> 276
                     }
                     val q = when {
-                        target != null -> 52
-                        congested -> 28
+                        target != null -> if (isCell) 42 else 52
+                        congested -> 24
+                        isCell -> 28
                         else -> 34
                     }
                     val maxBytes = when {
-                        target != null -> 60_000
-                        congested -> 12_000
+                        target != null -> 55_000
+                        congested -> 8_000
+                        isCell -> 12_000
                         else -> 18_000
                     }
                     val bmp = tex.getBitmap(w, h)
@@ -1228,11 +1329,15 @@ class CallActivity : AppCompatActivity() {
                                 runCatching {
                                     socket.send(DatagramPacket(bytes, bytes.size, target, VIDEO_UDP_PORT))
                                 }
-                            } else if (bytes.size <= maxBytes && (callConnected || hasAnswered || remoteRingingAcked)) {
+                            } else if (bytes.size <= maxBytes &&
+                                bytesInWindow + bytes.size <= maxBytesPerSec &&
+                                (callConnected || hasAnswered || remoteRingingAcked)
+                            ) {
                                 val framed = ByteArray(bytes.size + 1)
                                 framed[0] = 0x02
                                 System.arraycopy(bytes, 0, framed, 1, bytes.size)
                                 (svc ?: relayService)?.sendOnlineCallMedia(convKey, framed)
+                                bytesInWindow += bytes.size
                             }
                         }
                         if (sendBmp !== bmp) sendBmp.recycle()
@@ -1242,15 +1347,19 @@ class CallActivity : AppCompatActivity() {
                 val elapsed = System.currentTimeMillis() - frameStart
                 if (elapsed > 65L) slowConsecutive = (slowConsecutive + 1).coerceAtMost(6)
                 else if (elapsed < 40L && slowConsecutive > 0) slowConsecutive--
+                // Maintain smooth framerate: ~20 fps on Cellular (50ms), ~24 fps on Wi-Fi (42ms)
                 val targetInterval = when {
-                    target != null -> 50L
-                    slowConsecutive >= 3 -> 130L
-                    else -> 95L
+                    isCell -> if (congestedFrameDelay(slowConsecutive)) 75L else 50L
+                    target != null -> 42L
+                    slowConsecutive >= 3 -> 75L
+                    else -> 42L
                 }
-                delay((targetInterval - elapsed).coerceAtLeast(18L))
+                delay((targetInterval - elapsed).coerceAtLeast(16L))
             }
         }
-        }
+    }
+
+    private fun congestedFrameDelay(slowConsecutive: Int): Boolean = slowConsecutive >= 3
 
     private fun stopVideoUdpStreaming() {
         videoStreamActive.set(false)
@@ -1298,6 +1407,7 @@ class CallActivity : AppCompatActivity() {
         private const val NO_RESPONSE_TIMEOUT_MS = 22_000L
         private const val CALL_TIMEOUT_MS = 35_000L
         private const val PING_HEARTBEAT_INTERVAL_MS = 6_000L
+        private const val ICE_RECOVERY_SILENCE_MS = 3_500L
         private const val ACTIVE_SILENCE_TIMEOUT_MS = 14_000L
 
         fun start(

@@ -30,15 +30,18 @@ object StunHelper {
             "stun:stun.cloudflare.com:3478"
         ),
         val turnUrls: List<String> = listOf(
+            "turn:global.relay.metered.ca:3478",
             "turn:global.relay.metered.ca:80",
             "turn:global.relay.metered.ca:80?transport=tcp",
             "turn:global.relay.metered.ca:443",
             "turns:global.relay.metered.ca:443?transport=tcp"
         ),
+        val iceTransportsType: String = "ALL",
+        val sdpSemantics: String = "UNIFIED_PLAN",
         val turnUrl: String = DEFAULT_TURN_URL,
         val turnUsername: String = DEFAULT_TURN_USERNAME,
         val turnCredential: String = DEFAULT_TURN_CREDENTIAL,
-        val iceCandidatePoolSize: Int = 6,
+        val iceCandidatePoolSize: Int = 4,
         val continualGathering: Boolean = true
     ) {
         fun hasTurnRelay(): Boolean = true // Built-in TLS OnlineTransport media relay + TURN URLs always available

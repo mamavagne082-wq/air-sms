@@ -23,7 +23,7 @@ class PeerAdapter(
     private val onAvatarClick: (Peer) -> Unit = onClick
 ) : RecyclerView.Adapter<PeerAdapter.PeerViewHolder>() {
 
-    private data class PeerRow(val peer: Peer, val hasStory: Boolean)
+    private data class PeerRow(val peer: Peer, val hasStory: Boolean, val presenceOnline: Boolean?)
 
     private val items = mutableListOf<PeerRow>()
     private val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
@@ -32,11 +32,17 @@ class PeerAdapter(
     fun submitList(
         peers: List<Peer>,
         online: Boolean = false,
-        storiesByKey: Map<String, StoryEntry> = emptyMap()
+        storiesByKey: Map<String, StoryEntry> = emptyMap(),
+        presenceByKey: Map<String, Boolean> = emptyMap()
     ) {
         val next = peers.map { p ->
-            val hasStory = online && storiesByKey.containsKey(p.canonicalConversationKey())
-            PeerRow(p, hasStory)
+            val key = p.canonicalConversationKey()
+            val hasStory = online && storiesByKey.containsKey(key)
+            val explicitOnline = presenceByKey[key]
+                ?: presenceByKey[p.username.trim().lowercase().removePrefix("@")]
+                ?: presenceByKey[p.userId.trim().lowercase()]
+                ?: presenceByKey[p.id.trim().lowercase()]
+            PeerRow(p, hasStory, explicitOnline)
         }
         val old = items.toList()
         val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
@@ -60,7 +66,7 @@ class PeerAdapter(
 
     override fun onBindViewHolder(holder: PeerViewHolder, position: Int) {
         val row = items[position]
-        holder.bind(row.peer, row.hasStory)
+        holder.bind(row.peer, row.hasStory, row.presenceOnline)
     }
 
     override fun getItemCount(): Int = items.size
@@ -77,7 +83,7 @@ class PeerAdapter(
         private val dot: View = itemView.findViewById(R.id.viewPeerDot)
         private val unread: TextView = itemView.findViewById(R.id.tvPeerUnread)
 
-        fun bind(peer: Peer, hasStory: Boolean) {
+        fun bind(peer: Peer, hasStory: Boolean, presenceOnline: Boolean?) {
             val ctx = itemView.context
             val displayName = peer.displayTitle()
             avatar.text = displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
@@ -94,8 +100,15 @@ class PeerAdapter(
                 reqH = 128
             )
 
-            val colorRes = if (peer.isBlocked) R.color.status_danger else ThemeManager.routeColorRes(peer.route)
-            dot.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(ctx, colorRes))
+            if (peer.isBlocked) {
+                dot.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(ctx, R.color.status_danger))
+            } else if (presenceOnline == true) {
+                dot.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(ctx, ThemeManager.routeColorRes(com.airhybrid.app.core.RouteMode.ONLINE)))
+            } else if (presenceOnline == false) {
+                dot.backgroundTintList = ColorStateList.valueOf(android.graphics.Color.parseColor("#64748B"))
+            } else {
+                dot.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(ctx, ThemeManager.routeColorRes(peer.route)))
+            }
 
             val ts = maxOf(peer.lastMessageTime, peer.lastSeen)
             time.text = if (ts > 0L) {
