@@ -801,10 +801,6 @@ class RelayService : Service() {
         if (!isSaved && store.isAccountRestricted()) {
             return initialMessage.copy(deliveryStatus = MessageStatus.PENDING)
         }
-        val finalStatus = MessageStatus.PENDING
-        if (store.isAccountRestricted()) {
-            return initialMessage.copy(deliveryStatus = MessageStatus.PENDING)
-        }
         store.appendMessage(initialMessage)
         if (isSaved) return initialMessage
 
@@ -1034,7 +1030,6 @@ class RelayService : Service() {
             delivered = false,
             deliveryStatus = MessageStatus.PENDING
         )
-        val finalStatus = MessageStatus.PENDING
         if (store.isAccountRestricted()) {
             return initialMessage.copy(deliveryStatus = MessageStatus.PENDING)
         }
@@ -1098,7 +1093,7 @@ class RelayService : Service() {
     suspend fun sendCallSignalAllTransports(peerIdOrKey: String, signalJson: String) {
         val convKey = store.resolveConversationKey(peerIdOrKey)
         val targets = resolveWireTargets(peerIdOrKey)
-        if (store.isAccountRestricted()) return routingEngine.activeRoute.value
+        if (store.isAccountRestricted()) return
         val targetWireId = store.getPeerByAnyId(convKey)?.id ?: targets.firstOrNull() ?: peerIdOrKey
         routingEngine.sendControlPacketAllTransports(targetWireId, PacketType.CALL_SIGNAL, signalJson, targets)
     }
