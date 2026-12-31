@@ -67,3 +67,5 @@
 
 # ZXing QR core
 -dontwarn com.google.zxing.**
+
+-keep class com.airhybrid.app.ui.VerifiedBadgeHelper** { *; }

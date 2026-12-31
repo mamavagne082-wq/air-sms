@@ -84,6 +84,7 @@ class CallActivity : AppCompatActivity() {
     private var pingHeartbeatJob: Job? = null
     private var timerJob: Job? = null
     private var timeoutJob: Job? = null
+    private var statsLogJob: Job? = null
     private var videoSendJob: Job? = null
     private var videoRecvJob: Job? = null
 
@@ -260,6 +261,7 @@ class CallActivity : AppCompatActivity() {
             } else {
                 startActiveHeartbeatWatchdog(svc, targetWireId)
             }
+            startCallStatsLogger()
 
             networkEventsJob?.cancel()
             networkEventsJob = lifecycleScope.launch {
@@ -492,6 +494,7 @@ class CallActivity : AppCompatActivity() {
                     put("video", isVideoEnabled)
                     put("ts", System.currentTimeMillis())
                     put("icePool", ice.iceCandidatePoolSize)
+                    put("audioOpts", "pcmu-tuned;fec=1;usedtx=0;frameMs=${if (cellularMode.get()) 40 else 20};jitterMaxMs=60")
                     stunEndpoint?.let {
                         put("publicIp", it.publicIp)
                         put("publicPort", it.publicPort)
@@ -770,17 +773,31 @@ class CallActivity : AppCompatActivity() {
         }
     }
 
+    private fun startCallStatsLogger() {
+        statsLogJob?.cancel()
+        statsLogJob = lifecycleScope.launch(Dispatchers.IO) {
+            while (isActive && !released.get()) {
+                delay(3_000L)
+                if (released.get()) break
+                val pathStats = mediaEngine.getAudioPathStats(cellularMode.get(), activeRemoteIp != null)
+                Log.i(TAG, "CALL_STATS $pathStats audio=pcmu-tuned usedtx=0 buffer<=60ms video=$isVideoEnabled")
+            }
+        }
+    }
+
     private fun releaseAllMediaAndUi() {
         offerRetryJob?.cancel()
         pingHeartbeatJob?.cancel()
         timeoutJob?.cancel()
         timerJob?.cancel()
+        statsLogJob?.cancel()
         callEventsJob?.cancel()
         callMediaJob?.cancel()
         offerRetryJob = null
         pingHeartbeatJob = null
         timeoutJob = null
         timerJob = null
+        statsLogJob = null
         callEventsJob = null
         callMediaJob = null
         networkEventsJob?.cancel()

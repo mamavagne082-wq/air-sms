@@ -25,6 +25,7 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.text.Editable
+import android.text.SpannableStringBuilder
 import android.text.TextWatcher
 import android.util.Patterns
 import android.view.HapticFeedbackConstants
@@ -78,6 +79,7 @@ import com.airhybrid.app.ui.FriendRequestAdapter
 import com.airhybrid.app.ui.NoteAdapter
 import com.airhybrid.app.ui.PeerAdapter
 import com.airhybrid.app.ui.ThemeManager
+import com.airhybrid.app.ui.VerifiedBadgeHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -566,7 +568,7 @@ class MainActivity : AppCompatActivity() {
                         if (refreshed != null) {
                             currentPeer = refreshed
                             renderPeerAvatarInto(refreshed, tvChatAvatar, ivChatAvatar)
-                            tvChatPeerName.text = refreshed.displayTitle()
+                            bindPeerNameWithBadge(tvChatPeerName, refreshed, convKey)
                             updateChatGateState(refreshed, convKey)
                         }
                     }
@@ -633,8 +635,23 @@ class MainActivity : AppCompatActivity() {
         }
         lifecycleScope.launch {
             store.staffRosterFlow.collect {
-                if (::rowSettingAdminDashboard.isInitialized) {
-                    rowSettingAdminDashboard.visibility = if (store.hasStaffAccess) View.VISIBLE else View.GONE
+                refreshOwnProfileRoleUi()
+                if (store.isSignedIn && ::peerAdapter.isInitialized) {
+                    refreshPeersList()
+                    refreshDiscoverDirectory(store.getDiscoverUsers())
+                    incomingReqAdapter.submitList(store.getIncomingRequests())
+                    outgoingReqAdapter.submitList(store.getOutgoingRequests())
+                    renderCallLogs()
+                    val activePeer = currentPeer
+                    val activeConvKey = currentConversationKey
+                    if (activePeer != null && activeConvKey != null && ::tvChatPeerName.isInitialized) {
+                        bindPeerNameWithBadge(tvChatPeerName, activePeer, activeConvKey)
+                    }
+                    if (activePeer != null && ::layoutContactInfoScreen.isInitialized &&
+                        layoutContactInfoScreen.visibility == View.VISIBLE
+                    ) {
+                        bindPeerNameWithBadge(tvContactInfoName, activePeer)
+                    }
                 }
             }
         }
@@ -962,7 +979,8 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     openChat(peer)
                 }
-            }
+            },
+            staffRoleForPeer = { p -> store.staffRoleFor(p.userId, p.username, p.id) }
         )
         rvPeers.layoutManager = LinearLayoutManager(this)
         rvPeers.adapter = peerAdapter
@@ -982,6 +1000,7 @@ class MainActivity : AppCompatActivity() {
                     it.username.equals(u.username, ignoreCase = true) || it.peerId == u.deviceId
                 }
             },
+            staffRoleForUser = { u -> store.staffRoleFor(u.userId, u.username, u.deviceId) },
             onFollowClick = { u -> handleDiscoverFollowTap(u) }
         )
         rvDiscoverUsers.layoutManager = LinearLayoutManager(this)
@@ -1004,7 +1023,8 @@ class MainActivity : AppCompatActivity() {
                     svc.rejectFriendRequest(entry)
                     Toast.makeText(this@MainActivity, "Request deleted", Toast.LENGTH_SHORT).show()
                 }
-            }
+            },
+            staffRoleForEntry = { entry -> store.staffRoleFor(entry.userId, entry.username, entry.peerId) }
         )
         rvIncomingRequests.layoutManager = LinearLayoutManager(this)
         rvIncomingRequests.adapter = incomingReqAdapter
@@ -1017,7 +1037,8 @@ class MainActivity : AppCompatActivity() {
                     svc.cancelOutgoingRequest(entry)
                     Toast.makeText(this@MainActivity, "Request cancelled", Toast.LENGTH_SHORT).show()
                 }
-            }
+            },
+            staffRoleForEntry = { entry -> store.staffRoleFor(entry.userId, entry.username, entry.peerId) }
         )
         rvOutgoingRequests.layoutManager = LinearLayoutManager(this)
         rvOutgoingRequests.adapter = outgoingReqAdapter
@@ -1639,11 +1660,22 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val fmt = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault())
-        tvCallLogsContent.text = logs.joinToString("\n\n") { entry ->
+        val sb = SpannableStringBuilder()
+        logs.forEachIndexed { idx, entry ->
+            if (idx > 0) sb.append("\n\n")
             val kind = if (entry.isVideo) "Video call" else "Voice call"
             val dir = if (entry.isOutgoing) "↗" else "↙"
-            "$dir  ${entry.peerName}\n     $kind • ${fmt.format(Date(entry.timestamp))}"
+            val peer = store.getPeerByAnyId(entry.peerId) ?: store.getPeerByAnyId(entry.peerName)
+            val role = if (peer != null && !peer.isGroup) {
+                store.staffRoleFor(peer.userId, peer.username, peer.id)
+            } else {
+                store.staffRoleFor(entry.peerId, entry.peerName, entry.peerId)
+            }
+            sb.append("$dir  ").append(entry.peerName)
+            VerifiedBadgeHelper.appendBadgeSpan(sb, tvCallLogsContent, role)
+            sb.append("\n     $kind • ${fmt.format(Date(entry.timestamp))}")
         }
+        tvCallLogsContent.text = sb
     }
 
     private fun showHomeOverflowMenu(anchor: View) {
@@ -1681,12 +1713,24 @@ class MainActivity : AppCompatActivity() {
 
     // ==================== PROFILE & SETTINGS ====================
 
-    private fun openProfileScreen() {
-        tvProfileStatusBubble.text = "${store.emojiStatus} ${store.aboutStatus}"
-        tvProfileBioBody.text = store.aboutStatus.ifBlank { "Tap to write your bio…" }
-        renderProfileAvatar()
+    private fun bindPeerNameWithBadge(
+        target: TextView,
+        peer: Peer,
+        convKey: String = peer.canonicalConversationKey()
+    ) {
+        val role = if (convKey == AppStore.SAVED_MESSAGES_KEY || peer.isGroup) {
+            StaffRole.USER
+        } else {
+            store.staffRoleFor(peer.userId, peer.username, peer.id)
+        }
+        VerifiedBadgeHelper.bindNameWithBadge(target, peer.displayTitle(), role)
+    }
+
+    private fun refreshOwnProfileRoleUi() {
+        if (!::tvProfileName.isInitialized || !::rowSettingAdminDashboard.isInitialized) return
         val myStaff = store.myStaffRole()
-        tvProfileName.text = if (myStaff != StaffRole.USER) "${store.displayName}  •  ${myStaff.badge}" else store.displayName
+        val suffix = if (myStaff != StaffRole.USER) "•  ${myStaff.badge}" else ""
+        VerifiedBadgeHelper.bindNameWithBadge(tvProfileName, store.displayName, myStaff, suffix)
         val roleSuffix = when (myStaff) {
             StaffRole.OWNER -> "  •  OWNER / ADMIN"
             StaffRole.ADMIN -> "  •  ADMIN"
@@ -1697,6 +1741,13 @@ class MainActivity : AppCompatActivity() {
         // Strict Staff-only entry point: View.GONE for all regular users
         rowSettingAdminDashboard.visibility = if (store.hasStaffAccess) View.VISIBLE else View.GONE
         tvSettingAdminSub.text = "Trust & Safety Moderation • Role: ${myStaff.badge}"
+    }
+
+    private fun openProfileScreen() {
+        tvProfileStatusBubble.text = "${store.emojiStatus} ${store.aboutStatus}"
+        tvProfileBioBody.text = store.aboutStatus.ifBlank { "Tap to write your bio…" }
+        renderProfileAvatar()
+        refreshOwnProfileRoleUi()
 
         // Style settings rows as premium grouped rounded cards
         val rowIds = listOf(
@@ -2390,6 +2441,16 @@ class MainActivity : AppCompatActivity() {
                 refreshPeersList()
             }
         }
+        serviceCollectJobs += lifecycleScope.launch {
+            svc.roleAppointedEvents.collect { role ->
+                val msg = when (role) {
+                    StaffRole.ADMIN -> "Congratulations! You are now a verified AM Air Admin."
+                    StaffRole.MODERATOR -> "You have been appointed as AM Air Moderator."
+                    else -> return@collect
+                }
+                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+            }
+        }
         svc.setUiForeground(true)
         serviceCollectJobs += lifecycleScope.launch {
             svc.callSignals.collect { (peerId, jsonStr) -> handleIncomingCallSignal(peerId, jsonStr) }
@@ -2545,9 +2606,8 @@ class MainActivity : AppCompatActivity() {
             nm?.cancel(resolvedPeer.id.hashCode())
         }
 
-        val displayName = resolvedPeer.displayTitle()
         renderPeerAvatarInto(resolvedPeer, tvChatAvatar, ivChatAvatar)
-        tvChatPeerName.text = displayName
+        bindPeerNameWithBadge(tvChatPeerName, resolvedPeer, convKey)
         updateChatGateState(resolvedPeer, convKey)
         refreshChatHeaderSubtitle()
 
@@ -2613,7 +2673,7 @@ class MainActivity : AppCompatActivity() {
         val dotColor = if (store.isBlocked(peer.id)) R.color.status_danger else ThemeManager.routeColorRes(peer.route)
         viewContactInfoDot.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, dotColor))
 
-        tvContactInfoName.text = peer.displayTitle()
+        bindPeerNameWithBadge(tvContactInfoName, peer)
         // Strict Telegram-style privacy: show ONLY @username (and bio/User ID) — NEVER Gmail or phone!
         val handleParts = buildList {
             if (peer.username.isNotBlank()) add("@${peer.username}")

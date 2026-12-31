@@ -126,6 +126,9 @@ class RelayService : Service() {
     private val _peerUpdates = MutableSharedFlow<Peer>(extraBufferCapacity = 32)
     val peerUpdates: SharedFlow<Peer> = _peerUpdates.asSharedFlow()
 
+    private val _roleAppointedEvents = MutableSharedFlow<StaffRole>(extraBufferCapacity = 8)
+    val roleAppointedEvents: SharedFlow<StaffRole> = _roleAppointedEvents.asSharedFlow()
+
     private val _callSignals = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 16)
     val callSignals: SharedFlow<Pair<String, String>> = _callSignals.asSharedFlow()
 
@@ -238,6 +241,9 @@ class RelayService : Service() {
             },
             onConnectedCallback = {
                 serviceScope.launch {
+                    if (store.isOwner) {
+                        syncMasterStaffRosterIfOwner()
+                    }
                     flushPendingAndDtnQueue()
                     runCatching {
                         onlineTransport.fetchCustomRelayUsers().forEach { store.upsertDiscoverUser(it) }
@@ -563,6 +569,28 @@ class RelayService : Service() {
         }
     }
 
+    fun syncMasterStaffRosterIfOwner(extraTargets: List<String> = emptyList()): Boolean {
+        if (!store.isOwner) return false
+        val roster = store.getStaffRoster()
+        val admins = roster.filterValues { it == StaffRole.ADMIN }.keys.sorted()
+        val moderators = roster.filterValues { it == StaffRole.MODERATOR }.keys.sorted()
+        val updatedAt = System.currentTimeMillis()
+        val canonical = "MASTER_ROSTER|$updatedAt|${admins.joinToString(",")}|${moderators.joinToString(",")}|${store.username}|${store.userId}|${store.deviceId}"
+        val sig = CryptoManager.signEcdsa(store.identityKeyPair.private, canonical)
+        val masterJson = org.json.JSONObject().apply {
+            put("admins", org.json.JSONArray(admins))
+            put("moderators", org.json.JSONArray(moderators))
+            put("updatedAt", updatedAt)
+            put("actorUsername", store.username)
+            put("actorUserId", store.userId)
+            put("actorDeviceId", store.deviceId)
+            put("actorPubKey", store.publicKeyBase64)
+            put("sig", sig)
+        }.toString()
+        val allTargets = (admins + moderators + extraTargets).distinct()
+        return onlineTransport.publishMasterStaffRoster(masterJson, allTargets)
+    }
+
     fun publishOwnerRoleUpdate(
         targetUsername: String,
         targetUserId: String,
@@ -591,7 +619,9 @@ class RelayService : Service() {
         }.toString()
         store.applyStaffRoleFromVerifiedOwner(cleanU, cleanUid, cleanDid, role)
         val targets = resolveAdminTargets(cleanU, cleanUid, cleanDid)
-        return onlineTransport.publishAdminRole(targets, json)
+        val directOk = onlineTransport.publishAdminRole(targets, json)
+        val masterOk = syncMasterStaffRosterIfOwner(targets)
+        return directOk || masterOk
     }
 
     fun publishAdminBanOrWarn(
@@ -637,32 +667,60 @@ class RelayService : Service() {
 
     private fun handleIncomingAdminRolePacket(jsonText: String) {
         val obj = runCatching { org.json.JSONObject(jsonText) }.getOrNull() ?: return
-        val role = StaffRole.fromName(obj.optString("role"))
-        val targetU = obj.optString("targetUsername", "").trim().lowercase().removePrefix("@")
-        val targetUid = obj.optString("targetUserId", "").trim()
-        val targetDid = obj.optString("targetDeviceId", "").trim()
-        val ts = obj.optLong("ts", 0L)
         val actorU = obj.optString("actorUsername", "").trim().lowercase().removePrefix("@")
         val actorUid = obj.optString("actorUserId", "").trim()
         val actorDid = obj.optString("actorDeviceId", "").trim()
         val actorPubB64 = obj.optString("actorPubKey", "")
         val sig = obj.optString("sig", "")
 
-        // Strictly reject role updates NOT originating from OWNER (985487 / @alaminislam3829)
+        // Strictly reject ANY role updates NOT originating from OWNER (985487 / @alaminislam3829)
         if (!store.isOwnerAccountPublic(actorUid, actorU)) return
         val actorPub = CryptoManager.decodePublicKey(actorPubB64) ?: return
         if (CryptoManager.deriveDeviceId(actorPub) != actorDid) return
-        val canonical = "ROLE|${role.name}|$targetU|$targetUid|$targetDid|$ts|$actorU|$actorUid|$actorDid"
-        if (!CryptoManager.verifyEcdsa(actorPubB64, canonical, sig)) return
 
+        val prevRole = store.myStaffRole()
         val wasStaff = store.hasStaffAccess
-        store.applyStaffRoleFromVerifiedOwner(targetU, targetUid, targetDid, role)
-        if (wasStaff != store.hasStaffAccess ||
-            targetU == store.username.lowercase() ||
-            targetUid == store.userId ||
-            targetDid == store.deviceId
-        ) {
+
+        if (obj.has("admins") || obj.has("moderators")) {
+            val adminsArr = obj.optJSONArray("admins")
+            val modsArr = obj.optJSONArray("moderators")
+            val admins = buildList {
+                if (adminsArr != null) {
+                    for (i in 0 until adminsArr.length()) {
+                        adminsArr.optString(i, "").trim().lowercase().removePrefix("@")
+                            .takeIf { it.isNotEmpty() }?.let(::add)
+                    }
+                }
+            }.sorted()
+            val mods = buildList {
+                if (modsArr != null) {
+                    for (i in 0 until modsArr.length()) {
+                        modsArr.optString(i, "").trim().lowercase().removePrefix("@")
+                            .takeIf { it.isNotEmpty() }?.let(::add)
+                    }
+                }
+            }.sorted()
+            val updatedAt = obj.optLong("updatedAt", 0L)
+            val canonical = "MASTER_ROSTER|$updatedAt|${admins.joinToString(",")}|${mods.joinToString(",")}|$actorU|$actorUid|$actorDid"
+            if (!CryptoManager.verifyEcdsa(actorPubB64, canonical, sig)) return
+            store.replaceStaffRosterFromVerifiedOwnerMaster(admins, mods)
+        } else {
+            val role = StaffRole.fromName(obj.optString("role"))
+            val targetU = obj.optString("targetUsername", "").trim().lowercase().removePrefix("@")
+            val targetUid = obj.optString("targetUserId", "").trim()
+            val targetDid = obj.optString("targetDeviceId", "").trim()
+            val ts = obj.optLong("ts", 0L)
+            val canonical = "ROLE|${role.name}|$targetU|$targetUid|$targetDid|$ts|$actorU|$actorUid|$actorDid"
+            if (!CryptoManager.verifyEcdsa(actorPubB64, canonical, sig)) return
+            store.applyStaffRoleFromVerifiedOwner(targetU, targetUid, targetDid, role)
+        }
+
+        val nextRole = store.myStaffRole()
+        if (wasStaff != store.hasStaffAccess || nextRole != prevRole) {
             onlineTransport.updateSubscriptions()
+            if ((nextRole == StaffRole.ADMIN || nextRole == StaffRole.MODERATOR) && nextRole != prevRole) {
+                _roleAppointedEvents.tryEmit(nextRole)
+            }
         }
     }
 

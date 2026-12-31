@@ -654,6 +654,21 @@ class AppStore private constructor(context: Context) {
     }
 
     @Synchronized
+    fun replaceStaffRosterFromVerifiedOwnerMaster(admins: List<String>, moderators: List<String>) {
+        val next = linkedMapOf<String, StaffRole>()
+        admins.map { it.trim().lowercase().removePrefix("@") }
+            .filter { it.isNotEmpty() && !isOwnerAccountPublic(it, it) }
+            .forEach { next[it] = StaffRole.ADMIN }
+        moderators.map { it.trim().lowercase().removePrefix("@") }
+            .filter { it.isNotEmpty() && !isOwnerAccountPublic(it, it) && !next.containsKey(it) }
+            .forEach { next[it] = StaffRole.MODERATOR }
+        val obj = JSONObject()
+        next.forEach { (k, v) -> obj.put(k, v.name) }
+        prefs.edit().putString(KEY_STAFF_ROSTER, obj.toString()).apply()
+        sharedStaffRosterFlow.value = next
+    }
+
+    @Synchronized
     fun getAllEnforcements(): List<AccountEnforcement> {
         val raw = prefs.getString(KEY_ALL_ENFORCEMENTS, null) ?: return emptyList()
         return runCatching {

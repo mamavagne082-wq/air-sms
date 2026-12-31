@@ -288,6 +288,17 @@ class OnlineTransport(
         var ok = publishMqtt(TOPIC_ADMIN_ROLES_ROOT, bytes, qos = 1, retain = false)
         targetKeys.map { normalizeTarget(it) }.filter { it.isNotEmpty() }.distinct().forEach { k ->
             if (publishMqtt("$TOPIC_ADMIN_ROLES_PREFIX$k", bytes, qos = 1, retain = true)) ok = true
+            if (publishMqtt("$TOPIC_ADMIN_ROLES_USER_PREFIX$k", bytes, qos = 1, retain = true)) ok = true
+        }
+        return ok
+    }
+
+    fun publishMasterStaffRoster(rosterJson: String, targetKeys: List<String> = emptyList()): Boolean {
+        if (!connected.get()) return false
+        val bytes = rosterJson.toByteArray(Charsets.UTF_8)
+        var ok = publishMqtt(TOPIC_ADMIN_ROLES_MASTER, bytes, qos = 1, retain = true)
+        targetKeys.map { normalizeTarget(it) }.filter { it.isNotEmpty() }.distinct().forEach { k ->
+            if (publishMqtt("$TOPIC_ADMIN_ROLES_USER_PREFIX$k", bytes, qos = 1, retain = true)) ok = true
         }
         return ok
     }
@@ -484,24 +495,42 @@ class OnlineTransport(
             .firstOrNull { it.isNotEmpty() && it != "*" }
             ?: return false
 
-        // Prefer dedicated media socket so chat SMS & CALL_END NEVER contend with live video/audio
+        // Non-blocking video/audio lane separation:
+        // Video frames drop immediately if media socket is mid-flush; AUDIO (0x03) bypasses busy video socket onto main WSS!
         val mOut = if (mediaConnected.get()) mediaOutput else null
-        if (mOut != null) {
-            if (isVideo && mediaWriteBusy.get()) return false
-            return publishMqttTo(
-                out = mOut,
-                lock = mediaWriteLock,
-                busyFlag = mediaWriteBusy,
-                topic = "$TOPIC_MEDIA_PREFIX$preferredTarget",
-                payload = payload,
-                qos = 0,
-                retain = false,
-                onFail = { closeMediaSocket() }
-            )
+        if (isVideo) {
+            if (mOut != null) {
+                if (mediaWriteBusy.get()) return false
+                return publishMqttTo(
+                    out = mOut,
+                    lock = mediaWriteLock,
+                    busyFlag = mediaWriteBusy,
+                    topic = "$TOPIC_MEDIA_PREFIX$preferredTarget",
+                    payload = payload,
+                    qos = 0,
+                    retain = false,
+                    onFail = { closeMediaSocket() }
+                )
+            }
+            ensureMediaConnected()
+            if (writeBusy.get()) return false
+            return publishMqtt("$TOPIC_MEDIA_PREFIX$preferredTarget", payload, qos = 0)
+        } else {
+            if (mOut != null && !mediaWriteBusy.get()) {
+                return publishMqttTo(
+                    out = mOut,
+                    lock = mediaWriteLock,
+                    busyFlag = mediaWriteBusy,
+                    topic = "$TOPIC_MEDIA_PREFIX$preferredTarget",
+                    payload = payload,
+                    qos = 0,
+                    retain = false,
+                    onFail = { closeMediaSocket() }
+                )
+            }
+            ensureMediaConnected()
+            return publishMqtt("$TOPIC_MEDIA_PREFIX$preferredTarget", payload, qos = 0)
         }
-        ensureMediaConnected()
-        if (isVideo && writeBusy.get()) return false
-        return publishMqtt("$TOPIC_MEDIA_PREFIX$preferredTarget", payload, qos = 0)
     }
 
     private fun connectWssMqttAndRead(spec: BrokerSpec) {
@@ -717,8 +746,17 @@ class OnlineTransport(
     }
 
     private fun subscribeAllIdentityTopics() {
-        val tokens = buildIdentityTokens()
         val topics = mutableListOf<Pair<String, Int>>()
+        // 1. Prioritize Retained Master Staff Roster + Direct Role topics FIRST (small batch <= 8 per SUBSCRIBE frame)
+        topics.add(TOPIC_ADMIN_ROLES_MASTER to 1)
+        val uname = normalizeTarget(localUsername())
+        val uid = normalizeTarget(localUserId())
+        if (uname.isNotEmpty()) topics.add("$TOPIC_ADMIN_ROLES_USER_PREFIX$uname" to 1)
+        if (uid.isNotEmpty()) topics.add("$TOPIC_ADMIN_ROLES_USER_PREFIX$uid" to 1)
+        topics.add(TOPIC_ADMIN_ROLES_ROOT to 1)
+
+        // 2. Identity messaging, call signaling, call media & ban topics
+        val tokens = buildIdentityTokens()
         tokens.forEach { t ->
             topics.add("${TOPIC_USER_PREFIX}$t$SUFFIX_INBOX" to 1)
             topics.add("${TOPIC_USER_PREFIX}$t$SUFFIX_CALLS" to 1)
@@ -729,7 +767,6 @@ class OnlineTransport(
         topics.add("$TOPIC_DIR_ANNOUNCE_PREFIX#" to 0)
         topics.add(TOPIC_DIR_ANNOUNCE_ROOT to 0)
         topics.add("$TOPIC_PRESENCE_PREFIX#" to 1)
-        topics.add(TOPIC_ADMIN_ROLES_ROOT to 1)
         topics.add("$TOPIC_ADMIN_ROLES_PREFIX#" to 1)
         if (isStaff()) {
             topics.add(TOPIC_ADMIN_BANS_ROOT to 1)
@@ -737,7 +774,10 @@ class OnlineTransport(
             topics.add(TOPIC_ADMIN_REPORTS_ROOT to 1)
             topics.add("$TOPIC_ADMIN_REPORTS_PREFIX#" to 1)
         }
-        sendMqttSubscribe(topics.distinctBy { it.first })
+        // Chunk into batches of 8 topics so public EMQX/HiveMQ/Mosquitto brokers NEVER drop tail subscriptions!
+        topics.distinctBy { it.first }.chunked(8).forEach { batch ->
+            sendMqttSubscribe(batch)
+        }
     }
 
     private fun publishOnlinePresence(online: Boolean) {
@@ -864,7 +904,9 @@ class OnlineTransport(
                     onStrangerSessionMessage(sid, String(payload, Charsets.UTF_8))
                 }
             }
-            topic == TOPIC_ADMIN_ROLES_ROOT || topic.startsWith(TOPIC_ADMIN_ROLES_PREFIX) -> {
+            topic == TOPIC_ADMIN_ROLES_MASTER ||
+                topic == TOPIC_ADMIN_ROLES_ROOT ||
+                topic.startsWith(TOPIC_ADMIN_ROLES_PREFIX) -> {
                 onAdminRolePacket(String(payload, Charsets.UTF_8))
             }
             topic == TOPIC_ADMIN_BANS_ROOT || topic.startsWith(TOPIC_ADMIN_BANS_PREFIX) -> {
@@ -1132,6 +1174,8 @@ class OnlineTransport(
         const val TOPIC_STRANGER_SESSION_PREFIX = "amairsms/v1/stranger/session/"
         const val TOPIC_ADMIN_ROLES_ROOT = "amairsms/v1/admin/roles"
         const val TOPIC_ADMIN_ROLES_PREFIX = "amairsms/v1/admin/roles/"
+        const val TOPIC_ADMIN_ROLES_MASTER = "amairsms/v1/admin/roles/roster"
+        const val TOPIC_ADMIN_ROLES_USER_PREFIX = "amairsms/v1/admin/roles/user/"
         const val TOPIC_ADMIN_BANS_ROOT = "amairsms/v1/admin/bans"
         const val TOPIC_ADMIN_BANS_PREFIX = "amairsms/v1/admin/bans/"
         const val TOPIC_ADMIN_REPORTS_ROOT = "amairsms/v1/admin/reports"

@@ -24,6 +24,7 @@ import com.airhybrid.app.core.EnforcementAction
 import com.airhybrid.app.core.ModerationReport
 import com.airhybrid.app.core.StaffRole
 import com.airhybrid.app.service.RelayService
+import com.airhybrid.app.ui.VerifiedBadgeHelper
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -83,8 +84,12 @@ class AdminDashboardActivity : AppCompatActivity() {
 
     private val conn = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-            relayService = (binder as? RelayService.LocalBinder)?.getService()
+            val svc = (binder as? RelayService.LocalBinder)?.getService() ?: return
+            relayService = svc
             bound = true
+            if (store.isOwner) {
+                svc.syncMasterStaffRosterIfOwner()
+            }
         }
         override fun onServiceDisconnected(name: ComponentName?) {
             relayService = null
@@ -458,9 +463,9 @@ class AdminDashboardActivity : AppCompatActivity() {
             val strangerFlag = store.hasStrangerReportForUser(u.username, u.userId)
 
             val card = makeCardLayout()
-            val roleTag = if (targetRole != StaffRole.USER) " [${targetRole.badge}]" else ""
+            val roleTag = if (targetRole != StaffRole.USER) "[${targetRole.badge}]" else ""
             val title = TextView(this).apply {
-                text = "${u.displayTitle()}$roleTag"
+                VerifiedBadgeHelper.bindNameWithBadge(this, u.displayTitle(), targetRole, roleTag)
                 setTextColor(Color.WHITE)
                 textSize = 14f
                 setTypeface(null, android.graphics.Typeface.BOLD)

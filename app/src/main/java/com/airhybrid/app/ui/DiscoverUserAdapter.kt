@@ -10,15 +10,17 @@ import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import com.airhybrid.app.R
 import com.airhybrid.app.core.DiscoverUser
+import com.airhybrid.app.core.StaffRole
 
 /**
  * Instagram-style "Suggested / All Users" directory adapter inside Requests tab (DiffUtil-powered).
- * Shows @username, Display Name, Avatar, Bio — strictly NEVER exposes email or phone number.
+ * Shows @username, Display Name, Blue Verified badge (Admin/Owner), Bio — NEVER exposes email or phone.
  */
 class DiscoverUserAdapter(
     private val isAlreadyFriend: (DiscoverUser) -> Boolean,
     private val isFollowing: (DiscoverUser) -> Boolean,
     private val isFollowingUs: (DiscoverUser) -> Boolean,
+    private val staffRoleForUser: (DiscoverUser) -> StaffRole = { StaffRole.USER },
     private val onFollowClick: (DiscoverUser) -> Unit
 ) : RecyclerView.Adapter<DiscoverUserAdapter.VH>() {
 
@@ -26,7 +28,8 @@ class DiscoverUserAdapter(
         val user: DiscoverUser,
         val friends: Boolean,
         val following: Boolean,
-        val follower: Boolean
+        val follower: Boolean,
+        val staffRole: StaffRole
     )
 
     private val items = mutableListOf<DiscRow>()
@@ -37,7 +40,8 @@ class DiscoverUserAdapter(
                 user = u,
                 friends = isAlreadyFriend(u),
                 following = isFollowing(u),
-                follower = isFollowingUs(u)
+                follower = isFollowingUs(u),
+                staffRole = staffRoleForUser(u)
             )
         }
         val old = items.toList()
@@ -75,7 +79,7 @@ class DiscoverUserAdapter(
             val u = row.user
             val title = u.displayTitle()
             tvAvatar.text = title.firstOrNull()?.uppercaseChar()?.toString() ?: "A"
-            tvName.text = title
+            VerifiedBadgeHelper.bindNameWithBadge(tvName, title, row.staffRole)
             val bioPart = u.bio.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
             tvMeta.text = "@${u.username}$bioPart"
 

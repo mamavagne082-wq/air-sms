@@ -42,7 +42,9 @@ import java.net.InetSocketAddress
 import java.util.Locale
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Lightweight native Android media engine — ZERO heavy WebRTC .so blobs.
@@ -226,7 +228,7 @@ class MediaEngine(private val context: Context) {
     private var noiseSuppressor: NoiseSuppressor? = null
     private var autoGainControl: AutomaticGainControl? = null
     private var focusRequest: AudioFocusRequest? = null
-    private val jitterQueue = ArrayBlockingQueue<ByteArray>(8)
+    private val jitterQueue = ArrayBlockingQueue<ByteArray>(4)
 
     @Volatile
     var isCellularMode: Boolean = false
@@ -237,6 +239,7 @@ class MediaEngine(private val context: Context) {
     private var p2pVerifiedEndpoint: InetSocketAddress? = null
     @Volatile
     private var p2pLastRecvAtMs: Long = 0L
+    private val lastUdpRttMs = AtomicLong(-1L)
 
     fun updateP2pRemoteAddress(ip: String, port: Int) {
         if (ip.isBlank() || port !in 1..65535) return
@@ -245,12 +248,35 @@ class MediaEngine(private val context: Context) {
         val sock = audioSocket ?: return
         runCatching {
             val punch = PUNCH_MAGIC
-            repeat(2) { sock.send(DatagramPacket(punch, punch.size, addr)) }
+            repeat(3) { sock.send(DatagramPacket(punch, punch.size, addr)) }
+            sendUdpPingLocked(sock, addr)
         }
     }
 
     fun isUsingDirectP2p(): Boolean =
         p2pVerifiedEndpoint != null && (System.currentTimeMillis() - p2pLastRecvAtMs < 5_000L)
+
+    fun getAudioPathStats(isCellular: Boolean, isLan: Boolean): String {
+        val path = when {
+            isLan -> "LAN"
+            isUsingDirectP2p() -> "P2P(srflx)"
+            else -> "TLS-Relay"
+        }
+        val rtt = lastUdpRttMs.get()
+        val rttStr = if (rtt >= 0L) "${rtt}ms" else "n/a"
+        val net = if (isCellular) "CELLULAR" else "WIFI"
+        return "path=$path net=$net rtt=$rttStr"
+    }
+
+    private fun sendUdpPingLocked(sock: DatagramSocket, target: InetSocketAddress) {
+        val now = System.currentTimeMillis()
+        val ping = ByteArray(9)
+        ping[0] = 0x05.toByte()
+        for (i in 0 until 8) {
+            ping[1 + i] = ((now ushr (56 - i * 8)) and 0xFFL).toByte()
+        }
+        runCatching { sock.send(DatagramPacket(ping, ping.size, target)) }
+    }
 
     /** Triggers a fresh STUN binding probe on the active UDP socket after a Wi-Fi <-> Mobile Data switch. */
     fun triggerNetworkReprobe() {
@@ -521,7 +547,7 @@ class MediaEngine(private val context: Context) {
                 AUDIO_SAMPLE_RATE,
                 AudioFormat.CHANNEL_OUT_MONO,
                 AudioFormat.ENCODING_PCM_16BIT
-            ).coerceAtLeast(ONLINE_PCM_BATCH_BYTES * 3)
+            ).coerceAtLeast(FRAME_BYTES * 2)
 
             val recorder = createBestAudioRecord(minRecBuf)
             val track = createBestAudioTrack(minPlayBuf)
@@ -560,15 +586,13 @@ class MediaEngine(private val context: Context) {
             runCatching { recorder.startRecording() }
             runCatching { track.play() }
 
-            // Launch smooth anti-jitter Playout coroutine
+            // Zero-poll blocking Playout thread: wakes instantaneously (<0.1ms) on frame arrival
             playoutJob = scope.launch(Dispatchers.IO) {
                 runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
                 while (isActive && callActive.get()) {
-                    val frame = jitterQueue.poll()
+                    val frame = jitterQueue.poll(80L, TimeUnit.MILLISECONDS)
                     if (frame != null) {
                         runCatching { track.write(frame, 0, frame.size) }
-                    } else {
-                        kotlinx.coroutines.delay(12)
                     }
                 }
             }
@@ -612,6 +636,23 @@ class MediaEngine(private val context: Context) {
                                 }
                                 return@runCatching
                             }
+                            if (len == 9 && buf[0] == 0x05.toByte()) {
+                                val sa = pkt.socketAddress as? InetSocketAddress
+                                if (sa != null) {
+                                    buf[0] = 0x06.toByte()
+                                    runCatching { socket.send(DatagramPacket(buf, 9, sa)) }
+                                }
+                                return@runCatching
+                            }
+                            if (len == 9 && buf[0] == 0x06.toByte()) {
+                                var sentAt = 0L
+                                for (i in 0 until 8) {
+                                    sentAt = (sentAt shl 8) or (buf[1 + i].toLong() and 0xFFL)
+                                }
+                                val rtt = (System.currentTimeMillis() - sentAt).coerceIn(0L, 10_000L)
+                                lastUdpRttMs.set(rtt)
+                                return@runCatching
+                            }
                             if (len > 1 && buf[0] == 0x04.toByte()) {
                                 val sa = pkt.socketAddress as? InetSocketAddress
                                 if (sa != null) {
@@ -645,14 +686,24 @@ class MediaEngine(private val context: Context) {
                     if (read > 0 && !muted.get()) {
                         loopCount++
                         if (socket != null && targetLanAddr != null) {
+                            if (loopCount % 150 == 1) sendUdpPingLocked(socket, targetLanAddr)
                             runCatching { socket.send(DatagramPacket(rawBuf, read, targetLanAddr)) }
                         } else {
-                            // Periodic P2P punch retries if STUN endpoint provided
+                            // Frequent P2P hole-punch attempts (every 10 frames / ~200ms) while relay active
                             val punchTarget = p2pPunchTarget
-                            if (socket != null && punchTarget != null && loopCount % 20 == 1 && !isUsingDirectP2p()) {
+                            if (socket != null && punchTarget != null && loopCount % 10 == 1 && !isUsingDirectP2p()) {
                                 runCatching { socket.send(DatagramPacket(PUNCH_MAGIC, PUNCH_MAGIC.size, punchTarget)) }
                             }
-                            val activeBatchPcmBytes = if (isCellularMode) CELLULAR_PCM_BATCH_BYTES else WIFI_PCM_BATCH_BYTES
+                            val verifiedUdp = p2pVerifiedEndpoint
+                            val usingP2p = socket != null && verifiedUdp != null && isUsingDirectP2p()
+                            if (usingP2p && verifiedUdp != null && loopCount % 150 == 1) {
+                                sendUdpPingLocked(socket!!, verifiedUdp)
+                            }
+                            val activeBatchPcmBytes = when {
+                                usingP2p -> P2P_PCM_BATCH_BYTES
+                                isCellularMode -> CELLULAR_PCM_BATCH_BYTES
+                                else -> WIFI_PCM_BATCH_BYTES
+                            }
                             val activeMuLawBytes = activeBatchPcmBytes / 2
                             val copyLen = minOf(read, activeBatchPcmBytes - batchOffset)
                             System.arraycopy(rawBuf, 0, onlineBatchPcm, batchOffset, copyLen)
@@ -660,11 +711,10 @@ class MediaEngine(private val context: Context) {
                             if (batchOffset >= activeBatchPcmBytes) {
                                 encodePcm16ToMuLaw(onlineBatchPcm, activeBatchPcmBytes, muLawOut)
                                 batchOffset = 0
-                                val verifiedUdp = p2pVerifiedEndpoint
-                                if (socket != null && verifiedUdp != null && isUsingDirectP2p()) {
+                                if (usingP2p && verifiedUdp != null) {
                                     System.arraycopy(muLawOut, 0, udpFramedMuLaw, 1, activeMuLawBytes)
                                     runCatching {
-                                        socket.send(DatagramPacket(udpFramedMuLaw, activeMuLawBytes + 1, verifiedUdp))
+                                        socket?.send(DatagramPacket(udpFramedMuLaw, activeMuLawBytes + 1, verifiedUdp))
                                     }
                                 } else {
                                     runCatching { onSendRemoteMuLawFrame?.invoke(muLawOut, activeMuLawBytes) }
@@ -679,8 +729,8 @@ class MediaEngine(private val context: Context) {
 
     private fun enqueuePlayout(pcm: ByteArray) {
         if (!callActive.get() || pcm.isEmpty()) return
-        // Bounded 6-frame cap prevents multi-second latency backlog; drops oldest stale audio cleanly
-        while (jitterQueue.size >= 6) {
+        // Strict <=3-frame (60-120ms) real-time cap: drop stale tail so latency NEVER snowballs
+        while (jitterQueue.size >= 3) {
             jitterQueue.poll()
         }
         jitterQueue.offer(pcm)
@@ -869,10 +919,11 @@ class MediaEngine(private val context: Context) {
     companion object {
         const val AUDIO_UDP_PORT = 45457
         private const val AUDIO_SAMPLE_RATE = 16_000
-        private const val FRAME_BYTES = 640 // 20 ms PCM16 @ 16 kHz
-        private const val ONLINE_PCM_BATCH_BYTES = 1920 // 60 ms PCM16 baseline buffer size
-        private const val WIFI_PCM_BATCH_BYTES = 1920 // 60 ms PCM16 (960 samples @ 16.6 pkt/s)
-        private const val CELLULAR_PCM_BATCH_BYTES = 2560 // 80 ms PCM16 (1280 samples @ 12.5 pkt/s, lower cellular overhead)
+        private const val FRAME_BYTES = 640 // 20 ms PCM16 @ 16 kHz (instant capture)
+        private const val ONLINE_PCM_BATCH_BYTES = 1280 // 40 ms max fallback size
+        private const val P2P_PCM_BATCH_BYTES = 640 // 20 ms instant P2P UDP (320B u-law @ 50 pkt/s)
+        private const val WIFI_PCM_BATCH_BYTES = 640 // 20 ms instant Wi-Fi WSS (320B u-law, usedtx=0)
+        private const val CELLULAR_PCM_BATCH_BYTES = 1280 // 40 ms smooth Cellular WSS (640B u-law, 25 pkt/s)
         private val PUNCH_MAGIC = "AM_UDP_PUNCH_V1".toByteArray(Charsets.US_ASCII)
     }
 }

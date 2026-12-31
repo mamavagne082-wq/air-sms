@@ -10,29 +10,22 @@ import androidx.recyclerview.widget.RecyclerView
 import com.airhybrid.app.R
 import com.airhybrid.app.core.FriendRequestEntry
 import com.airhybrid.app.core.ImageCacheHelper
+import com.airhybrid.app.core.StaffRole
 
 class FriendRequestAdapter(
     private val isIncomingList: Boolean,
     private val onAccept: (FriendRequestEntry) -> Unit = {},
-    private val onRejectOrCancel: (FriendRequestEntry) -> Unit
+    private val onRejectOrCancel: (FriendRequestEntry) -> Unit,
+    private val staffRoleForEntry: (FriendRequestEntry) -> StaffRole = { StaffRole.USER }
 ) : RecyclerView.Adapter<FriendRequestAdapter.ReqViewHolder>() {
 
     private val items = mutableListOf<FriendRequestEntry>()
 
     fun submitList(list: List<FriendRequestEntry>) {
         val next = list.sortedByDescending { it.timestamp }
-        val old = items.toList()
-        val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
-            override fun getOldListSize(): Int = old.size
-            override fun getNewListSize(): Int = next.size
-            override fun areItemsTheSame(oldPos: Int, newPos: Int): Boolean =
-                old[oldPos].id == next[newPos].id
-            override fun areContentsTheSame(oldPos: Int, newPos: Int): Boolean =
-                old[oldPos] == next[newPos]
-        })
         items.clear()
         items.addAll(next)
-        diff.dispatchUpdatesTo(this)
+        notifyDataSetChanged()
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ReqViewHolder {
@@ -58,7 +51,7 @@ class FriendRequestAdapter(
         fun bind(entry: FriendRequestEntry) {
             val label = entry.name.ifBlank { entry.username.ifBlank { entry.peerId.take(8) } }
             tvAvatar.text = label.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
-            tvName.text = label
+            VerifiedBadgeHelper.bindNameWithBadge(tvName, label, staffRoleForEntry(entry))
 
             ImageCacheHelper.loadFileAsync(
                 imageView = ivAvatar,

@@ -12,6 +12,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.airhybrid.app.R
 import com.airhybrid.app.core.ImageCacheHelper
 import com.airhybrid.app.core.Peer
+import com.airhybrid.app.core.StaffRole
 import com.airhybrid.app.core.StoryEntry
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -20,10 +21,16 @@ import java.util.Locale
 class PeerAdapter(
     private val onClick: (Peer) -> Unit,
     private val onLongClick: (Peer) -> Unit,
-    private val onAvatarClick: (Peer) -> Unit = onClick
+    private val onAvatarClick: (Peer) -> Unit = onClick,
+    private val staffRoleForPeer: (Peer) -> StaffRole = { StaffRole.USER }
 ) : RecyclerView.Adapter<PeerAdapter.PeerViewHolder>() {
 
-    private data class PeerRow(val peer: Peer, val hasStory: Boolean, val presenceOnline: Boolean?)
+    private data class PeerRow(
+        val peer: Peer,
+        val hasStory: Boolean,
+        val presenceOnline: Boolean?,
+        val staffRole: StaffRole
+    )
 
     private val items = mutableListOf<PeerRow>()
     private val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
@@ -42,7 +49,7 @@ class PeerAdapter(
                 ?: presenceByKey[p.username.trim().lowercase().removePrefix("@")]
                 ?: presenceByKey[p.userId.trim().lowercase()]
                 ?: presenceByKey[p.id.trim().lowercase()]
-            PeerRow(p, hasStory, explicitOnline)
+            PeerRow(p, hasStory, explicitOnline, if (p.isGroup) StaffRole.USER else staffRoleForPeer(p))
         }
         val old = items.toList()
         val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
@@ -66,7 +73,7 @@ class PeerAdapter(
 
     override fun onBindViewHolder(holder: PeerViewHolder, position: Int) {
         val row = items[position]
-        holder.bind(row.peer, row.hasStory, row.presenceOnline)
+        holder.bind(row.peer, row.hasStory, row.presenceOnline, row.staffRole)
     }
 
     override fun getItemCount(): Int = items.size
@@ -83,11 +90,16 @@ class PeerAdapter(
         private val dot: View = itemView.findViewById(R.id.viewPeerDot)
         private val unread: TextView = itemView.findViewById(R.id.tvPeerUnread)
 
-        fun bind(peer: Peer, hasStory: Boolean, presenceOnline: Boolean?) {
+        fun bind(peer: Peer, hasStory: Boolean, presenceOnline: Boolean?, staffRole: StaffRole) {
             val ctx = itemView.context
             val displayName = peer.displayTitle()
             avatar.text = displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
-            name.text = if (peer.emojiStatus.isNotBlank()) "$displayName ${peer.emojiStatus}" else displayName
+            VerifiedBadgeHelper.bindNameWithBadge(
+                textView = name,
+                displayName = displayName,
+                role = staffRole,
+                suffixText = peer.emojiStatus.trim()
+            )
 
             storyRing.visibility = if (hasStory) View.VISIBLE else View.GONE
 

@@ -26,6 +26,7 @@ import com.airhybrid.app.core.ImageCacheHelper
 import com.airhybrid.app.core.MusicCatalogClient
 import com.airhybrid.app.core.StoryEntry
 import com.airhybrid.app.core.StoryFilterHelper
+import com.airhybrid.app.ui.VerifiedBadgeHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -171,7 +172,9 @@ class StoryViewerActivity : AppCompatActivity() {
             store.recordStoryView(story.id, "${store.displayName} (@${store.username})")
         }
 
-        tvAuthor.text = if (story.isMine) "My Story  (${currentIndex + 1}/${stories.size})" else story.authorName
+        val authorTitle = if (story.isMine) "My Story  (${currentIndex + 1}/${stories.size})" else story.authorName
+        val authorRole = if (story.isMine) store.myStaffRole() else store.staffRoleFor("", story.peerKey)
+        VerifiedBadgeHelper.bindNameWithBadge(tvAuthor, authorTitle, authorRole)
 
         if (story.emojiSticker.isNotBlank()) {
             tvEmojiOverlay.text = story.emojiSticker
