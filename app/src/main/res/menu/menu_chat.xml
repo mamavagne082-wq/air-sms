@@ -4,5 +4,6 @@
     <item android:id="@+id/action_toggle_favorite" android:title="Add to Favorites" />
     <item android:id="@+id/action_screen_share" android:title="@string/menu_screen_share" />
     <item android:id="@+id/action_toggle_block" android:title="@string/menu_block_user" />
+    <item android:id="@+id/action_report_user" android:title="Report user" />
     <item android:id="@+id/action_clear_chat" android:title="@string/menu_clear_chat" />
 </menu>

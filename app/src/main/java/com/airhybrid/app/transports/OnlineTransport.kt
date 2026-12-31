@@ -52,11 +52,18 @@ class OnlineTransport(
     private val localDisplayName: () -> String = { "" },
     private val localBio: () -> String = { "" },
     private val localPublicKey: () -> String = { "" },
+    private val localAccountCreatedAt: () -> Long = { System.currentTimeMillis() },
+    private val isStaff: () -> Boolean = { false },
     private val onPacketReceived: (HybridPacket) -> Unit,
     private val onCallMediaReceived: (ByteArray) -> Unit = {},
     private val onDirectoryUserReceived: (DiscoverUser) -> Unit = {},
     private val onConnectedCallback: () -> Unit = {},
-    private val onDirectPacketReceived: ((HybridPacket, Boolean) -> Unit)? = null
+    private val onDirectPacketReceived: ((HybridPacket, Boolean) -> Unit)? = null,
+    private val onStrangerQueueMessage: (String) -> Unit = {},
+    private val onStrangerSessionMessage: (String, String) -> Unit = { _, _ -> },
+    private val onAdminRolePacket: (String) -> Unit = {},
+    private val onAdminBanPacket: (String) -> Unit = {},
+    private val onAdminReportPacket: (String) -> Unit = {}
 ) {
 
     private val running = AtomicBoolean(false)
@@ -186,6 +193,78 @@ class OnlineTransport(
                 publishDirectoryPresence()
             }
         }
+    }
+
+    fun subscribeStrangerQueue() {
+        if (!connected.get()) return
+        val scope = scopeRef ?: return
+        scope.launch(Dispatchers.IO) {
+            runCatching { sendMqttSubscribe(listOf(TOPIC_STRANGER_QUEUE to 1)) }
+        }
+    }
+
+    fun unsubscribeStrangerQueue() {
+        if (!connected.get()) return
+        val scope = scopeRef ?: return
+        scope.launch(Dispatchers.IO) {
+            runCatching { sendMqttUnsubscribe(listOf(TOPIC_STRANGER_QUEUE)) }
+        }
+    }
+
+    fun subscribeStrangerSession(sessionId: String) {
+        if (!connected.get() || sessionId.isBlank()) return
+        val scope = scopeRef ?: return
+        scope.launch(Dispatchers.IO) {
+            runCatching { sendMqttSubscribe(listOf("$TOPIC_STRANGER_SESSION_PREFIX$sessionId" to 1)) }
+        }
+    }
+
+    fun unsubscribeStrangerSession(sessionId: String) {
+        if (!connected.get() || sessionId.isBlank()) return
+        val scope = scopeRef ?: return
+        scope.launch(Dispatchers.IO) {
+            runCatching { sendMqttUnsubscribe(listOf("$TOPIC_STRANGER_SESSION_PREFIX$sessionId")) }
+        }
+    }
+
+    fun publishStrangerQueue(jsonText: String): Boolean {
+        if (!connected.get()) return false
+        return publishMqtt(TOPIC_STRANGER_QUEUE, jsonText.toByteArray(Charsets.UTF_8), qos = 1, retain = false)
+    }
+
+    fun publishStrangerSession(sessionId: String, jsonText: String): Boolean {
+        if (!connected.get() || sessionId.isBlank()) return false
+        return publishMqtt("$TOPIC_STRANGER_SESSION_PREFIX$sessionId", jsonText.toByteArray(Charsets.UTF_8), qos = 1, retain = false)
+    }
+
+    fun publishAdminRole(targetKeys: List<String>, jsonText: String): Boolean {
+        if (!connected.get()) return false
+        val bytes = jsonText.toByteArray(Charsets.UTF_8)
+        var ok = publishMqtt(TOPIC_ADMIN_ROLES_ROOT, bytes, qos = 1, retain = false)
+        targetKeys.map { normalizeTarget(it) }.filter { it.isNotEmpty() }.distinct().forEach { k ->
+            if (publishMqtt("$TOPIC_ADMIN_ROLES_PREFIX$k", bytes, qos = 1, retain = true)) ok = true
+        }
+        return ok
+    }
+
+    fun publishAdminBan(targetKeys: List<String>, jsonText: String): Boolean {
+        if (!connected.get()) return false
+        val bytes = jsonText.toByteArray(Charsets.UTF_8)
+        var ok = publishMqtt(TOPIC_ADMIN_BANS_ROOT, bytes, qos = 1, retain = false)
+        targetKeys.map { normalizeTarget(it) }.filter { it.isNotEmpty() }.distinct().forEach { k ->
+            if (publishMqtt("$TOPIC_ADMIN_BANS_PREFIX$k", bytes, qos = 1, retain = true)) ok = true
+        }
+        return ok
+    }
+
+    fun publishAdminReport(reportId: String, jsonText: String): Boolean {
+        if (!connected.get()) return false
+        val bytes = jsonText.toByteArray(Charsets.UTF_8)
+        val okFeed = publishMqtt(TOPIC_ADMIN_REPORTS_ROOT, bytes, qos = 1, retain = false)
+        val okItem = if (reportId.isNotBlank()) {
+            publishMqtt("$TOPIC_ADMIN_REPORTS_PREFIX$reportId", bytes, qos = 1, retain = true)
+        } else false
+        return okFeed || okItem
     }
 
     fun publishDirectoryPresenceNow() {
@@ -577,10 +656,19 @@ class OnlineTransport(
             topics.add("${TOPIC_USER_PREFIX}$t$SUFFIX_INBOX" to 1)
             topics.add("${TOPIC_USER_PREFIX}$t$SUFFIX_CALLS" to 1)
             topics.add("$TOPIC_MEDIA_PREFIX$t" to 0)
+            topics.add("$TOPIC_ADMIN_BANS_PREFIX$t" to 1)
         }
         topics.add(TOPIC_BROADCAST_ALL to 0)
         topics.add("$TOPIC_DIR_ANNOUNCE_PREFIX#" to 0)
         topics.add(TOPIC_DIR_ANNOUNCE_ROOT to 0)
+        topics.add(TOPIC_ADMIN_ROLES_ROOT to 1)
+        topics.add("$TOPIC_ADMIN_ROLES_PREFIX#" to 1)
+        if (isStaff()) {
+            topics.add(TOPIC_ADMIN_BANS_ROOT to 1)
+            topics.add("$TOPIC_ADMIN_BANS_PREFIX#" to 1)
+            topics.add(TOPIC_ADMIN_REPORTS_ROOT to 1)
+            topics.add("$TOPIC_ADMIN_REPORTS_PREFIX#" to 1)
+        }
         sendMqttSubscribe(topics.distinctBy { it.first })
     }
 
@@ -594,7 +682,8 @@ class OnlineTransport(
             name = localDisplayName().ifBlank { uname },
             bio = localBio().take(80),
             publicKey = localPublicKey(),
-            lastSeen = System.currentTimeMillis()
+            lastSeen = System.currentTimeMillis(),
+            createdAt = localAccountCreatedAt()
         )
         // Retained privacy-safe public entry (ZERO email or phone ever published)
         val payloadBytes = entry.toPublicJson().toString().toByteArray(Charsets.UTF_8)
@@ -654,6 +743,26 @@ class OnlineTransport(
         val payload = data.copyOfRange(pos, data.size)
         when {
             topic.startsWith(TOPIC_MEDIA_PREFIX) -> onCallMediaReceived(payload)
+            topic == TOPIC_STRANGER_QUEUE -> {
+                onStrangerQueueMessage(String(payload, Charsets.UTF_8))
+            }
+            topic.startsWith(TOPIC_STRANGER_SESSION_PREFIX) -> {
+                val sid = topic.removePrefix(TOPIC_STRANGER_SESSION_PREFIX).trim()
+                if (sid.isNotEmpty()) {
+                    onStrangerSessionMessage(sid, String(payload, Charsets.UTF_8))
+                }
+            }
+            topic == TOPIC_ADMIN_ROLES_ROOT || topic.startsWith(TOPIC_ADMIN_ROLES_PREFIX) -> {
+                onAdminRolePacket(String(payload, Charsets.UTF_8))
+            }
+            topic == TOPIC_ADMIN_BANS_ROOT || topic.startsWith(TOPIC_ADMIN_BANS_PREFIX) -> {
+                onAdminBanPacket(String(payload, Charsets.UTF_8))
+            }
+            topic == TOPIC_ADMIN_REPORTS_ROOT || topic.startsWith(TOPIC_ADMIN_REPORTS_PREFIX) -> {
+                if (isStaff()) {
+                    onAdminReportPacket(String(payload, Charsets.UTF_8))
+                }
+            }
             topic.startsWith(TOPIC_DIR_ANNOUNCE_ROOT) -> {
                 val obj = runCatching { JSONObject(String(payload, Charsets.UTF_8)) }.getOrNull() ?: return
                 DiscoverUser.fromJson(obj)?.let { user ->
@@ -713,6 +822,22 @@ class OnlineTransport(
         val bytes = body.toByteArray()
         val mqttFrame = ByteArrayOutputStream(bytes.size + 4)
         mqttFrame.write((TYPE_SUBSCRIBE shl 4) or 0x02)
+        writeVarInt(mqttFrame, bytes.size)
+        mqttFrame.write(bytes)
+        runCatching { writeWsFrame(out, WS_OPCODE_BINARY, mqttFrame.toByteArray()) }
+    }
+
+    private fun sendMqttUnsubscribe(topics: List<String>) {
+        val out = rawOutput ?: return
+        if (topics.isEmpty()) return
+        val body = ByteArrayOutputStream()
+        val pid = nextPacketId()
+        body.write((pid shr 8) and 0xFF)
+        body.write(pid and 0xFF)
+        topics.forEach { writeUtf8(body, it) }
+        val bytes = body.toByteArray()
+        val mqttFrame = ByteArrayOutputStream(bytes.size + 4)
+        mqttFrame.write((TYPE_UNSUBSCRIBE shl 4) or 0x02)
         writeVarInt(mqttFrame, bytes.size)
         mqttFrame.write(bytes)
         runCatching { writeWsFrame(out, WS_OPCODE_BINARY, mqttFrame.toByteArray()) }
@@ -882,6 +1007,14 @@ class OnlineTransport(
         private const val TOPIC_MEDIA_PREFIX = "amairsms/v1/m/"
         private const val TOPIC_DIR_ANNOUNCE_ROOT = "amairsms/v1/directory/announce"
         private const val TOPIC_DIR_ANNOUNCE_PREFIX = "amairsms/v1/directory/announce/"
+        const val TOPIC_STRANGER_QUEUE = "amairsms/v1/stranger/queue"
+        const val TOPIC_STRANGER_SESSION_PREFIX = "amairsms/v1/stranger/session/"
+        const val TOPIC_ADMIN_ROLES_ROOT = "amairsms/v1/admin/roles"
+        const val TOPIC_ADMIN_ROLES_PREFIX = "amairsms/v1/admin/roles/"
+        const val TOPIC_ADMIN_BANS_ROOT = "amairsms/v1/admin/bans"
+        const val TOPIC_ADMIN_BANS_PREFIX = "amairsms/v1/admin/bans/"
+        const val TOPIC_ADMIN_REPORTS_ROOT = "amairsms/v1/admin/reports"
+        const val TOPIC_ADMIN_REPORTS_PREFIX = "amairsms/v1/admin/reports/"
 
         // Optional custom self-hosted `relay-server/` HTTP/WSS endpoint URL (e.g., https://your-app.onrender.com)
         private const val CUSTOM_RELAY_HTTP_URL = ""
@@ -916,6 +1049,7 @@ class OnlineTransport(
         private const val TYPE_PUBACK = 4
         private const val TYPE_SUBSCRIBE = 8
         private const val TYPE_SUBACK = 9
+        private const val TYPE_UNSUBSCRIBE = 10
         private const val TYPE_PINGREQ = 12
         private const val TYPE_PINGRESP = 13
     }

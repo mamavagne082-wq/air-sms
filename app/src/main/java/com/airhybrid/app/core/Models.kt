@@ -58,7 +58,8 @@ data class DiscoverUser(
     val name: String = "",
     val bio: String = "",
     val publicKey: String = "",
-    val lastSeen: Long = System.currentTimeMillis()
+    val lastSeen: Long = System.currentTimeMillis(),
+    val createdAt: Long = System.currentTimeMillis()
 ) {
     fun displayTitle(): String = name.ifBlank { "@$username" }
 
@@ -70,6 +71,7 @@ data class DiscoverUser(
         if (bio.isNotEmpty()) put("bio", bio.take(80))
         if (publicKey.isNotEmpty()) put("publicKey", publicKey)
         put("lastSeen", lastSeen)
+        put("createdAt", createdAt)
     }
 
     companion object {
@@ -77,6 +79,7 @@ data class DiscoverUser(
             val u = o.optString("username", "").trim().lowercase().removePrefix("@")
             val did = o.optString("deviceId", "").trim()
             if (u.isEmpty() && did.isEmpty()) return null
+            val seen = o.optLong("lastSeen", System.currentTimeMillis())
             DiscoverUser(
                 deviceId = did.ifBlank { AppStore.hashHandle(u) },
                 username = u,
@@ -84,11 +87,191 @@ data class DiscoverUser(
                 name = o.optString("name", u),
                 bio = o.optString("bio", ""),
                 publicKey = o.optString("publicKey", ""),
-                lastSeen = o.optLong("lastSeen", System.currentTimeMillis())
+                lastSeen = seen,
+                createdAt = o.optLong("createdAt", seen)
             )
         }.getOrNull()
     }
 }
+
+enum class StaffRole(val rank: Int, val badge: String) {
+    OWNER(3, "OWNER"),
+    ADMIN(2, "ADMIN"),
+    MODERATOR(1, "MODERATOR"),
+    USER(0, "USER");
+
+    companion object {
+        fun fromName(raw: String?): StaffRole = when (raw?.trim()?.uppercase()) {
+            "OWNER" -> OWNER
+            "ADMIN" -> ADMIN
+            "MODERATOR", "MOD" -> MODERATOR
+            else -> USER
+        }
+    }
+}
+
+enum class EnforcementAction {
+    NONE,
+    WARN,
+    SUSPEND_24H,
+    SUSPEND_7D,
+    BAN,
+    UNBAN;
+
+    companion object {
+        fun fromName(raw: String?): EnforcementAction =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: NONE
+    }
+}
+
+data class AccountEnforcement(
+    val id: String = UUID.randomUUID().toString(),
+    val targetUsername: String = "",
+    val targetUserId: String = "",
+    val targetDeviceId: String = "",
+    val action: EnforcementAction = EnforcementAction.NONE,
+    val reason: String = "",
+    val expiresAtMs: Long = 0L,
+    val issuedAtMs: Long = System.currentTimeMillis(),
+    val actorRole: StaffRole = StaffRole.USER,
+    val actorUsername: String = "",
+    val actorUserId: String = "",
+    val actorDeviceId: String = "",
+    val actorPublicKey: String = "",
+    val signature: String = ""
+) {
+    fun primaryTargetKey(): String =
+        targetUsername.trim().lowercase().removePrefix("@")
+            .ifBlank { targetUserId.trim().lowercase() }
+            .ifBlank { targetDeviceId.trim().lowercase() }
+
+    fun signingPayload(): String =
+        "$id|${action.name}|${primaryTargetKey()}|$targetUserId|$expiresAtMs|$issuedAtMs|${actorRole.name}|$actorUsername|$actorUserId|$actorDeviceId"
+
+    fun isActiveRestriction(nowMs: Long = System.currentTimeMillis()): Boolean = when (action) {
+        EnforcementAction.BAN -> true
+        EnforcementAction.SUSPEND_24H, EnforcementAction.SUSPEND_7D -> expiresAtMs == 0L || nowMs < expiresAtMs
+        else -> false
+    }
+
+    fun statusLabel(nowMs: Long = System.currentTimeMillis()): String = when {
+        action == EnforcementAction.BAN -> "Banned"
+        (action == EnforcementAction.SUSPEND_24H || action == EnforcementAction.SUSPEND_7D) &&
+            (expiresAtMs == 0L || nowMs < expiresAtMs) -> "Suspended"
+        else -> "Active"
+    }
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("targetUsername", targetUsername)
+        put("targetUserId", targetUserId)
+        put("targetDeviceId", targetDeviceId)
+        put("action", action.name)
+        put("reason", reason)
+        put("expiresAtMs", expiresAtMs)
+        put("issuedAtMs", issuedAtMs)
+        put("actorRole", actorRole.name)
+        put("actorUsername", actorUsername)
+        put("actorUserId", actorUserId)
+        put("actorDeviceId", actorDeviceId)
+        put("actorPublicKey", actorPublicKey)
+        put("sig", signature)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject): AccountEnforcement? = runCatching {
+            val act = EnforcementAction.fromName(o.optString("action"))
+            if (act == EnforcementAction.NONE) return null
+            AccountEnforcement(
+                id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
+                targetUsername = o.optString("targetUsername", "").trim().lowercase().removePrefix("@"),
+                targetUserId = o.optString("targetUserId", "").trim(),
+                targetDeviceId = o.optString("targetDeviceId", "").trim(),
+                action = act,
+                reason = o.optString("reason", "").take(200),
+                expiresAtMs = o.optLong("expiresAtMs", 0L),
+                issuedAtMs = o.optLong("issuedAtMs", System.currentTimeMillis()),
+                actorRole = StaffRole.fromName(o.optString("actorRole")),
+                actorUsername = o.optString("actorUsername", "").trim().lowercase().removePrefix("@"),
+                actorUserId = o.optString("actorUserId", "").trim(),
+                actorDeviceId = o.optString("actorDeviceId", "").trim(),
+                actorPublicKey = o.optString("actorPublicKey", ""),
+                signature = o.optString("sig", "")
+            )
+        }.getOrNull()
+    }
+}
+
+data class ModerationReport(
+    val id: String = UUID.randomUUID().toString(),
+    val reporterUsername: String = "",
+    val reporterUserId: String = "",
+    val reporterDeviceId: String = "",
+    val reportedUsername: String = "",
+    val reportedUserId: String = "",
+    val reportedDeviceId: String = "",
+    val reportedAnonId: String = "",
+    val source: String = "STRANGER_CHAT",
+    val reason: String = "Spam",
+    val evidenceLines: List<String> = emptyList(),
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val status: String = "OPEN",
+    val actedBy: String = ""
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("reporterUsername", reporterUsername)
+        put("reporterUserId", reporterUserId)
+        put("reporterDeviceId", reporterDeviceId)
+        put("reportedUsername", reportedUsername)
+        put("reportedUserId", reportedUserId)
+        put("reportedDeviceId", reportedDeviceId)
+        put("reportedAnonId", reportedAnonId)
+        put("source", source)
+        put("reason", reason)
+        put("evidence", org.json.JSONArray(evidenceLines))
+        put("createdAtMs", createdAtMs)
+        put("status", status)
+        if (actedBy.isNotEmpty()) put("actedBy", actedBy)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject): ModerationReport? = runCatching {
+            val evArr = o.optJSONArray("evidence")
+            val evList = buildList {
+                if (evArr != null) {
+                    for (i in 0 until evArr.length()) {
+                        evArr.optString(i, "").takeIf { it.isNotBlank() }?.let { add(it.take(180)) }
+                    }
+                }
+            }
+            ModerationReport(
+                id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
+                reporterUsername = o.optString("reporterUsername", ""),
+                reporterUserId = o.optString("reporterUserId", ""),
+                reporterDeviceId = o.optString("reporterDeviceId", ""),
+                reportedUsername = o.optString("reportedUsername", ""),
+                reportedUserId = o.optString("reportedUserId", ""),
+                reportedDeviceId = o.optString("reportedDeviceId", ""),
+                reportedAnonId = o.optString("reportedAnonId", ""),
+                source = o.optString("source", "STRANGER_CHAT"),
+                reason = o.optString("reason", "Spam"),
+                evidenceLines = evList.take(5),
+                createdAtMs = o.optLong("createdAtMs", System.currentTimeMillis()),
+                status = o.optString("status", "OPEN"),
+                actedBy = o.optString("actedBy", "")
+            )
+        }.getOrNull()
+    }
+}
+
+data class StrangerMessage(
+    val id: String = UUID.randomUUID().toString(),
+    val text: String,
+    val isMine: Boolean,
+    val isSystem: Boolean = false,
+    val timestamp: Long = System.currentTimeMillis()
+)
 
 enum class AppTheme(val id: String, val label: String) {
     MIDNIGHT("midnight", "Midnight (WhatsApp)"),

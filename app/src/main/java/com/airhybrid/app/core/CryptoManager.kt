@@ -8,6 +8,7 @@ import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.PublicKey
 import java.security.SecureRandom
+import java.security.Signature
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
@@ -127,6 +128,33 @@ object CryptoManager {
 
     fun randomBytes(size: Int = KEY_LENGTH): ByteArray =
         ByteArray(size).apply { secureRandom.nextBytes(this) }
+
+    fun signEcdsa(privateKey: PrivateKey, data: String): String = runCatching {
+        val sig = Signature.getInstance("SHA256withECDSA")
+        sig.initSign(privateKey, secureRandom)
+        sig.update(data.toByteArray(Charsets.UTF_8))
+        Base64.encodeToString(sig.sign(), Base64.NO_WRAP)
+    }.getOrDefault("")
+
+    fun verifyEcdsa(publicKeyBase64: String, data: String, signatureBase64: String): Boolean = runCatching {
+        if (publicKeyBase64.isBlank() || signatureBase64.isBlank()) return@runCatching false
+        val pub = decodePublicKey(publicKeyBase64) ?: return@runCatching false
+        val sigBytes = Base64.decode(signatureBase64, Base64.NO_WRAP)
+        val sig = Signature.getInstance("SHA256withECDSA")
+        sig.initVerify(pub)
+        sig.update(data.toByteArray(Charsets.UTF_8))
+        sig.verify(sigBytes)
+    }.getOrDefault(false)
+
+    private val staffSealKey: ByteArray by lazy {
+        sha256("AMAirSms-Staff-Seal-v1|985487|alaminislam3829".toByteArray(Charsets.UTF_8))
+    }
+
+    fun sealModerationToken(plainJson: String): String =
+        encrypt(plainJson, staffSealKey)
+
+    fun unsealModerationToken(sealed: String): String =
+        runCatching { decrypt(sealed, staffSealKey) }.getOrDefault("")
 
     fun encodeBase64(bytes: ByteArray): String =
         Base64.encodeToString(bytes, Base64.NO_WRAP)

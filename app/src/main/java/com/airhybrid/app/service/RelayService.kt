@@ -24,18 +24,24 @@ import androidx.core.app.NotificationCompat
 import com.airhybrid.app.CallActivity
 import com.airhybrid.app.MainActivity
 import com.airhybrid.app.R
+import com.airhybrid.app.core.AccountEnforcement
 import com.airhybrid.app.core.AppStore
 import com.airhybrid.app.core.AutoRoutingEngine
 import com.airhybrid.app.core.ChatMessage
 import com.airhybrid.app.core.ChunkManager
+import com.airhybrid.app.core.CryptoManager
 import com.airhybrid.app.core.DtnRelayBuffer
+import com.airhybrid.app.core.EnforcementAction
 import com.airhybrid.app.core.FriendRequestEntry
 import com.airhybrid.app.core.HybridPacket
 import com.airhybrid.app.core.MessageStatus
+import com.airhybrid.app.core.ModerationReport
 import com.airhybrid.app.core.NetworkMonitor
 import com.airhybrid.app.core.PacketType
 import com.airhybrid.app.core.Peer
 import com.airhybrid.app.core.RouteMode
+import com.airhybrid.app.core.StaffRole
+import com.airhybrid.app.core.StrangerMatchEngine
 import com.airhybrid.app.transports.LanTransport
 import com.airhybrid.app.transports.MeshTransport
 import com.airhybrid.app.transports.NearbyMeshTransport
@@ -87,6 +93,8 @@ class RelayService : Service() {
     lateinit var dtnBuffer: DtnRelayBuffer
         private set
     lateinit var routingEngine: AutoRoutingEngine
+        private set
+    lateinit var strangerEngine: StrangerMatchEngine
         private set
 
     // Ephemeral blind-relay RAM cache only; wiped immediately once forwarded or expired.
@@ -192,6 +200,8 @@ class RelayService : Service() {
             localDisplayName = { store.displayName },
             localBio = { store.aboutStatus },
             localPublicKey = { store.publicKeyBase64 },
+            localAccountCreatedAt = { store.accountCreatedAtMs },
+            isStaff = { store.hasStaffAccess },
             onPacketReceived = { packet ->
                 routingEngine.onIncomingPacket(packet, RouteMode.ONLINE)
             },
@@ -225,8 +235,25 @@ class RelayService : Service() {
             },
             onDirectPacketReceived = { packet, isDirectMailbox ->
                 routingEngine.onIncomingPacket(packet, RouteMode.ONLINE, isDirectMailbox)
+            },
+            onStrangerQueueMessage = { json ->
+                if (::strangerEngine.isInitialized) strangerEngine.onQueueMessage(json)
+            },
+            onStrangerSessionMessage = { sid, json ->
+                if (::strangerEngine.isInitialized) strangerEngine.onSessionMessage(sid, json)
+            },
+            onAdminRolePacket = { json ->
+                handleIncomingAdminRolePacket(json)
+            },
+            onAdminBanPacket = { json ->
+                handleIncomingAdminBanPacket(json)
+            },
+            onAdminReportPacket = { json ->
+                handleIncomingAdminReportPacket(json)
             }
         )
+
+        strangerEngine = StrangerMatchEngine(serviceScope, store, onlineTransport)
 
         lanTransport = LanTransport(
             context = this,
@@ -469,6 +496,160 @@ class RelayService : Service() {
         serviceScope.launch { flushPendingAndDtnQueue() }
     }
 
+    // --- 3-Tier RBAC Moderation, Enforcement & Reporting ---
+
+    private fun resolveAdminTargets(username: String, userId: String, deviceId: String): List<String> =
+        listOf(username, userId, deviceId)
+            .map { it.trim().lowercase().removePrefix("@") }
+            .filter { it.isNotEmpty() && it != "*" }
+            .distinct()
+
+    fun submitModerationReport(report: ModerationReport): Boolean {
+        if (store.hasStaffAccess) store.upsertModerationReport(report)
+        val ok = onlineTransport.publishAdminReport(report.id, report.toJson().toString())
+        return ok
+    }
+
+    fun updateReportStatusByStaff(reportId: String, newStatus: String) {
+        if (!store.hasStaffAccess) return
+        val existing = store.getModerationReports().firstOrNull { it.id == reportId } ?: return
+        val updated = existing.copy(status = newStatus, actedBy = store.username)
+        store.upsertModerationReport(updated)
+        serviceScope.launch {
+            onlineTransport.publishAdminReport(updated.id, updated.toJson().toString())
+        }
+    }
+
+    fun publishOwnerRoleUpdate(
+        targetUsername: String,
+        targetUserId: String,
+        targetDeviceId: String,
+        role: StaffRole
+    ): Boolean {
+        if (!store.isOwner) return false
+        if (store.isOwnerAccountPublic(targetUserId, targetUsername)) return false
+        val cleanU = targetUsername.trim().lowercase().removePrefix("@")
+        val cleanUid = targetUserId.trim()
+        val cleanDid = targetDeviceId.trim()
+        val ts = System.currentTimeMillis()
+        val canonical = "ROLE|${role.name}|$cleanU|$cleanUid|$cleanDid|$ts|${store.username}|${store.userId}|${store.deviceId}"
+        val sig = CryptoManager.signEcdsa(store.identityKeyPair.private, canonical)
+        val json = org.json.JSONObject().apply {
+            put("role", role.name)
+            put("targetUsername", cleanU)
+            put("targetUserId", cleanUid)
+            put("targetDeviceId", cleanDid)
+            put("ts", ts)
+            put("actorUsername", store.username)
+            put("actorUserId", store.userId)
+            put("actorDeviceId", store.deviceId)
+            put("actorPubKey", store.publicKeyBase64)
+            put("sig", sig)
+        }.toString()
+        store.applyStaffRoleFromVerifiedOwner(cleanU, cleanUid, cleanDid, role)
+        val targets = resolveAdminTargets(cleanU, cleanUid, cleanDid)
+        return onlineTransport.publishAdminRole(targets, json)
+    }
+
+    fun publishAdminBanOrWarn(
+        targetUsername: String,
+        targetUserId: String,
+        targetDeviceId: String,
+        action: EnforcementAction,
+        reason: String
+    ): Boolean {
+        val myRole = store.myStaffRole()
+        val cleanU = targetUsername.trim().lowercase().removePrefix("@")
+        val cleanUid = targetUserId.trim()
+        val cleanDid = targetDeviceId.trim()
+        val targetRole = store.staffRoleFor(cleanUid, cleanU, cleanDid)
+        if (!store.canActOn(myRole, targetRole, action)) return false
+
+        val now = System.currentTimeMillis()
+        val exp = when (action) {
+            EnforcementAction.SUSPEND_24H -> now + 24L * 60L * 60L * 1000L
+            EnforcementAction.SUSPEND_7D -> now + 7L * 24L * 60L * 60L * 1000L
+            else -> 0L
+        }
+        val unsigned = AccountEnforcement(
+            targetUsername = cleanU,
+            targetUserId = cleanUid,
+            targetDeviceId = cleanDid,
+            action = action,
+            reason = reason.trim().ifBlank { "Community policy violation" },
+            expiresAtMs = exp,
+            issuedAtMs = now,
+            actorRole = myRole,
+            actorUsername = store.username,
+            actorUserId = store.userId,
+            actorDeviceId = store.deviceId,
+            actorPublicKey = store.publicKeyBase64
+        )
+        val sig = CryptoManager.signEcdsa(store.identityKeyPair.private, unsigned.signingPayload())
+        val signed = unsigned.copy(signature = sig)
+        store.applyVerifiedEnforcement(signed)
+        val targets = resolveAdminTargets(cleanU, cleanUid, cleanDid)
+        return onlineTransport.publishAdminBan(targets, signed.toJson().toString())
+    }
+
+    private fun handleIncomingAdminRolePacket(jsonText: String) {
+        val obj = runCatching { org.json.JSONObject(jsonText) }.getOrNull() ?: return
+        val role = StaffRole.fromName(obj.optString("role"))
+        val targetU = obj.optString("targetUsername", "").trim().lowercase().removePrefix("@")
+        val targetUid = obj.optString("targetUserId", "").trim()
+        val targetDid = obj.optString("targetDeviceId", "").trim()
+        val ts = obj.optLong("ts", 0L)
+        val actorU = obj.optString("actorUsername", "").trim().lowercase().removePrefix("@")
+        val actorUid = obj.optString("actorUserId", "").trim()
+        val actorDid = obj.optString("actorDeviceId", "").trim()
+        val actorPubB64 = obj.optString("actorPubKey", "")
+        val sig = obj.optString("sig", "")
+
+        // Strictly reject role updates NOT originating from OWNER (985487 / @alaminislam3829)
+        if (!store.isOwnerAccountPublic(actorUid, actorU)) return
+        val actorPub = CryptoManager.decodePublicKey(actorPubB64) ?: return
+        if (CryptoManager.deriveDeviceId(actorPub) != actorDid) return
+        val canonical = "ROLE|${role.name}|$targetU|$targetUid|$targetDid|$ts|$actorU|$actorUid|$actorDid"
+        if (!CryptoManager.verifyEcdsa(actorPubB64, canonical, sig)) return
+
+        val wasStaff = store.hasStaffAccess
+        store.applyStaffRoleFromVerifiedOwner(targetU, targetUid, targetDid, role)
+        if (wasStaff != store.hasStaffAccess ||
+            targetU == store.username.lowercase() ||
+            targetUid == store.userId ||
+            targetDid == store.deviceId
+        ) {
+            onlineTransport.updateSubscriptions()
+        }
+    }
+
+    private fun handleIncomingAdminBanPacket(jsonText: String) {
+        val obj = runCatching { org.json.JSONObject(jsonText) }.getOrNull() ?: return
+        val enf = AccountEnforcement.fromJson(obj) ?: return
+        // OWNER is immutable and can NEVER be banned, suspended, or warned
+        if (store.isOwnerAccountPublic(enf.targetUserId, enf.targetUsername)) return
+
+        val actorPub = CryptoManager.decodePublicKey(enf.actorPublicKey) ?: return
+        if (CryptoManager.deriveDeviceId(actorPub) != enf.actorDeviceId) return
+        if (!CryptoManager.verifyEcdsa(enf.actorPublicKey, enf.signingPayload(), enf.signature)) return
+
+        val verifiedActorRole = store.staffRoleFor(enf.actorUserId, enf.actorUsername, enf.actorDeviceId)
+        val targetRole = store.staffRoleFor(enf.targetUserId, enf.targetUsername, enf.targetDeviceId)
+        if (!store.canActOn(verifiedActorRole, targetRole, enf.action)) return
+
+        store.applyVerifiedEnforcement(enf)
+        if (store.isAccountRestricted() && ::strangerEngine.isInitialized) {
+            strangerEngine.stopChat(sendLeave = true)
+        }
+    }
+
+    private fun handleIncomingAdminReportPacket(jsonText: String) {
+        if (!store.hasStaffAccess) return
+        val obj = runCatching { org.json.JSONObject(jsonText) }.getOrNull() ?: return
+        val report = ModerationReport.fromJson(obj) ?: return
+        store.upsertModerationReport(report)
+    }
+
     fun cancelNotificationForPeer(peerIdOrKey: String) {
         val convKey = store.resolveConversationKey(peerIdOrKey)
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
@@ -617,6 +798,13 @@ class RelayService : Service() {
             replyToMsgId = replyToMsgId,
             replyToPreview = replyToPreview
         )
+        if (!isSaved && store.isAccountRestricted()) {
+            return initialMessage.copy(deliveryStatus = MessageStatus.PENDING)
+        }
+        val finalStatus = MessageStatus.PENDING
+        if (store.isAccountRestricted()) {
+            return initialMessage.copy(deliveryStatus = MessageStatus.PENDING)
+        }
         store.appendMessage(initialMessage)
         if (isSaved) return initialMessage
 
@@ -846,6 +1034,10 @@ class RelayService : Service() {
             delivered = false,
             deliveryStatus = MessageStatus.PENDING
         )
+        val finalStatus = MessageStatus.PENDING
+        if (store.isAccountRestricted()) {
+            return initialMessage.copy(deliveryStatus = MessageStatus.PENDING)
+        }
         store.appendMessage(initialMessage)
 
         val sendBytes = if (type == PacketType.IMAGE) {
@@ -897,6 +1089,7 @@ class RelayService : Service() {
     suspend fun sendCallSignal(peerIdOrKey: String, signalJson: String): RouteMode {
         val convKey = store.resolveConversationKey(peerIdOrKey)
         val targets = resolveWireTargets(peerIdOrKey)
+        if (store.isAccountRestricted()) return routingEngine.activeRoute.value
         val targetWireId = store.getPeerByAnyId(convKey)?.id ?: targets.firstOrNull() ?: peerIdOrKey
         routingEngine.sendControlPacketAllTransports(targetWireId, PacketType.CALL_SIGNAL, signalJson, targets)
         return routingEngine.activeRoute.value
@@ -905,6 +1098,7 @@ class RelayService : Service() {
     suspend fun sendCallSignalAllTransports(peerIdOrKey: String, signalJson: String) {
         val convKey = store.resolveConversationKey(peerIdOrKey)
         val targets = resolveWireTargets(peerIdOrKey)
+        if (store.isAccountRestricted()) return routingEngine.activeRoute.value
         val targetWireId = store.getPeerByAnyId(convKey)?.id ?: targets.firstOrNull() ?: peerIdOrKey
         routingEngine.sendControlPacketAllTransports(targetWireId, PacketType.CALL_SIGNAL, signalJson, targets)
     }
@@ -921,6 +1115,9 @@ class RelayService : Service() {
     ) {
         val convKey = store.resolveConversationKey(peerIdOrKey)
         val sentTargets = resolveWireTargets(peerIdOrKey)
+        if (store.isAccountRestricted() && action != "CALL_END" && action != "CALL_REJECT") {
+            return
+        }
         if (sentTargets.isNotEmpty()) {
             if (onlineTransport.isConnected()) onlineTransport.ensureMediaConnected()
         }
@@ -1123,6 +1320,7 @@ class RelayService : Service() {
             routeMode = routingEngine.activeRoute.value,
             deliveryStatus = MessageStatus.PENDING
         )
+        if (store.isAccountRestricted()) return msg
         store.appendMessage(msg)
         val targetWireId = store.getPeerByAnyId(convKey)?.id ?: peerIdOrKey
         val res = routingEngine.sendMessageWithResult(
@@ -1158,6 +1356,7 @@ class RelayService : Service() {
             routeMode = routingEngine.activeRoute.value,
             deliveryStatus = MessageStatus.PENDING
         )
+        if (store.isAccountRestricted()) return msg
         store.appendMessage(msg)
         val targetWireId = store.getPeerByAnyId(convKey)?.id ?: peerIdOrKey
         val res = routingEngine.sendMessageWithResult(
@@ -1614,6 +1813,7 @@ class RelayService : Service() {
 
                 when (action) {
                     "invite", "CALL_OFFER" -> {
+                        if (store.isAccountRestricted()) return
                         val pubIp = obj?.optString("publicIp").orEmpty()
                         val pubPort = obj?.optInt("publicPort", 0) ?: 0
                         if (pubIp.isNotBlank() && pubPort > 0) {

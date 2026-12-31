@@ -46,6 +46,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.airhybrid.app.core.AccountEnforcement
 import com.airhybrid.app.core.AppStore
 import com.airhybrid.app.core.AppTheme
 import com.airhybrid.app.core.AppUpdater
@@ -55,14 +56,17 @@ import com.airhybrid.app.core.CryptoManager
 import com.airhybrid.app.core.DiscoverUser
 import com.airhybrid.app.core.DriveBackupManager
 import com.airhybrid.app.core.DriveOpResult
+import com.airhybrid.app.core.EnforcementAction
 import com.airhybrid.app.core.ImageCacheHelper
 import com.airhybrid.app.core.MediaSaveHelper
+import com.airhybrid.app.core.ModerationReport
 import com.airhybrid.app.core.NoteEntry
 import com.airhybrid.app.core.OtpAuthManager
 import com.airhybrid.app.core.PacketType
 import com.airhybrid.app.core.Peer
 import com.airhybrid.app.core.QrHelper
 import com.airhybrid.app.core.ReleaseInfo
+import com.airhybrid.app.core.StaffRole
 import com.airhybrid.app.core.RouteMode
 import com.airhybrid.app.core.StoryEntry
 import com.airhybrid.app.core.UpdateCheckResult
@@ -210,7 +214,26 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvInfoMediaSub: TextView
     private lateinit var tvInfoDisappearSub: TextView
     private lateinit var tvInfoBlockLabel: TextView
+    private lateinit var rowInfoAdminMod: View
     private lateinit var tvSettingUpdatesSub: TextView
+    private lateinit var rowSettingAdminDashboard: View
+    private lateinit var tvSettingAdminSub: TextView
+
+    // Suspension lock overlay
+    private lateinit var layoutSuspendedLock: View
+    private lateinit var tvSuspendedTitle: TextView
+    private lateinit var tvSuspendedMessage: TextView
+    private lateinit var tvSuspendedDetails: TextView
+
+    // Anonymous Stranger Chat setup views inside Community tab
+    private lateinit var chipMyMale: TextView
+    private lateinit var chipMyFemale: TextView
+    private lateinit var chipMyAnon: TextView
+    private lateinit var chipWantAny: TextView
+    private lateinit var chipWantMale: TextView
+    private lateinit var chipWantFemale: TextView
+    private lateinit var containerStrangerTags: android.widget.LinearLayout
+    private lateinit var btnStartStrangerChat: TextView
 
     // App Lock views
     private lateinit var layoutAppLockScreen: View
@@ -588,6 +611,33 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             store.communityMemberFlow.collect { updateCommunityCard() }
         }
+        lifecycleScope.launch {
+            store.myEnforcementFlow.collect { enf -> updateSuspensionLockUi(enf) }
+        }
+        lifecycleScope.launch {
+            store.pendingWarningsFlow.collect { list ->
+                val w = list.firstOrNull() ?: return@collect
+                store.consumePendingWarning(w.id)
+                if (!isFinishing && store.isSignedIn) {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("⚠️ Official Warning from AM Air Admin")
+                        .setMessage(
+                            "Reason: ${w.reason}\n\n" +
+                                "Issued by: ${w.actorRole.badge} (@${w.actorUsername})\n" +
+                                "Repeated violations may lead to account suspension or permanent ban."
+                        )
+                        .setPositiveButton("I Understand", null)
+                        .show()
+                }
+            }
+        }
+        lifecycleScope.launch {
+            store.staffRosterFlow.collect {
+                if (::rowSettingAdminDashboard.isInitialized) {
+                    rowSettingAdminDashboard.visibility = if (store.hasStaffAccess) View.VISIBLE else View.GONE
+                }
+            }
+        }
     }
 
     private fun updateCommunityCard() {
@@ -822,7 +872,24 @@ class MainActivity : AppCompatActivity() {
         tvInfoMediaSub = findViewById(R.id.tvInfoMediaSub)
         tvInfoDisappearSub = findViewById(R.id.tvInfoDisappearSub)
         tvInfoBlockLabel = findViewById(R.id.tvInfoBlockLabel)
+        rowInfoAdminMod = findViewById(R.id.rowInfoAdminMod)
         tvSettingUpdatesSub = findViewById(R.id.tvSettingUpdatesSub)
+        rowSettingAdminDashboard = findViewById(R.id.rowSettingAdminDashboard)
+        tvSettingAdminSub = findViewById(R.id.tvSettingAdminSub)
+
+        layoutSuspendedLock = findViewById(R.id.layoutSuspendedLock)
+        tvSuspendedTitle = findViewById(R.id.tvSuspendedTitle)
+        tvSuspendedMessage = findViewById(R.id.tvSuspendedMessage)
+        tvSuspendedDetails = findViewById(R.id.tvSuspendedDetails)
+
+        chipMyMale = findViewById(R.id.chipMyMale)
+        chipMyFemale = findViewById(R.id.chipMyFemale)
+        chipMyAnon = findViewById(R.id.chipMyAnon)
+        chipWantAny = findViewById(R.id.chipWantAny)
+        chipWantMale = findViewById(R.id.chipWantMale)
+        chipWantFemale = findViewById(R.id.chipWantFemale)
+        containerStrangerTags = findViewById(R.id.containerStrangerTags)
+        btnStartStrangerChat = findViewById(R.id.btnStartStrangerChat)
 
         layoutAppLockScreen = findViewById(R.id.layoutAppLockScreen)
         etAppLockPin = findViewById(R.id.etAppLockPin)
@@ -1065,10 +1132,10 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.navChats).setOnClickListener { selectTab(HomeTab.CHATS) }
         findViewById<View>(R.id.navCommunity).setOnClickListener {
             selectTab(HomeTab.COMMUNITY)
-            onGlobalCommunityCardClick()
         }
         findViewById<View>(R.id.navRequests).setOnClickListener { selectTab(HomeTab.REQUESTS) }
         findViewById<View>(R.id.navCalls).setOnClickListener { selectTab(HomeTab.CALLS) }
+        setupStrangerSetupUi()
 
         // --- Chat Screen ---
         findViewById<View>(R.id.btnChatBack).setOnClickListener { closeChat() }
@@ -1092,6 +1159,23 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.rowInfoMedia).setOnClickListener { showMediaSummaryDialog() }
         findViewById<View>(R.id.rowInfoDisappear).setOnClickListener { showDisappearingTimerDialog() }
         findViewById<View>(R.id.rowInfoBlock).setOnClickListener { toggleBlockCurrentPeer() }
+        findViewById<View>(R.id.rowInfoReport).setOnClickListener {
+            currentPeer?.let { showReportDirectUserDialog(it, "PROFILE") }
+        }
+        rowInfoAdminMod.setOnClickListener {
+            val p = currentPeer ?: return@setOnClickListener
+            if (store.hasStaffAccess) {
+                AdminDashboardActivity.start(this, p.username.ifBlank { p.userId })
+            }
+        }
+        findViewById<View>(R.id.btnSuspendedLogout).setOnClickListener {
+            resendTimerJob?.cancel()
+            store.signOut()
+            stopAndUnbindRelayService()
+            currentPeer = null
+            layoutSuspendedLock.visibility = View.GONE
+            showAuthScreen()
+        }
         findViewById<View>(R.id.btnAppLockUnlock).setOnClickListener { verifyAppLockInput() }
         findViewById<View>(R.id.btnAppLockBiometric).setOnClickListener { launchDeviceCredentialUnlock() }
         findViewById<View>(R.id.rowInfoClearChat).setOnClickListener {
@@ -1209,6 +1293,11 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<View>(R.id.rowSettingUpdates).setOnClickListener {
             checkForAppUpdateManually()
+        }
+        rowSettingAdminDashboard.setOnClickListener {
+            if (store.hasStaffAccess) {
+                AdminDashboardActivity.start(this)
+            }
         }
     }
 
@@ -1427,6 +1516,7 @@ class MainActivity : AppCompatActivity() {
         layoutProfileScreen.visibility = View.GONE
         selectTab(currentTab)
         refreshPeersList()
+        updateSuspensionLockUi(store.getMyActiveRestriction())
         if (DriveBackupManager.shouldRunAutoBackup(this, store)) {
             lifecycleScope.launch {
                 DriveBackupManager.backupToGoogleDrive(this@MainActivity, store)
@@ -1455,7 +1545,7 @@ class MainActivity : AppCompatActivity() {
 
         tvHomeTitle.text = when (tab) {
             HomeTab.CHATS -> getString(R.string.app_name)
-            HomeTab.COMMUNITY -> "AM Air Community"
+            HomeTab.COMMUNITY -> "Community"
             HomeTab.REQUESTS -> "Requests"
             HomeTab.CALLS -> "Calls"
         }
@@ -1593,19 +1683,25 @@ class MainActivity : AppCompatActivity() {
         tvProfileStatusBubble.text = "${store.emojiStatus} ${store.aboutStatus}"
         tvProfileBioBody.text = store.aboutStatus.ifBlank { "Tap to write your bio…" }
         renderProfileAvatar()
-        tvProfileName.text = if (store.isOwner) "${store.displayName}  •  OWNER / ADMIN" else store.displayName
-        val roleSuffix = when {
-            store.isOwner -> "  •  OWNER / ADMIN"
-            store.isModerator -> "  •  MOD"
-            else -> ""
+        val myStaff = store.myStaffRole()
+        tvProfileName.text = if (myStaff != StaffRole.USER) "${store.displayName}  •  ${myStaff.badge}" else store.displayName
+        val roleSuffix = when (myStaff) {
+            StaffRole.OWNER -> "  •  OWNER / ADMIN"
+            StaffRole.ADMIN -> "  •  ADMIN"
+            StaffRole.MODERATOR -> "  •  MODERATOR"
+            StaffRole.USER -> if (store.isModerator) "  •  MOD" else ""
         }
         tvProfileUsername.text = "${store.emojiStatus} @${store.username}  •  ID: ${store.userId}$roleSuffix"
+        // Strict Staff-only entry point: View.GONE for all regular users
+        rowSettingAdminDashboard.visibility = if (store.hasStaffAccess) View.VISIBLE else View.GONE
+        tvSettingAdminSub.text = "Trust & Safety Moderation • Role: ${myStaff.badge}"
+
         // Style settings rows as premium grouped rounded cards
         val rowIds = listOf(
             R.id.rowSettingNetwork, R.id.rowSettingDevices, R.id.rowSettingAccount,
             R.id.rowSettingPrivacy, R.id.rowSettingLists, R.id.rowSettingChats,
             R.id.rowSettingNotifications, R.id.rowSettingBackup, R.id.rowSettingStorage,
-            R.id.rowSettingBattery, R.id.rowSettingUpdates
+            R.id.rowSettingBattery, R.id.rowSettingUpdates, R.id.rowSettingAdminDashboard
         )
         rowIds.forEach { rid ->
             findViewById<View?>(rid)?.let { row ->
@@ -2486,6 +2582,13 @@ class MainActivity : AppCompatActivity() {
             else -> "Off"
         }
         tvInfoBlockLabel.text = if (store.isBlocked(peer.id)) "Unblock contact" else "Block contact"
+        val canModeratePeer = store.hasStaffAccess &&
+            store.canActOn(
+                store.myStaffRole(),
+                store.staffRoleFor(peer.userId, peer.username, peer.id),
+                EnforcementAction.WARN
+            )
+        rowInfoAdminMod.visibility = if (canModeratePeer) View.VISIBLE else View.GONE
 
         layoutChatScreen.visibility = View.GONE
         layoutContactInfoScreen.visibility = View.VISIBLE
@@ -2846,6 +2949,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun sendCurrentText() {
+        if (store.isAccountRestricted()) {
+            Toast.makeText(this, "Your account is currently suspended.", Toast.LENGTH_LONG).show()
+            return
+        }
         val peer = currentPeer ?: return
         val convKey = currentConversationKey ?: store.resolveConversationKey(peer.id)
         if (convKey != AppStore.SAVED_MESSAGES_KEY && !peer.isGroup && !peer.isAccepted) {
@@ -2932,6 +3039,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startVoiceRecordingSession(locked: Boolean) {
+        if (store.isAccountRestricted()) {
+            Toast.makeText(this, "Your account is currently suspended.", Toast.LENGTH_LONG).show()
+            return
+        }
         if (currentPeer == null) return
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
             != PackageManager.PERMISSION_GRANTED
@@ -3126,6 +3237,10 @@ class MainActivity : AppCompatActivity() {
     // ==================== CALLS & OFFLINE RADIO FLOW ====================
 
     private fun startLocalCall(peer: Peer, isVideo: Boolean) {
+        if (store.isAccountRestricted()) {
+            Toast.makeText(this, "Your account is currently suspended.", Toast.LENGTH_LONG).show()
+            return
+        }
         if (!peer.isGroup && !peer.isAccepted && peer.id != AppStore.SAVED_MESSAGES_KEY) {
             Toast.makeText(this, "Friend request must be confirmed before calling", Toast.LENGTH_SHORT).show()
             return
@@ -3405,6 +3520,10 @@ class MainActivity : AppCompatActivity() {
                     store.setBlocked(peer.id, nextBlocked)
                     tvBlockedBanner.visibility = if (nextBlocked) View.VISIBLE else View.GONE
                     refreshPeersList()
+                    true
+                }
+                R.id.action_report_user -> {
+                    showReportDirectUserDialog(peer, "DIRECT_CHAT")
                     true
                 }
                 R.id.action_clear_chat -> {
@@ -3733,6 +3852,168 @@ class MainActivity : AppCompatActivity() {
         if (missing.isNotEmpty()) {
             permissionsLauncher.launch(missing.toTypedArray())
         }
+    }
+
+    // ==================== STRANGER CHAT SETUP, REPORTING & ENFORCEMENT ====================
+
+    private fun setupStrangerSetupUi() {
+        fun refreshGenderChips() {
+            val g = store.strangerMyGender
+            listOf(chipMyMale to "Male", chipMyFemale to "Female", chipMyAnon to "Anonymous").forEach { (tv, valStr) ->
+                val sel = g.equals(valStr, true)
+                tv.setBackgroundResource(if (sel) R.drawable.bg_chip_active else R.drawable.bg_chip_inactive)
+                tv.setTextColor(android.graphics.Color.parseColor(if (sel) "#0B141A" else "#8696A0"))
+            }
+            val w = store.strangerInterestedIn
+            listOf(chipWantAny to "Anyone", chipWantMale to "Male", chipWantFemale to "Female").forEach { (tv, valStr) ->
+                val sel = w.equals(valStr, true)
+                tv.setBackgroundResource(if (sel) R.drawable.bg_chip_active else R.drawable.bg_chip_inactive)
+                tv.setTextColor(android.graphics.Color.parseColor(if (sel) "#0B141A" else "#8696A0"))
+            }
+        }
+        chipMyMale.setOnClickListener { store.strangerMyGender = "Male"; refreshGenderChips() }
+        chipMyFemale.setOnClickListener { store.strangerMyGender = "Female"; refreshGenderChips() }
+        chipMyAnon.setOnClickListener { store.strangerMyGender = "Anonymous"; refreshGenderChips() }
+        chipWantAny.setOnClickListener { store.strangerInterestedIn = "Anyone"; refreshGenderChips() }
+        chipWantMale.setOnClickListener { store.strangerInterestedIn = "Male"; refreshGenderChips() }
+        chipWantFemale.setOnClickListener { store.strangerInterestedIn = "Female"; refreshGenderChips() }
+        refreshGenderChips()
+
+        val tagOptions = listOf(
+            "Bangla", "English", "Chatting",
+            "Music", "Story", "Gaming",
+            "Movies", "Tech", "Travel",
+            "Study", "Poetry", "Friends"
+        )
+        fun renderTagChips() {
+            containerStrangerTags.removeAllViews()
+            val selected = store.strangerInterests.toMutableSet()
+            tagOptions.chunked(3).forEach { rowTags ->
+                val row = android.widget.LinearLayout(this).apply {
+                    orientation = android.widget.LinearLayout.HORIZONTAL
+                    layoutParams = android.widget.LinearLayout.LayoutParams(
+                        android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                        android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = (8 * resources.displayMetrics.density).toInt() }
+                }
+                rowTags.forEachIndexed { idx, tag ->
+                    val isOn = selected.contains(tag)
+                    val tv = TextView(this).apply {
+                        text = tag
+                        gravity = android.view.Gravity.CENTER
+                        textSize = 12f
+                        setTypeface(null, android.graphics.Typeface.BOLD)
+                        setBackgroundResource(if (isOn) R.drawable.bg_chip_active else R.drawable.bg_chip_inactive)
+                        setTextColor(android.graphics.Color.parseColor(if (isOn) "#0B141A" else "#8696A0"))
+                        layoutParams = android.widget.LinearLayout.LayoutParams(
+                            0,
+                            (34 * resources.displayMetrics.density).toInt(),
+                            1f
+                        ).apply {
+                            if (idx > 0) marginStart = (6 * resources.displayMetrics.density).toInt()
+                        }
+                        setOnClickListener {
+                            val next = store.strangerInterests.toMutableSet()
+                            if (next.contains(tag)) next.remove(tag) else next.add(tag)
+                            store.strangerInterests = next
+                            renderTagChips()
+                        }
+                    }
+                    row.addView(tv)
+                }
+                containerStrangerTags.addView(row)
+            }
+        }
+        renderTagChips()
+
+        btnStartStrangerChat.setOnClickListener {
+            if (store.isAccountRestricted()) {
+                Toast.makeText(this, "Your account is currently suspended.", Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
+            if (!isCurrentlyOnline()) {
+                Toast.makeText(this, "Internet connection required for Anonymous Stranger Chat.", Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
+            StrangerChatActivity.start(
+                context = this,
+                myGender = store.strangerMyGender,
+                wantGender = store.strangerInterestedIn,
+                interests = ArrayList(store.strangerInterests)
+            )
+        }
+    }
+
+    private fun updateSuspensionLockUi(enf: AccountEnforcement?) {
+        val active = store.isSignedIn && !store.isOwner && enf != null && enf.isActiveRestriction()
+        layoutSuspendedLock.visibility = if (active) View.VISIBLE else View.GONE
+        if (!active || enf == null) return
+
+        val isPerm = enf.action == EnforcementAction.BAN
+        tvSuspendedTitle.text = if (isPerm) "Account Banned" else "Account Suspended"
+        tvSuspendedMessage.text = if (isPerm) {
+            "Your account has been banned by AM Air Admin"
+        } else {
+            "Your account has been suspended by AM Air Admin"
+        }
+        val expLine = if (isPerm || enf.expiresAtMs <= 0L) {
+            "Duration: Permanent"
+        } else {
+            "Expires: ${SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()).format(Date(enf.expiresAtMs))}"
+        }
+        tvSuspendedDetails.text = "User ID: ${store.userId} (@${store.username})\n" +
+            "Reason: ${enf.reason.ifBlank { "Community policy violation" }}\n" +
+            expLine
+    }
+
+    private fun showReportDirectUserDialog(peer: Peer, source: String) {
+        val svc = relayService ?: return
+        val reasons = arrayOf("Spam", "Harassment", "Abuse", "Inappropriate Content", "Fake Account")
+        var selected = 0
+        val cbEvidence = android.widget.CheckBox(this).apply {
+            text = "Attach last 5 messages as evidence for Staff review"
+            isChecked = true
+            setTextColor(android.graphics.Color.WHITE)
+            setPadding(44, 20, 44, 8)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Report ${peer.displayTitle()}")
+            .setSingleChoiceItems(reasons, 0) { _, which -> selected = which }
+            .setView(cbEvidence)
+            .setPositiveButton("Submit Report") { _, _ ->
+                val convKey = peer.canonicalConversationKey()
+                val evidence = if (cbEvidence.isChecked) {
+                    store.getMessages(convKey)
+                        .filterNot { it.deleted }
+                        .takeLast(5)
+                        .map { m ->
+                            val who = if (m.isOutgoing) "Reporter" else "Reported"
+                            val body = when (m.type) {
+                                PacketType.IMAGE -> "[Photo]"
+                                PacketType.VOICE -> "[Voice note]"
+                                PacketType.FILE -> "[File: ${m.attachmentName}]"
+                                else -> m.text.take(150)
+                            }
+                            "$who: $body"
+                        }
+                } else emptyList()
+
+                val report = ModerationReport(
+                    reporterUsername = store.username,
+                    reporterUserId = store.userId,
+                    reporterDeviceId = store.deviceId,
+                    reportedUsername = peer.username,
+                    reportedUserId = peer.userId,
+                    reportedDeviceId = peer.id,
+                    source = source,
+                    reason = reasons[selected],
+                    evidenceLines = evidence
+                )
+                svc.submitModerationReport(report)
+                Toast.makeText(this, "Report sent to AM Air Trust & Safety.", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
     }
 
     companion object {

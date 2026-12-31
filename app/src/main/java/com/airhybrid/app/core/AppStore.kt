@@ -35,11 +35,18 @@ class AppStore private constructor(context: Context) {
             prefs.edit().putString(KEY_DEVICE_ID, it).apply()
         }
     }
-    val userId: String by lazy {
-        prefs.getString(KEY_USER_ID, null)?.takeIf { it.isNotBlank() } ?: deriveShortUserId(deviceId).also {
+    val userId: String
+        get() = prefs.getString(KEY_USER_ID, null)?.takeIf { it.isNotBlank() } ?: deriveShortUserId(deviceId).also {
             prefs.edit().putString(KEY_USER_ID, it).apply()
         }
-    }
+    val accountCreatedAtMs: Long
+        get() {
+            val existing = prefs.getLong(KEY_ACCOUNT_CREATED_AT, 0L)
+            if (existing > 0L) return existing
+            val now = System.currentTimeMillis()
+            prefs.edit().putLong(KEY_ACCOUNT_CREATED_AT, now).apply()
+            return now
+        }
     val publicKeyBase64: String by lazy { CryptoManager.encodePublicKey(identityKeyPair.public) }
 
     var displayName: String
@@ -82,7 +89,10 @@ class AppStore private constructor(context: Context) {
     var username: String
         get() = prefs.getString(KEY_USERNAME, null) ?: defaultUsername()
         set(value) {
-            val clean = value.trim().lowercase().removePrefix("@").replace(Regex("[^a-z0-9._]"), "")
+            var clean = value.trim().lowercase().removePrefix("@").replace(Regex("[^a-z0-9._]"), "")
+            if (clean.equals(OWNER_USERNAME, ignoreCase = true) && !userEmail.equals(OWNER_EMAIL, ignoreCase = true)) {
+                clean = defaultUsername()
+            }
             prefs.edit().putString(KEY_USERNAME, clean.ifEmpty { defaultUsername() }).apply()
         }
 
@@ -515,6 +525,7 @@ class AppStore private constructor(context: Context) {
 
     /**
      * Permanent Owner/Admin identity check (strictly local/auth-side).
+     * Requires exact match on @username AND userId (985487) AND OTP-verified Owner Gmail.
      * NEVER expose or broadcast OWNER_EMAIL anywhere in peer UI or outgoing packets.
      */
     fun isOwnerAccount(
@@ -525,33 +536,304 @@ class AppStore private constructor(context: Context) {
         val cleanUid = userId.trim()
         val cleanUser = username.trim().removePrefix("@")
         val cleanEmail = email.trim()
-        return cleanUid == OWNER_USER_ID ||
-            cleanUser.equals(OWNER_USERNAME, ignoreCase = true) ||
+        return cleanUid == OWNER_USER_ID &&
+            cleanUser.equals(OWNER_USERNAME, ignoreCase = true) &&
             cleanEmail.equals(OWNER_EMAIL, ignoreCase = true)
     }
 
-    /** Privacy-safe owner check for incoming network packets (NO email comparison). */
+    /** Privacy-safe owner check for incoming network packets (requires BOTH 985487 AND @alaminislam3829). */
     fun isOwnerAccountPublic(userId: String, username: String): Boolean {
-        return userId.trim() == OWNER_USER_ID ||
+        return userId.trim() == OWNER_USER_ID &&
             username.trim().removePrefix("@").equals(OWNER_USERNAME, ignoreCase = true)
     }
 
     val isOwner: Boolean
         get() = isOwnerAccount()
 
+    fun myStaffRole(): StaffRole = when {
+        isOwner -> StaffRole.OWNER
+        else -> resolveStaffRoleLookup(username, userId, deviceId)
+    }
+
+    val hasStaffAccess: Boolean
+        get() = myStaffRole() != StaffRole.USER
+
     val isAdmin: Boolean
-        get() = isOwner || prefs.getBoolean(KEY_COMMUNITY_ADMIN, false)
+        get() = myStaffRole().rank >= StaffRole.ADMIN.rank
 
     val isModerator: Boolean
-        get() = isAdmin || isCommunityModerator(username, userId)
+        get() = hasStaffAccess || isCommunityModerator(username, userId)
 
     val myCommunityRole: String
-        get() = when {
-            isOwner -> "OWNER"
-            isAdmin -> "ADMIN"
-            isCommunityModerator(username, userId) -> "MOD"
-            else -> ""
+        get() = when (myStaffRole()) {
+            StaffRole.OWNER -> "OWNER"
+            StaffRole.ADMIN -> "ADMIN"
+            StaffRole.MODERATOR -> "MOD"
+            StaffRole.USER -> if (isCommunityModerator(username, userId)) "MOD" else ""
         }
+
+    fun staffRoleFor(userId: String, username: String, deviceId: String = ""): StaffRole {
+        if (isOwnerAccountPublic(userId, username)) return StaffRole.OWNER
+        return resolveStaffRoleLookup(username, userId, deviceId)
+    }
+
+    fun canActOn(actorRole: StaffRole, targetRole: StaffRole, action: EnforcementAction): Boolean {
+        if (targetRole == StaffRole.OWNER) return false
+        if (targetRole == StaffRole.ADMIN || targetRole == StaffRole.MODERATOR) {
+            return actorRole == StaffRole.OWNER
+        }
+        return when (actorRole) {
+            StaffRole.OWNER, StaffRole.ADMIN -> action != EnforcementAction.NONE
+            StaffRole.MODERATOR -> action == EnforcementAction.WARN ||
+                action == EnforcementAction.SUSPEND_24H ||
+                action == EnforcementAction.SUSPEND_7D
+            StaffRole.USER -> false
+        }
+    }
+
+    // --- Strict 3-Tier RBAC Roster, Enforcement & Moderation Reports ---
+
+    val staffRosterFlow: StateFlow<Map<String, StaffRole>> = sharedStaffRosterFlow.asStateFlow()
+    val myEnforcementFlow: StateFlow<AccountEnforcement?> = sharedMyEnforcementFlow.asStateFlow()
+    val pendingWarningsFlow: StateFlow<List<AccountEnforcement>> = sharedWarningsFlow.asStateFlow()
+    val allEnforcementsFlow: StateFlow<List<AccountEnforcement>> = sharedAllEnforcementsFlow.asStateFlow()
+    val reportsFlow: StateFlow<List<ModerationReport>> = sharedReportsFlow.asStateFlow()
+
+    @Synchronized
+    fun getStaffRoster(): Map<String, StaffRole> {
+        val raw = prefs.getString(KEY_STAFF_ROSTER, null) ?: return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            buildMap {
+                obj.keys().forEach { k ->
+                    val role = StaffRole.fromName(obj.optString(k))
+                    if (k.isNotBlank() && (role == StaffRole.ADMIN || role == StaffRole.MODERATOR)) {
+                        put(k.trim().lowercase().removePrefix("@"), role)
+                    }
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun resolveStaffRoleLookup(username: String, userId: String, deviceId: String): StaffRole {
+        val roster = getStaffRoster()
+        val keys = listOf(username, userId, deviceId)
+            .map { it.trim().lowercase().removePrefix("@") }
+            .filter { it.isNotEmpty() }
+        for (k in keys) {
+            val r = roster[k]
+            if (r == StaffRole.ADMIN || r == StaffRole.MODERATOR) return r
+        }
+        return StaffRole.USER
+    }
+
+    @Synchronized
+    fun applyStaffRoleFromVerifiedOwner(
+        targetUsername: String,
+        targetUserId: String,
+        targetDeviceId: String,
+        role: StaffRole
+    ) {
+        if (isOwnerAccountPublic(targetUserId, targetUsername)) return
+        val keys = listOf(targetUsername, targetUserId, targetDeviceId)
+            .map { it.trim().lowercase().removePrefix("@") }
+            .filter { it.isNotEmpty() }
+        if (keys.isEmpty()) return
+        val next = getStaffRoster().toMutableMap()
+        keys.forEach { k ->
+            if (role == StaffRole.ADMIN || role == StaffRole.MODERATOR) {
+                next[k] = role
+            } else {
+                next.remove(k)
+            }
+        }
+        val obj = JSONObject()
+        next.forEach { (k, v) -> obj.put(k, v.name) }
+        prefs.edit().putString(KEY_STAFF_ROSTER, obj.toString()).apply()
+        sharedStaffRosterFlow.value = next
+    }
+
+    @Synchronized
+    fun getAllEnforcements(): List<AccountEnforcement> {
+        val raw = prefs.getString(KEY_ALL_ENFORCEMENTS, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { AccountEnforcement.fromJson(it)?.let(::add) }
+                }
+            }.sortedByDescending { it.issuedAtMs }
+        }.getOrDefault(emptyList())
+    }
+
+    fun getLatestEnforcementForTarget(username: String, userId: String = "", deviceId: String = ""): AccountEnforcement? {
+        if (isOwnerAccountPublic(userId, username)) return null
+        val keys = listOf(username, userId, deviceId)
+            .map { it.trim().lowercase().removePrefix("@") }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        if (keys.isEmpty()) return null
+        return getAllEnforcements().firstOrNull { enf ->
+            val eKeys = listOf(enf.targetUsername, enf.targetUserId, enf.targetDeviceId)
+                .map { it.trim().lowercase().removePrefix("@") }
+                .filter { it.isNotEmpty() }
+            eKeys.any { it in keys }
+        }
+    }
+
+    @Synchronized
+    fun getMyActiveRestriction(): AccountEnforcement? {
+        if (isOwner) return null
+        val raw = prefs.getString(KEY_MY_ENFORCEMENT, null) ?: return null
+        val enf = runCatching { AccountEnforcement.fromJson(JSONObject(raw)) }.getOrNull() ?: return null
+        if (!enf.isActiveRestriction()) {
+            prefs.edit().remove(KEY_MY_ENFORCEMENT).apply()
+            sharedMyEnforcementFlow.value = null
+            return null
+        }
+        return enf
+    }
+
+    fun isAccountRestricted(): Boolean = getMyActiveRestriction() != null
+
+    private fun enforcementMatchesMe(enf: AccountEnforcement): Boolean {
+        val myKeys = listOf(username, userId, deviceId)
+            .map { it.trim().lowercase().removePrefix("@") }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        val targetKeys = listOf(enf.targetUsername, enf.targetUserId, enf.targetDeviceId)
+            .map { it.trim().lowercase().removePrefix("@") }
+            .filter { it.isNotEmpty() }
+        return targetKeys.any { it in myKeys }
+    }
+
+    @Synchronized
+    fun applyVerifiedEnforcement(enf: AccountEnforcement) {
+        val targetRole = staffRoleFor(enf.targetUserId, enf.targetUsername, enf.targetDeviceId)
+        val verifiedActorRole = if (isOwnerAccountPublic(enf.actorUserId, enf.actorUsername)) {
+            StaffRole.OWNER
+        } else {
+            resolveStaffRoleLookup(enf.actorUsername, enf.actorUserId, enf.actorDeviceId)
+        }
+        if (!canActOn(verifiedActorRole, targetRole, enf.action)) return
+
+        val cleaned = enf.copy(actorRole = verifiedActorRole)
+        val primary = cleaned.primaryTargetKey()
+        if (primary.isNotEmpty()) {
+            val all = getAllEnforcements().filterNot { it.primaryTargetKey() == primary }.toMutableList()
+            if (cleaned.action != EnforcementAction.WARN) {
+                all.add(0, cleaned)
+                saveAllEnforcements(all.take(250))
+            }
+        }
+
+        if (!isOwner && enforcementMatchesMe(cleaned)) {
+            when (cleaned.action) {
+                EnforcementAction.UNBAN -> {
+                    prefs.edit().remove(KEY_MY_ENFORCEMENT).apply()
+                    sharedMyEnforcementFlow.value = null
+                }
+                EnforcementAction.WARN -> {
+                    val seen = prefs.getStringSet(KEY_SEEN_WARNING_IDS, emptySet()).orEmpty()
+                    if (!seen.contains(cleaned.id)) {
+                        prefs.edit().putStringSet(KEY_SEEN_WARNING_IDS, seen + cleaned.id).apply()
+                        sharedWarningsFlow.value = sharedWarningsFlow.value + cleaned
+                    }
+                }
+                EnforcementAction.SUSPEND_24H, EnforcementAction.SUSPEND_7D, EnforcementAction.BAN -> {
+                    prefs.edit().putString(KEY_MY_ENFORCEMENT, cleaned.toJson().toString()).apply()
+                    sharedMyEnforcementFlow.value = cleaned
+                }
+                EnforcementAction.NONE -> Unit
+            }
+        }
+    }
+
+    fun consumePendingWarning(warningId: String) {
+        sharedWarningsFlow.value = sharedWarningsFlow.value.filterNot { it.id == warningId }
+    }
+
+    private fun saveAllEnforcements(list: List<AccountEnforcement>) {
+        val arr = JSONArray()
+        list.forEach { arr.put(it.toJson()) }
+        prefs.edit().putString(KEY_ALL_ENFORCEMENTS, arr.toString()).apply()
+        sharedAllEnforcementsFlow.value = list
+    }
+
+    @Synchronized
+    fun getModerationReports(): List<ModerationReport> {
+        val raw = prefs.getString(KEY_MODERATION_REPORTS, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { ModerationReport.fromJson(it)?.let(::add) }
+                }
+            }.distinctBy { it.id }.sortedByDescending { it.createdAtMs }
+        }.getOrDefault(emptyList())
+    }
+
+    @Synchronized
+    fun upsertModerationReport(report: ModerationReport) {
+        val list = getModerationReports().toMutableList()
+        val idx = list.indexOfFirst { it.id == report.id }
+        if (idx >= 0) {
+            list[idx] = report
+        } else {
+            list.add(0, report)
+        }
+        val trimmed = list.take(200)
+        val arr = JSONArray()
+        trimmed.forEach { arr.put(it.toJson()) }
+        prefs.edit().putString(KEY_MODERATION_REPORTS, arr.toString()).apply()
+        sharedReportsFlow.value = trimmed
+    }
+
+    fun getReportCountForUser(username: String, userId: String = ""): Int {
+        val u = username.trim().lowercase().removePrefix("@")
+        val uid = userId.trim()
+        return getModerationReports().count { r ->
+            (u.isNotEmpty() && r.reportedUsername.equals(u, ignoreCase = true)) ||
+                (uid.isNotEmpty() && r.reportedUserId == uid)
+        }
+    }
+
+    fun hasStrangerReportForUser(username: String, userId: String = ""): Boolean {
+        val u = username.trim().lowercase().removePrefix("@")
+        val uid = userId.trim()
+        return getModerationReports().any { r ->
+            r.source == "STRANGER_CHAT" &&
+                ((u.isNotEmpty() && r.reportedUsername.equals(u, ignoreCase = true)) ||
+                    (uid.isNotEmpty() && r.reportedUserId == uid))
+        }
+    }
+
+    // --- Stranger Chat Preferences ---
+
+    var strangerMyGender: String
+        get() = prefs.getString(KEY_STRANGER_GENDER, "Anonymous").orEmpty().ifBlank { "Anonymous" }
+        set(value) {
+            prefs.edit().putString(KEY_STRANGER_GENDER, value).apply()
+        }
+
+    var strangerInterestedIn: String
+        get() = prefs.getString(KEY_STRANGER_WANT, "Anyone").orEmpty().ifBlank { "Anyone" }
+        set(value) {
+            prefs.edit().putString(KEY_STRANGER_WANT, value).apply()
+        }
+
+    var strangerInterests: Set<String>
+        get() = prefs.getStringSet(KEY_STRANGER_INTERESTS, setOf("Bangla", "Chatting")).orEmpty()
+        set(value) {
+            prefs.edit().putStringSet(KEY_STRANGER_INTERESTS, value).apply()
+        }
+
+    private fun hydrateModerationAndStaffFlows() {
+        sharedStaffRosterFlow.value = getStaffRoster()
+        sharedAllEnforcementsFlow.value = getAllEnforcements()
+        sharedReportsFlow.value = getModerationReports()
+        sharedMyEnforcementFlow.value = getMyActiveRestriction()
+    }
 
     fun resolveCommunityRole(userId: String, username: String, claimedRole: String = ""): String {
         if (isOwnerAccountPublic(userId, username)) return "OWNER"
@@ -822,20 +1104,31 @@ class AppStore private constructor(context: Context) {
 
     fun signInWithGmail(email: String, name: String, customUsername: String = "") {
         val cleanEmail = email.trim().lowercase()
+        val isVerifiedOwnerEmail = cleanEmail.equals(OWNER_EMAIL, ignoreCase = true)
         val cleanName = name.trim().take(32).ifEmpty {
             cleanEmail.substringBefore("@").replaceFirstChar { it.uppercaseChar() }.ifEmpty { defaultDeviceName() }
         }
-        val cleanUser = customUsername.trim().lowercase().removePrefix("@")
+        var cleanUser = customUsername.trim().lowercase().removePrefix("@")
             .replace(Regex("[^a-z0-9._]"), "")
             .ifEmpty { cleanEmail.substringBefore("@").replace(Regex("[^a-z0-9._]"), "").ifEmpty { defaultUsername() } }
-        val isOwnerMatch = isOwnerAccount(userId = userId, username = cleanUser, email = cleanEmail)
-        prefs.edit()
+        if (!isVerifiedOwnerEmail && cleanUser.equals(OWNER_USERNAME, ignoreCase = true)) {
+            cleanUser = defaultUsername()
+        }
+        if (isVerifiedOwnerEmail) {
+            cleanUser = OWNER_USERNAME
+        }
+        val assignedUid = if (isVerifiedOwnerEmail) OWNER_USER_ID else userId
+        val editor = prefs.edit()
             .putString(KEY_USER_EMAIL, cleanEmail)
             .putString(KEY_DISPLAY_NAME, cleanName)
             .putString(KEY_USERNAME, cleanUser)
+            .putString(KEY_USER_ID, assignedUid)
             .putBoolean(KEY_SIGNED_IN, true)
-            .putBoolean(KEY_COMMUNITY_ADMIN, isOwnerMatch || prefs.getBoolean(KEY_COMMUNITY_ADMIN, false))
-            .apply()
+            .putBoolean(KEY_COMMUNITY_ADMIN, isVerifiedOwnerEmail || prefs.getBoolean(KEY_COMMUNITY_ADMIN, false))
+        if (prefs.getLong(KEY_ACCOUNT_CREATED_AT, 0L) == 0L) {
+            editor.putLong(KEY_ACCOUNT_CREATED_AT, System.currentTimeMillis())
+        }
+        editor.apply()
     }
 
     private fun defaultUsername(): String {
@@ -1064,6 +1357,7 @@ class AppStore private constructor(context: Context) {
             // Ensure flows are hydrated on fresh process boot
             emitPeers(rawAll)
             hydrateRequestFlows()
+            hydrateModerationAndStaffFlows()
             return
         }
 
@@ -2113,6 +2407,15 @@ class AppStore private constructor(context: Context) {
         private const val KEY_DRIVE_ACCOUNT_EMAIL = "drive_account_email"
         private const val KEY_BACKUP_PROMPT_SHOWN = "backup_prompt_shown"
         private const val KEY_OFFLINE_MODE_ENABLED = "offline_mode_enabled"
+        private const val KEY_ACCOUNT_CREATED_AT = "account_created_at_ms"
+        private const val KEY_STAFF_ROSTER = "rbac_staff_roster_json"
+        private const val KEY_MY_ENFORCEMENT = "rbac_my_enforcement_json"
+        private const val KEY_ALL_ENFORCEMENTS = "rbac_all_enforcements_json"
+        private const val KEY_SEEN_WARNING_IDS = "rbac_seen_warning_ids"
+        private const val KEY_MODERATION_REPORTS = "rbac_moderation_reports_json"
+        private const val KEY_STRANGER_GENDER = "stranger_my_gender"
+        private const val KEY_STRANGER_WANT = "stranger_want_gender"
+        private const val KEY_STRANGER_INTERESTS = "stranger_interests"
         const val SAVED_MESSAGES_KEY = "saved_messages"
         const val OWNER_USER_ID = "985487"
         const val OWNER_USERNAME = "alaminislam3829"
@@ -2123,6 +2426,11 @@ class AppStore private constructor(context: Context) {
         private val sharedCommunityMemberFlow = MutableStateFlow(false)
         private val sharedCommunityMsgsFlow = MutableStateFlow<List<CommunityMessage>>(emptyList())
         private val sharedDiscoverUsersFlow = MutableStateFlow<List<DiscoverUser>>(emptyList())
+        private val sharedStaffRosterFlow = MutableStateFlow<Map<String, StaffRole>>(emptyMap())
+        private val sharedMyEnforcementFlow = MutableStateFlow<AccountEnforcement?>(null)
+        private val sharedWarningsFlow = MutableStateFlow<List<AccountEnforcement>>(emptyList())
+        private val sharedAllEnforcementsFlow = MutableStateFlow<List<AccountEnforcement>>(emptyList())
+        private val sharedReportsFlow = MutableStateFlow<List<ModerationReport>>(emptyList())
 
         fun getInstance(context: Context): AppStore {
             return instance ?: synchronized(this) {

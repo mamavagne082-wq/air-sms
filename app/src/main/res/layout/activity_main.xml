@@ -533,82 +533,278 @@
                 </FrameLayout>
             </LinearLayout>
 
-            <!-- TAB 2: COMMUNITY (AM Air Community Opt-In Hub) -->
-            <LinearLayout
+            <!-- TAB 2: COMMUNITY (Anonymous Stranger Chat & Global Rooms) -->
+            <androidx.core.widget.NestedScrollView
                 android:id="@+id/tabCommunity"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                android:orientation="vertical"
-                android:padding="20dp"
                 android:visibility="gone">
 
                 <LinearLayout
-                    android:id="@+id/cardGlobalCommunity"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:background="@drawable/bg_input_bar"
-                    android:backgroundTint="#103529"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
+                    android:orientation="vertical"
                     android:padding="16dp">
 
-                    <TextView
-                        android:layout_width="46dp"
-                        android:layout_height="46dp"
-                        android:background="@drawable/bg_avatar_circle"
-                        android:backgroundTint="#25D366"
-                        android:gravity="center"
-                        android:text="🌐"
-                        android:textSize="22sp" />
-
+                    <!-- Stranger Setup Card -->
                     <LinearLayout
-                        android:layout_width="0dp"
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginStart="14dp"
-                        android:layout_weight="1"
-                        android:orientation="vertical">
+                        android:background="@drawable/bg_input_bar"
+                        android:backgroundTint="#132029"
+                        android:orientation="vertical"
+                        android:padding="18dp">
 
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:orientation="vertical">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="Anonymous Stranger Chat"
+                                    android:textColor="@color/white"
+                                    android:textSize="18sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:text="Identity, @username, DP &amp; Gmail stay 100% hidden"
+                                    android:textColor="#94A3B8"
+                                    android:textSize="12sp" />
+                            </LinearLayout>
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="26dp"
+                                android:background="@drawable/bg_chip_active"
+                                android:backgroundTint="#103529"
+                                android:gravity="center"
+                                android:paddingHorizontal="10dp"
+                                android:text="Online"
+                                android:textColor="#25D366"
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <!-- I am selector -->
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="AM Air Community"
-                            android:textColor="@color/white"
-                            android:textSize="17sp"
+                            android:layout_marginTop="16dp"
+                            android:text="I am"
+                            android:textColor="#E2E8F0"
+                            android:textSize="13sp"
                             android:textStyle="bold" />
 
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:id="@+id/chipMyMale"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginEnd="6dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_chip_inactive"
+                                android:gravity="center"
+                                android:text="Male"
+                                android:textColor="#8696A0"
+                                android:textSize="13sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/chipMyFemale"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginHorizontal="3dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_chip_inactive"
+                                android:gravity="center"
+                                android:text="Female"
+                                android:textColor="#8696A0"
+                                android:textSize="13sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/chipMyAnon"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginStart="6dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_chip_active"
+                                android:gravity="center"
+                                android:text="Anonymous"
+                                android:textColor="#0B141A"
+                                android:textSize="13sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <!-- Interested in selector -->
                         <TextView
-                            android:id="@+id/tvCommunityCardSub"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="Tap to join • Global chat • Online only"
-                            android:textColor="#A7F3D0"
-                            android:textSize="12sp" />
+                            android:layout_marginTop="16dp"
+                            android:text="Interested in"
+                            android:textColor="#E2E8F0"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:id="@+id/chipWantAny"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginEnd="6dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_chip_active"
+                                android:gravity="center"
+                                android:text="Anyone"
+                                android:textColor="#0B141A"
+                                android:textSize="13sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/chipWantMale"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginHorizontal="3dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_chip_inactive"
+                                android:gravity="center"
+                                android:text="Male"
+                                android:textColor="#8696A0"
+                                android:textSize="13sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/chipWantFemale"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginStart="6dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_chip_inactive"
+                                android:gravity="center"
+                                android:text="Female"
+                                android:textColor="#8696A0"
+                                android:textSize="13sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <!-- Languages & Interests selector -->
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="16dp"
+                            android:text="Languages &amp; Interests"
+                            android:textColor="#E2E8F0"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+
+                        <LinearLayout
+                            android:id="@+id/containerStrangerTags"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:orientation="vertical" />
+
+                        <!-- Start Chat CTA -->
+                        <TextView
+                            android:id="@+id/btnStartStrangerChat"
+                            android:layout_width="match_parent"
+                            android:layout_height="50dp"
+                            android:layout_marginTop="20dp"
+                            android:background="@drawable/bg_chip_active"
+                            android:backgroundTint="#25D366"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:text="Start Chat →"
+                            android:textColor="#0B141A"
+                            android:textSize="16sp"
+                            android:textStyle="bold" />
                     </LinearLayout>
 
-                    <TextView
-                        android:id="@+id/tvCommunityActionPill"
-                        android:layout_width="wrap_content"
-                        android:layout_height="32dp"
-                        android:background="@drawable/bg_chip_active"
-                        android:backgroundTint="#25D366"
-                        android:gravity="center"
-                        android:paddingHorizontal="14dp"
-                        android:text="Join"
-                        android:textColor="#0B141A"
-                        android:textSize="13sp"
-                        android:textStyle="bold" />
-                </LinearLayout>
+                    <!-- Secondary Global Community Room Card -->
+                    <LinearLayout
+                        android:id="@+id/cardGlobalCommunity"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="16dp"
+                        android:background="@drawable/bg_input_bar"
+                        android:backgroundTint="#103529"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:padding="14dp">
 
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="16dp"
-                    android:text="• Strict @username-only privacy (Gmail &amp; phone are never visible)\n• 4 topic rooms: General, Tech &amp; Gaming, Help &amp; Support, Announcements\n• Opt-in anytime, leave with 1 tap"
-                    android:textColor="?attr/ahTextSecondary"
-                    android:textSize="13sp" />
-            </LinearLayout>
+                        <TextView
+                            android:layout_width="40dp"
+                            android:layout_height="40dp"
+                            android:background="@drawable/bg_avatar_circle"
+                            android:backgroundTint="#25D366"
+                            android:gravity="center"
+                            android:text="🌐"
+                            android:textSize="19sp" />
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="12dp"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="AM Air Global Rooms"
+                                android:textColor="@color/white"
+                                android:textSize="15sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/tvCommunityCardSub"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="Tap to join • General, Tech, Help, Announcements"
+                                android:textColor="#A7F3D0"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/tvCommunityActionPill"
+                            android:layout_width="wrap_content"
+                            android:layout_height="30dp"
+                            android:background="@drawable/bg_chip_active"
+                            android:backgroundTint="#25D366"
+                            android:gravity="center"
+                            android:paddingHorizontal="12dp"
+                            android:text="Open"
+                            android:textColor="#0B141A"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+            </androidx.core.widget.NestedScrollView>
 
             <!-- TAB 3: REQUESTS (Facebook / Messenger style Friend & Message Requests) -->
             <androidx.core.widget.NestedScrollView
@@ -2227,6 +2423,50 @@
                             android:textSize="13sp" />
                     </LinearLayout>
                 </LinearLayout>
+
+                <!-- 11. Hidden Staff-Only Admin Dashboard (strictly View.GONE for regular users) -->
+                <LinearLayout
+                    android:id="@+id/rowSettingAdminDashboard"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="?attr/selectableItemBackground"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="20dp"
+                    android:paddingVertical="14dp"
+                    android:visibility="gone">
+
+                    <ImageView
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_lock"
+                        app:tint="#F59E0B" />
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="20dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Admin Dashboard"
+                            android:textColor="#FBBF24"
+                            android:textSize="16sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvSettingAdminSub"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Trust &amp; Safety Moderation"
+                            android:textColor="?attr/ahTextSecondary"
+                            android:textSize="13sp" />
+                    </LinearLayout>
+                </LinearLayout>
             </LinearLayout>
         </ScrollView>
     </LinearLayout>
@@ -2640,6 +2880,63 @@
                         android:textStyle="bold" />
                 </LinearLayout>
 
+                <!-- Report user -->
+                <LinearLayout
+                    android:id="@+id/rowInfoReport"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="?attr/selectableItemBackground"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="20dp"
+                    android:paddingVertical="15dp">
+
+                    <ImageView
+                        android:layout_width="22dp"
+                        android:layout_height="22dp"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_bell"
+                        app:tint="#F59E0B" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="18dp"
+                        android:text="Report user"
+                        android:textColor="#FBBF24"
+                        android:textSize="16sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <!-- Staff-Only Admin Shortcut (View.GONE for normal users) -->
+                <LinearLayout
+                    android:id="@+id/rowInfoAdminMod"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="?attr/selectableItemBackground"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="20dp"
+                    android:paddingVertical="15dp"
+                    android:visibility="gone">
+
+                    <ImageView
+                        android:layout_width="22dp"
+                        android:layout_height="22dp"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_lock"
+                        app:tint="#F59E0B" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="18dp"
+                        android:text="Moderate in Admin Dashboard"
+                        android:textColor="#FBBF24"
+                        android:textSize="16sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
                 <!-- Clear Chat -->
                 <LinearLayout
                     android:id="@+id/rowInfoClearChat"
@@ -2818,6 +3115,75 @@
             android:padding="8dp"
             android:text="Use Fingerprint / Screen Lock"
             android:textColor="@color/wa_dark_accent"
+            android:textSize="14sp" />
+    </LinearLayout>
+
+    <!-- Full-Screen Suspension / Ban Enforcement Overlay -->
+    <LinearLayout
+        android:id="@+id/layoutSuspendedLock"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#0B141A"
+        android:clickable="true"
+        android:elevation="32dp"
+        android:focusable="true"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:padding="28dp"
+        android:visibility="gone">
+
+        <ImageView
+            android:layout_width="64dp"
+            android:layout_height="64dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_lock"
+            app:tint="@color/status_danger" />
+
+        <TextView
+            android:id="@+id/tvSuspendedTitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="18dp"
+            android:gravity="center"
+            android:text="Account Suspended"
+            android:textColor="@color/white"
+            android:textSize="22sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvSuspendedMessage"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:gravity="center"
+            android:text="Your account has been suspended by AM Air Admin"
+            android:textColor="#FECACA"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvSuspendedDetails"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:background="@drawable/bg_input_bar"
+            android:backgroundTint="#1F1215"
+            android:gravity="center"
+            android:padding="16dp"
+            android:textColor="#E2E8F0"
+            android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/btnSuspendedLogout"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:layout_marginTop="24dp"
+            android:background="@drawable/bg_chip_active"
+            android:backgroundTint="#1F2C34"
+            android:gravity="center"
+            android:paddingHorizontal="24dp"
+            android:text="Log Out"
+            android:textColor="@color/white"
             android:textSize="14sp" />
     </LinearLayout>
 

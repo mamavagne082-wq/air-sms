@@ -21,6 +21,11 @@
 -keep class com.airhybrid.app.core.NoteEntry { *; }
 -keep class com.airhybrid.app.core.StoryEntry { *; }
 -keep class com.airhybrid.app.core.DiscoverUser { *; }
+-keep class com.airhybrid.app.core.StaffRole { *; }
+-keep class com.airhybrid.app.core.EnforcementAction { *; }
+-keep class com.airhybrid.app.core.AccountEnforcement { *; }
+-keep class com.airhybrid.app.core.ModerationReport { *; }
+-keep class com.airhybrid.app.core.StrangerMessage { *; }
 -keep class com.airhybrid.app.core.OnlineTrack { *; }
 -keep class com.airhybrid.app.core.MusicClipSelection { *; }
 -keep class com.airhybrid.app.core.DriveOpResult** { *; }
@@ -33,6 +38,8 @@
 -keep public class com.airhybrid.app.StoryComposerActivity { *; }
 -keep public class com.airhybrid.app.NoteComposerActivity { *; }
 -keep public class com.airhybrid.app.CommunityActivity { *; }
+-keep public class com.airhybrid.app.StrangerChatActivity { *; }
+-keep public class com.airhybrid.app.AdminDashboardActivity { *; }
 -keep public class com.airhybrid.app.ChatBackupActivity { *; }
 -keep public class com.airhybrid.app.service.RelayService { *; }
 -keep public class com.airhybrid.app.service.BootReceiver { *; }

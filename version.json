@@ -1,7 +1,7 @@
 {
-  "versionCode": 350,
-  "versionName": "3.5.0",
-  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v3.5.0/app-arm64-v8a-release.apk",
-  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v3.5.0/app-armeabi-v7a-release.apk",
-  "changelog": "Xiaomi Redmi Note 10 fixes: pure fast Online Mode by default (zero auto-Bluetooth or offline radio popups, manual Offline toggle in Settings), real profile picture shown on Call screen, smooth WhatsApp-style outgoing ringback tone, reliable MIUI incoming call ringtone/vibration, and conflict-free call audio."
+  "versionCode": 360,
+  "versionName": "3.6.0",
+  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v3.6.0/app-arm64-v8a-release.apk",
+  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v3.6.0/app-armeabi-v7a-release.apk",
+  "changelog": "Community Anonymous Stranger Chat (HeyStrangers-style setup, smart interest/gender matching with 5s fallback, hidden identities, bottom-left Next button, mutual Reveal, Report) + Meta-style 3-Tier RBAC Admin Dashboard (OWNER -> ADMIN -> MODERATOR, Overview metrics, Reports queue with evidence, User Inspector, and instant Ban/Suspension enforcement)."
 }
