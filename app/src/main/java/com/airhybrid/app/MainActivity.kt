@@ -67,6 +67,7 @@ import com.airhybrid.app.core.PacketType
 import com.airhybrid.app.core.Peer
 import com.airhybrid.app.core.QrHelper
 import com.airhybrid.app.core.ReleaseInfo
+import com.airhybrid.app.core.SecurityGuard
 import com.airhybrid.app.core.StaffRole
 import com.airhybrid.app.core.RouteMode
 import com.airhybrid.app.core.StoryEntry
@@ -493,6 +494,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        if (!SecurityGuard.verifyAppIntegrity(this)) {
+            Toast.makeText(this, "App integrity check failed. Install official AM Air sms APK.", Toast.LENGTH_LONG).show()
+            finish()
+            return
+        }
         store = AppStore.getInstance(this)
         store.runStartupMigrationIfNeeded()
         if (store.blockScreenshots) {

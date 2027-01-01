@@ -29,6 +29,7 @@ import com.airhybrid.app.core.AppStore
 import com.airhybrid.app.core.AutoRoutingEngine
 import com.airhybrid.app.core.ChatMessage
 import com.airhybrid.app.core.ChunkManager
+import com.airhybrid.app.core.CloudflareTurnProvider
 import com.airhybrid.app.core.CryptoManager
 import com.airhybrid.app.core.DtnRelayBuffer
 import com.airhybrid.app.core.EnforcementAction
@@ -107,6 +108,9 @@ class RelayService : Service() {
     private val seenCallOfferIds = ConcurrentHashMap<String, Long>()
     private val endedCallIds = ConcurrentHashMap<String, Long>()
     private val seenSosIds = ConcurrentHashMap<String, Long>()
+    private val pendingOfferSignalsByCallId = ConcurrentHashMap<String, String>()
+    private val pendingAnswerSignalsByCallId = ConcurrentHashMap<String, String>()
+    private val pendingIceCandidatesByCallId = ConcurrentHashMap<String, MutableList<String>>()
 
     sealed class CallEvent {
         data class Ringing(val convKey: String, val callId: String, val route: RouteMode) : CallEvent()
@@ -129,7 +133,7 @@ class RelayService : Service() {
     private val _roleAppointedEvents = MutableSharedFlow<StaffRole>(extraBufferCapacity = 8)
     val roleAppointedEvents: SharedFlow<StaffRole> = _roleAppointedEvents.asSharedFlow()
 
-    private val _callSignals = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 16)
+    private val _callSignals = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 64)
     val callSignals: SharedFlow<Pair<String, String>> = _callSignals.asSharedFlow()
 
     private val _callMediaFrames = MutableSharedFlow<ByteArray>(extraBufferCapacity = 64)
@@ -244,6 +248,7 @@ class RelayService : Service() {
                     if (store.isOwner) {
                         syncMasterStaffRosterIfOwner()
                     }
+                    CloudflareTurnProvider.prefetchAsync(serviceScope)
                     flushPendingAndDtnQueue()
                     runCatching {
                         onlineTransport.fetchCustomRelayUsers().forEach { store.upsertDiscoverUser(it) }
@@ -423,6 +428,7 @@ class RelayService : Service() {
         started = true
         networkMonitor.start()
         onlineTransport.start(serviceScope)
+        CloudflareTurnProvider.prefetchAsync(serviceScope)
         if (store.offlineModeEnabled) {
             lanTransport.start(serviceScope)
             nearbyMeshTransport.start()
@@ -490,6 +496,9 @@ class RelayService : Service() {
                 }
                 seenCallOfferIds.entries.removeIf { now - it.value > 2 * 60 * 1000L }
                 endedCallIds.entries.removeIf { now - it.value > 5 * 60 * 1000L }
+                pendingOfferSignalsByCallId.keys.removeIf { !seenCallOfferIds.containsKey(it) }
+                pendingAnswerSignalsByCallId.keys.removeIf { endedCallIds.containsKey(it) }
+                pendingIceCandidatesByCallId.keys.removeIf { endedCallIds.containsKey(it) }
                 routingEngine.pruneExpiredSeenIds()
             }
         }
@@ -1243,6 +1252,18 @@ class RelayService : Service() {
         return ts != null && System.currentTimeMillis() - ts < 2 * 60 * 1000L
     }
 
+    fun consumePendingOfferSignal(callId: String): String? =
+        if (callId.isBlank()) null else pendingOfferSignalsByCallId.remove(callId)
+
+    fun consumePendingAnswerSignal(callId: String): String? =
+        if (callId.isBlank()) null else pendingAnswerSignalsByCallId.remove(callId)
+
+    fun consumePendingIceCandidates(callId: String): List<String> {
+        if (callId.isBlank()) return emptyList()
+        val list = pendingIceCandidatesByCallId.remove(callId) ?: return emptyList()
+        return synchronized(list) { list.toList() }
+    }
+
     fun endCallFromUi(
         peerIdOrKey: String,
         action: String,
@@ -1915,13 +1936,23 @@ class RelayService : Service() {
                         if (pubIp.isNotBlank() && pubPort > 0) {
                             _callEvents.tryEmit(CallEvent.P2pEndpoint(convKey, callId, pubIp, pubPort))
                         }
+                        val hasSdp = obj?.optString("sdp")?.isNotEmpty() == true
+                        val isRestart = obj?.optBoolean("iceRestart", false) == true
+                        if (hasSdp && callId.isNotBlank()) {
+                            pendingOfferSignalsByCallId[callId] = json
+                        }
                         val dedupKey = callId.ifBlank { "$convKey:${packet.messageId}" }
                         val now = System.currentTimeMillis()
                         val prevTs = seenCallOfferIds.putIfAbsent(dedupKey, now)
                         if (prevTs != null && now - prevTs < 45_000L) {
-                            // Duplicate parallel offer (e.g., LAN + Online arrived together); still re-ACK ringing
-                            serviceScope.launch {
-                                sendCallControlAllTransports(packet.senderId, "CALL_RINGING", isVideo, callId)
+                            // Duplicate parallel offer or ICE restart / retry offer: re-ACK ringing and forward SDP if needed
+                            if (!isRestart) {
+                                serviceScope.launch {
+                                    sendCallControlAllTransports(packet.senderId, "CALL_RINGING", isVideo, callId)
+                                }
+                            }
+                            if (hasSdp || isRestart) {
+                                _callSignals.tryEmit(convKey to json)
                             }
                             return
                         }
@@ -1951,6 +1982,16 @@ class RelayService : Service() {
                             avatarPath = latestPeer.avatarPath
                         )
                     }
+                    "ICE_CANDIDATE", "CALL_ICE_CANDIDATE" -> {
+                        if (callId.isNotBlank()) {
+                            val bucket = pendingIceCandidatesByCallId.getOrPut(callId) {
+                                java.util.Collections.synchronizedList(mutableListOf())
+                            }
+                            synchronized(bucket) {
+                                if (bucket.size < 48) bucket.add(json)
+                            }
+                        }
+                    }
                     "CALL_P2P_ENDPOINT" -> {
                         val pubIp = obj?.optString("publicIp").orEmpty()
                         val pubPort = obj?.optInt("publicPort", 0) ?: 0
@@ -1969,6 +2010,9 @@ class RelayService : Service() {
                         if (pubIp.isNotBlank() && pubPort > 0) {
                             _callEvents.tryEmit(CallEvent.P2pEndpoint(convKey, callId, pubIp, pubPort))
                         }
+                        if (obj?.optString("sdp")?.isNotEmpty() == true && callId.isNotBlank()) {
+                            pendingAnswerSignalsByCallId[callId] = json
+                        }
                         stopIncomingCallAlert()
                         _callEvents.tryEmit(CallEvent.Accepted(convKey, callId, route))
                     }
@@ -1978,7 +2022,12 @@ class RelayService : Service() {
                     "hangup", "reject", "CALL_END", "CALL_REJECT" -> {
                         Log.d(TAG_CALL, "ENDED remote=$convKey callId=$callId action=$action")
                         stopIncomingCallAlert()
-                        if (callId.isNotBlank()) endedCallIds[callId] = System.currentTimeMillis()
+                        if (callId.isNotBlank()) {
+                            endedCallIds[callId] = System.currentTimeMillis()
+                            pendingOfferSignalsByCallId.remove(callId)
+                            pendingAnswerSignalsByCallId.remove(callId)
+                            pendingIceCandidatesByCallId.remove(callId)
+                        }
                         val active = _activeCall.value
                         if (active != null &&
                             (active.peerId == packet.senderId || store.resolveConversationKey(active.peerId) == convKey)

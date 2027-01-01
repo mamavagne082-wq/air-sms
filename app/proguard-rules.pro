@@ -69,3 +69,7 @@
 -dontwarn com.google.zxing.**
 
 -keep class com.airhybrid.app.ui.VerifiedBadgeHelper** { *; }
+-keep class com.airhybrid.app.core.CloudflareTurnProvider** { *; }
+-keep class com.airhybrid.app.core.SecurityGuard** { *; }
+-keep class org.webrtc.** { *; }
+-dontwarn org.webrtc.**

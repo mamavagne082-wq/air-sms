@@ -75,18 +75,9 @@
             android:visibility="gone" />
     </LinearLayout>
 
-    <!-- Main Full-Screen Remote Video Surface -->
-    <ImageView
-        android:id="@+id/ivRemoteVideo"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:contentDescription="Remote video"
-        android:scaleType="centerCrop"
-        android:visibility="gone" />
-
-    <!-- Full-Screen Local Camera Surface (active only when user taps PiP to swap) -->
-    <TextureView
-        android:id="@+id/textureMainLocalPreview"
+    <!-- Main Full-Screen Remote WebRTC Video Surface -->
+    <org.webrtc.SurfaceViewRenderer
+        android:id="@+id/svrRemoteVideo"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:visibility="gone" />
@@ -145,18 +136,10 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent">
 
-            <TextureView
-                android:id="@+id/textureLocalPreview"
+            <org.webrtc.SurfaceViewRenderer
+                android:id="@+id/svrLocalPreview"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent" />
-
-            <ImageView
-                android:id="@+id/ivPipRemoteVideo"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:contentDescription="Remote video preview"
-                android:scaleType="centerCrop"
-                android:visibility="gone" />
 
             <View
                 android:layout_width="match_parent"
