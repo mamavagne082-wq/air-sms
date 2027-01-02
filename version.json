@@ -4,5 +4,5 @@
   "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.0.0/app-arm64-v8a-release.apk",
   "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.0.0/app-armeabi-v7a-release.apk",
   "changelog": "All-in-One Master Update (v4.0.0): Zero startup permission popups, 100% Bluetooth-free manifest & runtime, Quick Share / SHAREit-style offline-only prompt, Wi-Fi Direct + NSD MeshRelayManager (max 4 hops + Offline-to-Online Firebase Bridge), Paid Verified Badge plans (1M/1Y/Lifetime/Manual), Firebase Cloud Sync + FCM wakeup, and Cloudflare TURN.",
-  "apkSizeBytes": 15542280
+  "apkSizeBytes": 15443167
 }
