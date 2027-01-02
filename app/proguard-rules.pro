@@ -14,6 +14,8 @@
 -keep class com.airhybrid.app.core.ChatMessage { *; }
 -keep class com.airhybrid.app.core.CallLogEntry { *; }
 -keep class com.airhybrid.app.core.FriendRequestEntry { *; }
+-keep class com.airhybrid.app.core.RequestPrivacy { *; }
+-keep class com.airhybrid.app.core.MessageRequestEntry { *; }
 -keep class com.airhybrid.app.core.CommunityMessage { *; }
 -keep class com.airhybrid.app.core.CommunitySubRoom { *; }
 -keep class com.airhybrid.app.core.CommunityHubType { *; }

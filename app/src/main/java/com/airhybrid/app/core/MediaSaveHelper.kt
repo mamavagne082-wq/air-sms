@@ -109,6 +109,12 @@ object MediaSaveHelper {
     }
 
     /**
+     * Fast chat photo compression (max 1080px, 75% quality WebP with JPEG fallback).
+     */
+    fun compressChatPhoto(bytes: ByteArray, maxDim: Int = 1080, quality: Int = 75): ByteArray =
+        compressStoryImage(bytes, maxDim, quality)
+
+    /**
      * Fast offline image compression: resizes to max 720px & compresses JPEG (~50-80 KB)
      * so photos transmit rapidly over LAN / Nearby Mesh without stalling the pending queue.
      */

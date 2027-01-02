@@ -74,6 +74,8 @@ import com.airhybrid.app.core.PacketType
 import com.airhybrid.app.core.Peer
 import com.airhybrid.app.core.QrHelper
 import com.airhybrid.app.core.ReleaseInfo
+import com.airhybrid.app.core.RequestPrivacy
+import com.airhybrid.app.core.MessageRequestEntry
 import com.airhybrid.app.core.SecurityGuard
 import com.airhybrid.app.core.StaffRole
 import com.airhybrid.app.core.RouteMode
@@ -105,6 +107,7 @@ class MainActivity : AppCompatActivity() {
 
     private enum class ChatFilter { ALL, UNREAD, ONLINE, MESH, FAVORITES, GROUPS }
     private enum class HomeTab { CHATS, COMMUNITY, REQUESTS, CALLS }
+    private enum class RequestsFilter { ALL, REQUESTS, FOLLOWERS, FRIENDS, MESSAGES }
 
     private lateinit var store: AppStore
     private lateinit var mediaEngine: MediaEngine
@@ -171,6 +174,30 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rvOutgoingRequests: RecyclerView
     private lateinit var incomingReqAdapter: FriendRequestAdapter
     private lateinit var outgoingReqAdapter: FriendRequestAdapter
+    private lateinit var chipReqAll: TextView
+    private lateinit var chipReqRequests: TextView
+    private lateinit var chipReqFollowers: TextView
+    private lateinit var chipReqFriends: TextView
+    private lateinit var chipReqMessages: TextView
+    private lateinit var layoutSectionFriendRequests: View
+    private lateinit var layoutSectionFollowers: View
+    private lateinit var layoutSectionMessageRequests: View
+    private lateinit var layoutSectionDiscover: View
+    private lateinit var layoutSectionFriends: View
+    private lateinit var tvFollowersCount: TextView
+    private lateinit var tvEmptyFollowers: TextView
+    private lateinit var rvFollowers: RecyclerView
+    private lateinit var followersAdapter: FriendRequestAdapter
+    private lateinit var tvMsgRequestsCount: TextView
+    private lateinit var tvEmptyMsgRequests: TextView
+    private lateinit var rvMessageRequests: RecyclerView
+    private lateinit var messageReqAdapter: FriendRequestAdapter
+    private lateinit var tvFriendsCount: TextView
+    private lateinit var tvEmptyFriends: TextView
+    private lateinit var rvFriendsList: RecyclerView
+    private lateinit var friendsListAdapter: FriendRequestAdapter
+    private var currentReqFilter: RequestsFilter = RequestsFilter.ALL
+    private var latestMsgRequestPreviews: Map<String, String> = emptyMap()
     private var lastUpdateLaterAtMs = 0L
     private var updateCheckInFlight = false
     private lateinit var chipAll: TextView
@@ -597,6 +624,8 @@ class MainActivity : AppCompatActivity() {
             store.peersFlow.collect {
                 if (store.isSignedIn) {
                     refreshPeersList()
+                    refreshFriendsSection()
+                    refreshDiscoverDirectory(store.getDiscoverUsers())
                     val convKey = currentConversationKey
                     if (convKey != null) {
                         val refreshed = store.getPeerByAnyId(convKey)
@@ -620,22 +649,59 @@ class MainActivity : AppCompatActivity() {
                 tvIncomingReqCount.text = count.toString()
                 tvEmptyIncomingRequests.visibility = if (count == 0) View.VISIBLE else View.GONE
                 rvIncomingRequests.visibility = if (count == 0) View.GONE else View.VISIBLE
-                if (count > 0) {
-                    tvNavRequestsBadge.visibility = View.VISIBLE
-                    tvNavRequestsBadge.text = if (count > 99) "99+" else count.toString()
-                } else {
-                    tvNavRequestsBadge.visibility = View.GONE
-                }
-                if (::btnDiscordMsgRequests.isInitialized) {
-                    btnDiscordMsgRequests.text = "✉ $count"
-                }
+                updateRequestsBadgeCount()
                 refreshDiscoverDirectory(store.getDiscoverUsers())
+            }
+        }
+        lifecycleScope.launch {
+            store.followersFlow.collect { list ->
+                followersAdapter.submitList(list)
+                val count = list.size
+                tvFollowersCount.text = count.toString()
+                tvEmptyFollowers.visibility = if (count == 0) View.VISIBLE else View.GONE
+                rvFollowers.visibility = if (count == 0) View.GONE else View.VISIBLE
+                refreshDiscoverDirectory(store.getDiscoverUsers())
+            }
+        }
+        lifecycleScope.launch {
+            store.followingKeysFlow.collect {
+                followersAdapter.submitList(store.getFollowers())
+                refreshDiscoverDirectory(store.getDiscoverUsers())
+            }
+        }
+        lifecycleScope.launch {
+            store.messageRequestsFlow.collect { list ->
+                latestMsgRequestPreviews = list.associate { it.id to it.preview }
+                val mapped = list.map { m ->
+                    com.airhybrid.app.core.FriendRequestEntry(
+                        id = m.id,
+                        peerId = m.peerId,
+                        userId = m.userId,
+                        name = m.displayTitle(),
+                        username = m.username,
+                        avatarPath = m.avatarPath,
+                        timestamp = m.timestamp,
+                        isIncoming = true,
+                        route = RouteMode.ONLINE
+                    )
+                }
+                messageReqAdapter.submitList(mapped)
+                val count = mapped.size
+                tvMsgRequestsCount.text = count.toString()
+                tvEmptyMsgRequests.visibility = if (count == 0) View.VISIBLE else View.GONE
+                rvMessageRequests.visibility = if (count == 0) View.GONE else View.VISIBLE
+                updateRequestsBadgeCount()
             }
         }
         lifecycleScope.launch {
             store.outgoingRequestsFlow.collect { list ->
                 outgoingReqAdapter.submitList(list)
-                layoutSentRequestsSection.visibility = if (list.isEmpty()) View.GONE else View.VISIBLE
+                layoutSentRequestsSection.visibility =
+                    if (list.isEmpty() || (currentReqFilter != RequestsFilter.ALL && currentReqFilter != RequestsFilter.REQUESTS)) {
+                        View.GONE
+                    } else {
+                        View.VISIBLE
+                    }
                 refreshDiscoverDirectory(store.getDiscoverUsers())
             }
         }
@@ -704,8 +770,10 @@ class MainActivity : AppCompatActivity() {
                 refreshOwnProfileRoleUi()
                 if (store.isSignedIn && ::peerAdapter.isInitialized) {
                     refreshPeersList()
+                    refreshFriendsSection()
                     refreshDiscoverDirectory(store.getDiscoverUsers())
                     incomingReqAdapter.submitList(store.getIncomingRequests())
+                    followersAdapter.submitList(store.getFollowers())
                     outgoingReqAdapter.submitList(store.getOutgoingRequests())
                     renderCallLogs()
                     val activePeer = currentPeer
@@ -726,8 +794,10 @@ class MainActivity : AppCompatActivity() {
                 refreshOwnProfileRoleUi()
                 if (store.isSignedIn && ::peerAdapter.isInitialized) {
                     refreshPeersList()
+                    refreshFriendsSection()
                     refreshDiscoverDirectory(store.getDiscoverUsers())
                     incomingReqAdapter.submitList(store.getIncomingRequests())
+                    followersAdapter.submitList(store.getFollowers())
                     outgoingReqAdapter.submitList(store.getOutgoingRequests())
                     renderCallLogs()
                     val activePeer = currentPeer
@@ -1782,12 +1852,31 @@ class MainActivity : AppCompatActivity() {
         labelRequests = findViewById(R.id.labelRequests)
         labelCalls = findViewById(R.id.labelCalls)
         tvNavRequestsBadge = findViewById(R.id.tvNavRequestsBadge)
+        chipReqAll = findViewById(R.id.chipReqAll)
+        chipReqRequests = findViewById(R.id.chipReqRequests)
+        chipReqFollowers = findViewById(R.id.chipReqFollowers)
+        chipReqFriends = findViewById(R.id.chipReqFriends)
+        chipReqMessages = findViewById(R.id.chipReqMessages)
+        layoutSectionFriendRequests = findViewById(R.id.layoutSectionFriendRequests)
+        layoutSectionFollowers = findViewById(R.id.layoutSectionFollowers)
+        layoutSectionMessageRequests = findViewById(R.id.layoutSectionMessageRequests)
+        layoutSectionDiscover = findViewById(R.id.layoutSectionDiscover)
+        layoutSectionFriends = findViewById(R.id.layoutSectionFriends)
         tvDiscoverUsersCount = findViewById(R.id.tvDiscoverUsersCount)
         tvEmptyDiscoverUsers = findViewById(R.id.tvEmptyDiscoverUsers)
         rvDiscoverUsers = findViewById(R.id.rvDiscoverUsers)
         tvIncomingReqCount = findViewById(R.id.tvIncomingReqCount)
         tvEmptyIncomingRequests = findViewById(R.id.tvEmptyIncomingRequests)
         rvIncomingRequests = findViewById(R.id.rvIncomingRequests)
+        tvFollowersCount = findViewById(R.id.tvFollowersCount)
+        tvEmptyFollowers = findViewById(R.id.tvEmptyFollowers)
+        rvFollowers = findViewById(R.id.rvFollowers)
+        tvMsgRequestsCount = findViewById(R.id.tvMsgRequestsCount)
+        tvEmptyMsgRequests = findViewById(R.id.tvEmptyMsgRequests)
+        rvMessageRequests = findViewById(R.id.rvMessageRequests)
+        tvFriendsCount = findViewById(R.id.tvFriendsCount)
+        tvEmptyFriends = findViewById(R.id.tvEmptyFriends)
+        rvFriendsList = findViewById(R.id.rvFriendsList)
         layoutSentRequestsSection = findViewById(R.id.layoutSentRequestsSection)
         rvOutgoingRequests = findViewById(R.id.rvOutgoingRequests)
 
@@ -1938,21 +2027,26 @@ class MainActivity : AppCompatActivity() {
         rvPeers.adapter = peerAdapter
 
         discoverAdapter = DiscoverUserAdapter(
-            isAlreadyFriend = { u ->
-                val p = store.getPeerByAnyId(u.username) ?: store.getPeerByAnyId(u.deviceId)
-                p?.isAccepted == true
-            },
-            isFollowing = { u ->
+            isRequestSent = { u ->
                 store.getOutgoingRequests().any {
                     it.username.equals(u.username, ignoreCase = true) || it.peerId == u.deviceId
                 }
             },
-            isFollowingUs = { u ->
+            isIncomingRequest = { u ->
                 store.getIncomingRequests().any {
                     it.username.equals(u.username, ignoreCase = true) || it.peerId == u.deviceId
                 }
             },
+            isFollowing = { u ->
+                store.isFollowingKey(u.username.ifBlank { u.deviceId })
+            },
+            isFollowerOfMe = { u ->
+                store.getFollowers().any {
+                    it.username.equals(u.username, ignoreCase = true) || it.peerId == u.deviceId
+                }
+            },
             staffRoleForUser = { u -> store.badgeRoleFor(u.userId, u.username, u.deviceId) },
+            onAddFriendClick = { u -> handleDiscoverAddFriendTap(u) },
             onFollowClick = { u -> handleDiscoverFollowTap(u) }
         )
         rvDiscoverUsers.layoutManager = LinearLayoutManager(this)
@@ -1960,13 +2054,12 @@ class MainActivity : AppCompatActivity() {
         refreshDiscoverDirectory(store.getDiscoverUsers())
 
         incomingReqAdapter = FriendRequestAdapter(
-            isIncomingList = true,
+            mode = FriendRequestAdapter.Mode.FRIEND_REQUEST,
             onAccept = { entry ->
                 val svc = relayService ?: return@FriendRequestAdapter
                 lifecycleScope.launch {
                     val peer = svc.acceptFriendRequest(entry)
-                    Toast.makeText(this@MainActivity, "Connected with ${peer.displayTitle()}", Toast.LENGTH_SHORT).show()
-                    openChat(peer)
+                    Toast.makeText(this@MainActivity, "You and ${peer.displayTitle()} are now friends!", Toast.LENGTH_SHORT).show()
                 }
             },
             onRejectOrCancel = { entry ->
@@ -1981,8 +2074,148 @@ class MainActivity : AppCompatActivity() {
         rvIncomingRequests.layoutManager = LinearLayoutManager(this)
         rvIncomingRequests.adapter = incomingReqAdapter
 
+        followersAdapter = FriendRequestAdapter(
+            mode = FriendRequestAdapter.Mode.FOLLOWER,
+            isFollowingEntry = { entry ->
+                store.isFollowingKey(entry.username.ifBlank { entry.id })
+            },
+            onAccept = { entry -> handleFollowerFollowBackTap(entry) },
+            onRejectOrCancel = { entry ->
+                val existing = store.getPeerByAnyId(entry.id)
+                    ?: store.getPeerByAnyId(entry.username)
+                    ?: store.getPeerByAnyId(entry.peerId)
+                if (existing?.isAccepted == true) {
+                    openChat(existing)
+                } else {
+                    val target = existing ?: Peer(
+                        id = entry.peerId,
+                        name = entry.name,
+                        username = entry.username,
+                        userId = entry.userId,
+                        avatarPath = entry.avatarPath,
+                        route = RouteMode.ONLINE,
+                        isAccepted = false
+                    )
+                    openChat(target)
+                }
+            },
+            staffRoleForEntry = { entry -> store.badgeRoleFor(entry.userId, entry.username, entry.peerId) }
+        )
+        rvFollowers.layoutManager = LinearLayoutManager(this)
+        rvFollowers.adapter = followersAdapter
+
+        messageReqAdapter = FriendRequestAdapter(
+            mode = FriendRequestAdapter.Mode.MESSAGE_REQUEST,
+            previewForEntry = { entry -> latestMsgRequestPreviews[entry.id].orEmpty() },
+            onAccept = { entry ->
+                val svc = relayService ?: return@FriendRequestAdapter
+                val mr = MessageRequestEntry(
+                    id = entry.id,
+                    peerId = entry.peerId,
+                    userId = entry.userId,
+                    name = entry.name,
+                    username = entry.username,
+                    preview = latestMsgRequestPreviews[entry.id].orEmpty(),
+                    avatarPath = entry.avatarPath,
+                    timestamp = entry.timestamp
+                )
+                lifecycleScope.launch {
+                    val peer = svc.acceptMessageRequest(mr)
+                    Toast.makeText(this@MainActivity, "Accepted chat with ${peer.displayTitle()}", Toast.LENGTH_SHORT).show()
+                    openChat(peer)
+                }
+            },
+            onRejectOrCancel = { entry ->
+                val svc = relayService ?: return@FriendRequestAdapter
+                val mr = MessageRequestEntry(
+                    id = entry.id,
+                    peerId = entry.peerId,
+                    userId = entry.userId,
+                    name = entry.name,
+                    username = entry.username,
+                    timestamp = entry.timestamp
+                )
+                lifecycleScope.launch {
+                    svc.deleteMessageRequest(mr)
+                    Toast.makeText(this@MainActivity, "Message request deleted", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onThirdAction = { entry ->
+                val svc = relayService
+                store.setBlocked(entry.id, true)
+                svc?.let {
+                    lifecycleScope.launch {
+                        it.deleteMessageRequest(
+                            MessageRequestEntry(
+                                id = entry.id,
+                                peerId = entry.peerId,
+                                userId = entry.userId,
+                                name = entry.name,
+                                username = entry.username
+                            )
+                        )
+                    }
+                }
+                Toast.makeText(this, "Blocked @${entry.username.ifBlank { entry.name }}", Toast.LENGTH_SHORT).show()
+            },
+            staffRoleForEntry = { entry -> store.badgeRoleFor(entry.userId, entry.username, entry.peerId) }
+        )
+        rvMessageRequests.layoutManager = LinearLayoutManager(this)
+        rvMessageRequests.adapter = messageReqAdapter
+
+        friendsListAdapter = FriendRequestAdapter(
+            mode = FriendRequestAdapter.Mode.FRIEND,
+            onAccept = { entry ->
+                val p = store.getPeerByAnyId(entry.id) ?: Peer(
+                    id = entry.peerId,
+                    name = entry.name,
+                    username = entry.username,
+                    userId = entry.userId,
+                    avatarPath = entry.avatarPath,
+                    isAccepted = true
+                )
+                openChat(p)
+            },
+            onRejectOrCancel = { entry ->
+                val p = store.getPeerByAnyId(entry.id) ?: Peer(
+                    id = entry.peerId,
+                    name = entry.name,
+                    username = entry.username,
+                    userId = entry.userId,
+                    avatarPath = entry.avatarPath,
+                    isAccepted = true
+                )
+                AlertDialog.Builder(this)
+                    .setTitle("Call ${p.displayTitle()}")
+                    .setItems(arrayOf("Voice Call", "Video Call")) { _, idx ->
+                        startLocalCall(p, isVideo = idx == 1)
+                    }
+                    .show()
+            },
+            onThirdAction = { entry ->
+                val p = store.getPeerByAnyId(entry.id) ?: return@FriendRequestAdapter
+                AlertDialog.Builder(this)
+                    .setTitle("Unfriend ${p.displayTitle()}?")
+                    .setMessage("Remove @${p.username.ifBlank { p.id }} from your friends list?")
+                    .setPositiveButton("Unfriend") { _, _ ->
+                        val svc = relayService
+                        if (svc != null) {
+                            lifecycleScope.launch { svc.unfriendPeer(p) }
+                        } else {
+                            store.unfriendPeer(p.canonicalConversationKey())
+                        }
+                        Toast.makeText(this, "Unfriended ${p.displayTitle()}", Toast.LENGTH_SHORT).show()
+                    }
+                    .setNegativeButton(R.string.cancel, null)
+                    .show()
+            },
+            staffRoleForEntry = { entry -> store.badgeRoleFor(entry.userId, entry.username, entry.peerId) }
+        )
+        rvFriendsList.layoutManager = LinearLayoutManager(this)
+        rvFriendsList.adapter = friendsListAdapter
+
         outgoingReqAdapter = FriendRequestAdapter(
-            isIncomingList = false,
+            mode = FriendRequestAdapter.Mode.OUTGOING,
             onRejectOrCancel = { entry ->
                 val svc = relayService ?: return@FriendRequestAdapter
                 lifecycleScope.launch {
@@ -2130,7 +2363,43 @@ class MainActivity : AppCompatActivity() {
         chipMesh.setOnClickListener { selectFilter(ChatFilter.MESH) }
         chipFavorites.setOnClickListener { selectFilter(ChatFilter.FAVORITES) }
         chipGroups.setOnClickListener { selectFilter(ChatFilter.GROUPS) }
+        chipReqAll.setOnClickListener { selectRequestsFilter(RequestsFilter.ALL) }
+        chipReqRequests.setOnClickListener { selectRequestsFilter(RequestsFilter.REQUESTS) }
+        chipReqFollowers.setOnClickListener { selectRequestsFilter(RequestsFilter.FOLLOWERS) }
+        chipReqFriends.setOnClickListener { selectRequestsFilter(RequestsFilter.FRIENDS) }
+        chipReqMessages.setOnClickListener { selectRequestsFilter(RequestsFilter.MESSAGES) }
         findViewById<View>(R.id.chipAdd).setOnClickListener { showAddContactDialog(isGroup = false) }
+        tvRequestGateBanner.setOnClickListener {
+            val peer = currentPeer ?: return@setOnClickListener
+            val svc = relayService ?: return@setOnClickListener
+            val convKey = currentConversationKey ?: peer.canonicalConversationKey()
+            val msgReq = store.getMessageRequests().firstOrNull { it.id == convKey }
+            if (msgReq != null) {
+                lifecycleScope.launch {
+                    val accepted = svc.acceptMessageRequest(msgReq)
+                    Toast.makeText(this@MainActivity, "Accepted chat with ${accepted.displayTitle()}", Toast.LENGTH_SHORT).show()
+                    openChat(accepted)
+                }
+                return@setOnClickListener
+            }
+            val incReq = store.getIncomingRequests().firstOrNull { it.id == convKey }
+            if (incReq != null) {
+                lifecycleScope.launch {
+                    val accepted = svc.acceptFriendRequest(incReq)
+                    Toast.makeText(this@MainActivity, "Confirmed friend ${accepted.displayTitle()}", Toast.LENGTH_SHORT).show()
+                    openChat(accepted)
+                }
+                return@setOnClickListener
+            }
+            lifecycleScope.launch {
+                val res = svc.sendFriendRequest(peer)
+                if (res.isFailure) {
+                    Toast.makeText(this@MainActivity, res.exceptionOrNull()?.message ?: "Cannot send request", Toast.LENGTH_LONG).show()
+                } else {
+                    Toast.makeText(this@MainActivity, "Friend request sent to ${peer.displayTitle()}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
         findViewById<View>(R.id.btnCancelReply).setOnClickListener { clearReplyBar() }
         findViewById<View>(R.id.btnUnpinBanner).setOnClickListener {
             val convKey = currentConversationKey ?: return@setOnClickListener
@@ -2574,14 +2843,92 @@ class MainActivity : AppCompatActivity() {
         }
         if (tab == HomeTab.REQUESTS) {
             relayService?.onlineTransport?.publishDirectoryPresenceNow()
+            refreshFriendsSection()
             refreshDiscoverDirectory(store.getDiscoverUsers())
+            selectRequestsFilter(currentReqFilter)
         }
         if (tab == HomeTab.CALLS) renderCallLogs()
     }
 
+    private fun updateRequestsBadgeCount() {
+        val incCount = store.getIncomingRequests().size
+        val msgCount = store.getMessageRequests().size
+        val total = incCount + msgCount
+        if (total > 0) {
+            tvNavRequestsBadge.visibility = View.VISIBLE
+            tvNavRequestsBadge.text = if (total > 99) "99+" else total.toString()
+        } else {
+            tvNavRequestsBadge.visibility = View.GONE
+        }
+        if (::btnDiscordMsgRequests.isInitialized) {
+            btnDiscordMsgRequests.text = "✉ $total"
+        }
+    }
+
+    private fun selectRequestsFilter(filter: RequestsFilter) {
+        currentReqFilter = filter
+        val chips = listOf(
+            chipReqAll to RequestsFilter.ALL,
+            chipReqRequests to RequestsFilter.REQUESTS,
+            chipReqFollowers to RequestsFilter.FOLLOWERS,
+            chipReqFriends to RequestsFilter.FRIENDS,
+            chipReqMessages to RequestsFilter.MESSAGES
+        )
+        val activeText = ContextCompat.getColor(this, R.color.wa_chip_active_text)
+        val idleText = ContextCompat.getColor(this, R.color.wa_text_secondary)
+        chips.forEach { (view, f) ->
+            val sel = f == filter
+            view.setBackgroundResource(if (sel) R.drawable.bg_chip_active else R.drawable.bg_chip_inactive)
+            view.setTextColor(if (sel) activeText else idleText)
+        }
+        layoutSectionFriendRequests.visibility =
+            if (filter == RequestsFilter.ALL || filter == RequestsFilter.REQUESTS) View.VISIBLE else View.GONE
+        layoutSectionFollowers.visibility =
+            if (filter == RequestsFilter.ALL || filter == RequestsFilter.FOLLOWERS) View.VISIBLE else View.GONE
+        layoutSectionMessageRequests.visibility =
+            if (filter == RequestsFilter.ALL || filter == RequestsFilter.MESSAGES) View.VISIBLE else View.GONE
+        layoutSectionDiscover.visibility =
+            if (filter == RequestsFilter.ALL || filter == RequestsFilter.REQUESTS) View.VISIBLE else View.GONE
+        layoutSectionFriends.visibility =
+            if (filter == RequestsFilter.ALL || filter == RequestsFilter.FRIENDS) View.VISIBLE else View.GONE
+        layoutSentRequestsSection.visibility =
+            if ((filter == RequestsFilter.ALL || filter == RequestsFilter.REQUESTS) && store.getOutgoingRequests().isNotEmpty()) {
+                View.VISIBLE
+            } else {
+                View.GONE
+            }
+    }
+
+    private fun refreshFriendsSection() {
+        val friends = store.getPeers()
+            .filter { !it.isGroup && it.canonicalConversationKey() != AppStore.SAVED_MESSAGES_KEY }
+            .map { p ->
+                com.airhybrid.app.core.FriendRequestEntry(
+                    id = p.canonicalConversationKey(),
+                    peerId = p.id,
+                    userId = p.userId,
+                    name = p.displayTitle(),
+                    username = p.username,
+                    avatarPath = p.avatarPath,
+                    timestamp = maxOf(p.lastMessageTime, p.lastSeen),
+                    isIncoming = false,
+                    route = p.route
+                )
+            }
+        friendsListAdapter.submitList(friends)
+        tvFriendsCount.text = friends.size.toString()
+        tvEmptyFriends.visibility = if (friends.isEmpty()) View.VISIBLE else View.GONE
+        rvFriendsList.visibility = if (friends.isEmpty()) View.GONE else View.VISIBLE
+    }
+
     private fun refreshDiscoverDirectory(users: List<DiscoverUser>) {
-        val visible = users.filter {
-            it.deviceId != store.deviceId && !it.username.equals(store.username, ignoreCase = true)
+        // Strictly exclude self AND already-accepted friends from "Suggested for you"
+        val visible = users.filter { u ->
+            if (u.deviceId == store.deviceId || u.username.equals(store.username, ignoreCase = true)) {
+                return@filter false
+            }
+            val p = store.getPeerByAnyId(u.username) ?: store.getPeerByAnyId(u.deviceId)
+            p?.isAccepted != true && !store.isBlocked(u.username)
         }
         discoverAdapter.submitList(visible)
         tvDiscoverUsersCount.text = visible.size.toString()
@@ -2589,7 +2936,7 @@ class MainActivity : AppCompatActivity() {
         rvDiscoverUsers.visibility = if (visible.isEmpty()) View.GONE else View.VISIBLE
     }
 
-    private fun handleDiscoverFollowTap(u: DiscoverUser) {
+    private fun handleDiscoverAddFriendTap(u: DiscoverUser) {
         val existingPeer = store.getPeerByAnyId(u.username) ?: store.getPeerByAnyId(u.deviceId)
         if (existingPeer?.isAccepted == true) {
             openChat(existingPeer)
@@ -2602,16 +2949,18 @@ class MainActivity : AppCompatActivity() {
         if (incoming != null) {
             lifecycleScope.launch {
                 val peer = svc.acceptFriendRequest(incoming)
-                Toast.makeText(this@MainActivity, "Mutual follow! Connected with @${u.username}", Toast.LENGTH_SHORT).show()
-                openChat(peer)
+                Toast.makeText(this@MainActivity, "Confirmed! You and ${peer.displayTitle()} are now friends", Toast.LENGTH_SHORT).show()
             }
             return
         }
-        val alreadyFollowing = store.getOutgoingRequests().any {
+        val outgoing = store.getOutgoingRequests().firstOrNull {
             it.username.equals(u.username, ignoreCase = true) || it.peerId == u.deviceId
         }
-        if (alreadyFollowing) {
-            Toast.makeText(this, "Already following @${u.username}", Toast.LENGTH_SHORT).show()
+        if (outgoing != null) {
+            lifecycleScope.launch {
+                svc.cancelOutgoingRequest(outgoing)
+                Toast.makeText(this@MainActivity, "Cancelled friend request to @${u.username}", Toast.LENGTH_SHORT).show()
+            }
             return
         }
         val target = Peer(
@@ -2625,9 +2974,77 @@ class MainActivity : AppCompatActivity() {
             isAccepted = false
         )
         lifecycleScope.launch {
-            svc.sendFriendRequest(target)
-            Toast.makeText(this@MainActivity, "Following @${u.username}", Toast.LENGTH_SHORT).show()
+            val res = svc.sendFriendRequest(target)
+            if (res.isFailure) {
+                Toast.makeText(
+                    this@MainActivity,
+                    res.exceptionOrNull()?.message ?: "Could not send friend request",
+                    Toast.LENGTH_LONG
+                ).show()
+            } else {
+                Toast.makeText(this@MainActivity, "Friend request sent to @${u.username}", Toast.LENGTH_SHORT).show()
+            }
             refreshDiscoverDirectory(store.getDiscoverUsers())
+        }
+    }
+
+    private fun handleDiscoverFollowTap(u: DiscoverUser) {
+        val svc = relayService ?: return
+        val targetKey = u.username.ifBlank { u.deviceId }
+        if (store.isFollowingKey(targetKey)) {
+            lifecycleScope.launch {
+                svc.unfollowUser(targetKey)
+                Toast.makeText(this@MainActivity, "Unfollowed @${u.username}", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        val target = Peer(
+            id = u.deviceId,
+            name = u.displayTitle(),
+            username = u.username,
+            userId = u.userId,
+            publicKeyBase64 = u.publicKey,
+            bio = u.bio,
+            route = RouteMode.ONLINE,
+            isAccepted = false
+        )
+        lifecycleScope.launch {
+            val res = svc.followUser(target)
+            if (res.isFailure) {
+                Toast.makeText(this@MainActivity, res.exceptionOrNull()?.message ?: "Follow failed", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this@MainActivity, "Following @${u.username}", Toast.LENGTH_SHORT).show()
+            }
+            refreshDiscoverDirectory(store.getDiscoverUsers())
+        }
+    }
+
+    private fun handleFollowerFollowBackTap(entry: com.airhybrid.app.core.FriendRequestEntry) {
+        val svc = relayService ?: return
+        val key = entry.username.ifBlank { entry.id }
+        if (store.isFollowingKey(key)) {
+            lifecycleScope.launch {
+                svc.unfollowUser(key)
+                Toast.makeText(this@MainActivity, "Unfollowed @$key", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        val target = Peer(
+            id = entry.peerId,
+            name = entry.name,
+            username = entry.username,
+            userId = entry.userId,
+            avatarPath = entry.avatarPath,
+            route = RouteMode.ONLINE,
+            isAccepted = store.getPeerByAnyId(key)?.isAccepted == true
+        )
+        lifecycleScope.launch {
+            val res = svc.followUser(target)
+            if (res.isFailure) {
+                Toast.makeText(this@MainActivity, res.exceptionOrNull()?.message ?: "Follow failed", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this@MainActivity, "Followed back @$key", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -3063,7 +3480,9 @@ class MainActivity : AppCompatActivity() {
         val blockedCount = store.getBlockedPeerIds().size
         val lockState = if (store.appLockEnabled) "ON" else "OFF"
         val shotState = if (store.blockScreenshots) "ON" else "OFF"
+        val reqPrivState = store.requestPrivacy.label
         val options = arrayOf(
+            "Who can send me requests?: $reqPrivState",
             "App Lock (PIN / Fingerprint): $lockState",
             "App Lock Timeout",
             "Block Screenshots (FLAG_SECURE): $shotState",
@@ -3074,9 +3493,10 @@ class MainActivity : AppCompatActivity() {
             .setTitle("Privacy & Security")
             .setItems(options) { _, idx ->
                 when (idx) {
-                    0 -> toggleOrSetupAppLock()
-                    1 -> showAppLockTimeoutDialog()
-                    2 -> {
+                    0 -> showRequestPrivacyDialog()
+                    1 -> toggleOrSetupAppLock()
+                    2 -> showAppLockTimeoutDialog()
+                    3 -> {
                         val next = !store.blockScreenshots
                         store.blockScreenshots = next
                         if (next) {
@@ -3086,14 +3506,31 @@ class MainActivity : AppCompatActivity() {
                         }
                         Toast.makeText(this, if (next) "Screenshots blocked" else "Screenshots allowed", Toast.LENGTH_SHORT).show()
                     }
-                    3 -> showMeshRadarDialog()
-                    4 -> AlertDialog.Builder(this)
+                    4 -> showMeshRadarDialog()
+                    5 -> AlertDialog.Builder(this)
                         .setTitle("Privacy & Encryption")
                         .setMessage("End-to-end encryption: AES-256-GCM + ECDH (secp256r1)\nBlocked accounts: $blockedCount\nBlind relay cache: RAM only")
                         .setPositiveButton("OK", null)
                         .show()
                 }
             }
+            .show()
+    }
+
+    private fun showRequestPrivacyDialog() {
+        val modes = RequestPrivacy.entries.toTypedArray()
+        val labels = modes.map { it.label }.toTypedArray()
+        val checkedIdx = modes.indexOf(store.requestPrivacy).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle("Who can send me requests?")
+            .setSingleChoiceItems(labels, checkedIdx) { dialog, which ->
+                val selected = modes[which]
+                store.requestPrivacy = selected
+                FirebaseSyncManager.syncProfileToCloud(this, store)
+                Toast.makeText(this, "Request privacy: ${selected.label}", Toast.LENGTH_SHORT).show()
+                dialog.dismiss()
+            }
+            .setNegativeButton(R.string.cancel, null)
             .show()
     }
 
@@ -3721,8 +4158,20 @@ class MainActivity : AppCompatActivity() {
         tvBlockedBanner.visibility = if (blocked) View.VISIBLE else View.GONE
         val isSelfSaved = convKey == AppStore.SAVED_MESSAGES_KEY
         val unaccepted = !isSelfSaved && !peer.isGroup && !peer.isAccepted
-        tvRequestGateBanner.visibility = if (unaccepted) View.VISIBLE else View.GONE
-        layoutChatInputRow.visibility = if (unaccepted) View.GONE else View.VISIBLE
+        if (unaccepted) {
+            val hasMsgReq = store.getMessageRequests().any { it.id == convKey }
+            val hasIncReq = store.getIncomingRequests().any { it.id == convKey }
+            tvRequestGateBanner.text = when {
+                hasMsgReq -> "Message request from ${peer.displayTitle()}. Tap here to Accept and reply."
+                hasIncReq -> "${peer.displayTitle()} sent a friend request. Tap here to Confirm."
+                else -> "Tap here to send a friend request (or wait for them to confirm) to chat."
+            }
+            tvRequestGateBanner.visibility = View.VISIBLE
+            layoutChatInputRow.visibility = View.GONE
+        } else {
+            tvRequestGateBanner.visibility = View.GONE
+            layoutChatInputRow.visibility = View.VISIBLE
+        }
     }
 
     private fun openContactInfoScreen() {
@@ -4268,6 +4717,14 @@ class MainActivity : AppCompatActivity() {
         val sec = (durationMs / 1000L).coerceAtLeast(1L)
         val taggedFile = File(file.parentFile, "voice_${sec}s_${System.currentTimeMillis()}.m4a")
         val finalFile = if (file.renameTo(taggedFile)) taggedFile else file
+        // Optimistic voice bubble immediately in chat before IO read & network dispatch
+        val staged = svc.stageOptimisticAttachment(
+            peerId = convKey,
+            type = PacketType.VOICE,
+            mimeType = "audio/mp4",
+            fileName = finalFile.name,
+            localPath = finalFile.absolutePath
+        )
         lifecycleScope.launch {
             val bytes = withContext(Dispatchers.IO) { finalFile.readBytes() }
             val sent = svc.sendAttachment(
@@ -4276,7 +4733,8 @@ class MainActivity : AppCompatActivity() {
                 type = PacketType.VOICE,
                 mimeType = "audio/mp4",
                 fileName = finalFile.name,
-                localPath = finalFile.absolutePath
+                localPath = finalFile.absolutePath,
+                existingMessageId = staged.id
             )
             if (sent.deliveryStatus == MessageStatus.PENDING_MESH && svc.networkMonitor.hasInternet() != true) {
                 maybeShowOfflineQuickShareBottomSheet(force = true)
@@ -4296,9 +4754,10 @@ class MainActivity : AppCompatActivity() {
     private fun handlePickedAttachment(uri: Uri) {
         val peer = currentPeer ?: return
         val svc = relayService ?: return
+        val convKey = currentConversationKey ?: store.resolveConversationKey(peer.id)
         lifecycleScope.launch {
             var tooLarge = false
-            val triple = withContext(Dispatchers.IO) {
+            val stagedInfo = withContext(Dispatchers.IO) {
                 runCatching {
                     val mime = contentResolver.getType(uri) ?: "application/octet-stream"
                     val name = queryFileName(uri) ?: "file_${System.currentTimeMillis()}"
@@ -4307,9 +4766,9 @@ class MainActivity : AppCompatActivity() {
                         tooLarge = true
                         return@runCatching null
                     }
-                    val saved = store.saveOwnMediaFile(name, bytes)
                     val type = if (mime.startsWith("image/")) PacketType.IMAGE else PacketType.FILE
-                    Triple(saved, type, Pair(name, mime))
+                    val saved = store.saveOwnMediaFile(name, bytes)
+                    Triple(saved, type, Pair(name, mime)) to bytes
                 }.getOrNull()
             }
 
@@ -4317,18 +4776,28 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this@MainActivity, "File must be under 8 MB", Toast.LENGTH_SHORT).show()
                 return@launch
             }
-            if (triple == null) return@launch
-            val (file, type, meta) = triple
-            val bytes = withContext(Dispatchers.IO) { file.readBytes() }
-            val convKey = currentConversationKey ?: store.resolveConversationKey(peer.id)
-            val sent = svc.sendAttachment(
+            if (stagedInfo == null) return@launch
+            val (metaTriple, rawBytes) = stagedInfo
+            val (file, type, meta) = metaTriple
+            // Optimistic photo/file bubble appears right away while background compression & upload run
+            val staged = svc.stageOptimisticAttachment(
                 peerId = convKey,
-                rawBytes = bytes,
                 type = type,
                 mimeType = meta.second,
                 fileName = meta.first,
                 localPath = file.absolutePath
             )
+            val sent = withContext(Dispatchers.IO) {
+                svc.sendAttachment(
+                    peerId = convKey,
+                    rawBytes = rawBytes,
+                    type = type,
+                    mimeType = meta.second,
+                    fileName = meta.first,
+                    localPath = file.absolutePath,
+                    existingMessageId = staged.id
+                )
+            }
             if (sent.deliveryStatus == MessageStatus.PENDING_MESH && svc.networkMonitor.hasInternet() != true) {
                 maybeShowOfflineQuickShareBottomSheet(force = true)
             }
@@ -4961,7 +5430,18 @@ class MainActivity : AppCompatActivity() {
                     } else {
                         val svc = relayService
                         if (svc != null) {
-                            lifecycleScope.launch { svc.sendFriendRequest(peer) }
+                            lifecycleScope.launch {
+                                val res = svc.sendFriendRequest(peer)
+                                if (res.isFailure) {
+                                    Toast.makeText(
+                                        this@MainActivity,
+                                        res.exceptionOrNull()?.message ?: "Request rejected",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                } else {
+                                    Toast.makeText(this@MainActivity, "Friend request sent to $name", Toast.LENGTH_SHORT).show()
+                                }
+                            }
                         } else {
                             store.upsertOutgoingRequest(
                                 com.airhybrid.app.core.FriendRequestEntry(
@@ -4975,8 +5455,8 @@ class MainActivity : AppCompatActivity() {
                                 )
                             )
                             store.upsertKnownPeerOnly(peer.copy(isAccepted = false))
+                            Toast.makeText(this, "Friend request queued for $name", Toast.LENGTH_SHORT).show()
                         }
-                        Toast.makeText(this, "Following $name", Toast.LENGTH_SHORT).show()
                         selectTab(HomeTab.REQUESTS)
                     }
                 }

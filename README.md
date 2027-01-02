@@ -1,27 +1,27 @@
 # AM Air sms — Global Messaging, Community & WebRTC Calling 🚀
 
-[![Latest Release](https://img.shields.io/badge/Latest%20Release-v4.2.0-25D366?style=for-the-badge)](https://github.com/mamavagne082-wq/air-sms/releases/latest)
+[![Latest Release](https://img.shields.io/badge/Latest%20Release-v4.3.0-25D366?style=for-the-badge)](https://github.com/mamavagne082-wq/air-sms/releases/latest)
 [![Platform](https://img.shields.io/badge/Android-7.0%2B%20(API%2024%E2%80%9334)-1877F2?style=for-the-badge)](https://github.com/mamavagne082-wq/air-sms/releases/latest)
 
 **AM Air sms** একটি WhatsApp / Messenger / Telegram / Discord-হাইব্রিড প্রাইভেসি-ফার্স্ট মেসেজিং, কমিউনিটি ও কলিং অ্যাপ। এটি **Firebase (Firestore + Auth + FCM) + MQTT-over-WSS + Cloudflare Realtime TURN** এবং Bluetooth-মুক্ত **Wi-Fi Direct / NSD MeshRelayManager (Offline-to-Online Bridge)**-এর মাধ্যমে **Android 7.0 থেকে 15** পর্যন্ত সব ফোনে দ্রুত কাজ করে।
 
 ---
 
-## ✨ মূল ফিচারসমূহ (`v4.2.0`)
+## ✨ মূল ফিচারসমূহ (`v4.3.0`)
 
-- **আসল Discord ২-কলাম কমিউনিটি হাব:** বাঁ পাশে **Server Rail (`#1E1F22`)** (উপরে Home/DM আইকন, সার্ভার আইকন, সাদা অ্যাক্টিভ ইন্ডিকেটর, আনরিড/স্পিকার ব্যাজ ও গ্রিন `+` ক্রিয়েট বাটন) এবং ডান পাশে **Channel Tree / Messages (`#2B2D31`)** (`👋 WELCOME`, `📢 ENTRANCE`, `💬 CHAT`, `🔊 VOICE ROOMS` ও লাইভ স্পিকার তালিকা)।
-- **Server, Broadcast Channel ও Group Chat তৈরি (`+` বাটন):** যেকোনো ইউজার এক ট্যাপে নতুন Discord Server, Telegram-স্টাইল Broadcast Channel, বা WhatsApp/Messenger-স্টাইল Group Chat তৈরি ও Invite Code দিয়ে জয়েন করতে পারে।
-- **শক্তিশালী রোল ও মডারেশন কন্ট্রোল:** সার্ভার/চ্যানেল/গ্রুপের মধ্যে Lock Chat, Kick/Ban, Admin/Moderator নিয়োগ, **Cloudflare TURN WebRTC Voice Room** + Force-Mute Mic, পিন/ডিলিট মেসেজ, চ্যানেল তৈরি/মুছা, ও Blue Verified (`✓`) ব্যাজ।
+- **ইনস্ট্যান্ট রিয়েল-টাইম সোশ্যাল ও মেসেজ সিঙ্ক (Zero Delay):** `Add Friend`, `Follow`, `Confirm`, `Delete`, এবং `Follow Back` ট্যাপ করলেই **Optimistic UI**-এর মাধ্যমে সাথে সাথে স্ক্রিনে আপডেট হয় এবং Firebase Firestore সাব-কালেকশন (`friend_requests`, `followers`, `friends`, `message_requests`) ও লাইভ `addSnapshotListener` + FCM দিয়ে দুই ফোনে রিয়েল-টাইমে সিঙ্ক হয়।
+- **নতুন Facebook + Instagram + Messenger স্টাইল Requests ট্যাব:** উপরে ফিল্টার চিপ (`All | Requests | Followers | Friends | Messages`), এবং ৫টি সেকশন: **Friend Requests** (`Confirm` / `Delete`), **New Followers** (`Follow Back` / `Following`), **Message Requests** (`Accept` / `Delete` / `Block`), **Suggested for you** (বিদ্যমান ফ্রেন্ড বাদ দিয়ে শুধু নতুন ইউজার), ও **Your Friends** (`Message` / `Call` / `Unfriend`)।
+- **প্রাইভেসি সেটিংস (`Who can send me requests?`):** `Settings -> Privacy` থেকে রিকোয়েস্ট গ্রহণ নিয়ন্ত্রণ (`Everyone`, `Followers only`, `No one`) করা যায়।
+- **ইনস্ট্যান্ট অপ্টিমিস্টিক ফটো ও ভয়েস মেসেজ:** গ্যালারি/ক্যামেরা থেকে ছবি বা ভয়েস পাঠালেই ব্যাকগ্রাউন্ডে ১০৮০px (৭৫% WebP) কম্প্রেশন ও আপলোডের আগেই তাৎক্ষণিক চ্যাট বাবল (`Sending…` -> `✓` -> `✓✓`) দেখা যায়।
+- **আসল Discord ২-কলাম কমিউনিটি হাব:** বাঁ পাশে **Server Rail (`#1E1F22`)** ও ডান পাশে **Channel Tree / Messages (`#2B2D31`)**, **Cloudflare TURN WebRTC Voice Room**, Server/Channel/Group ক্রিয়েশন ও মডারেশন।
 - **Zero Startup Popups & ১০০% Bluetooth-মুক্ত:** অ্যাপ ওপেন করলে অনলাইনে কোনো Bluetooth, Wi-Fi, Hotspot বা Location পপআপ আসে না; কেবল ইন্টারনেট না থাকলে Quick Share স্টাইল `Enable Offline Mode` শীট দেখায়।
-- **Wi-Fi Direct + LAN ব্রিজ রিলে (`MeshRelayManager`):** Bluetooth ছাড়াই সর্বোচ্চ ৪ হপ পর্যন্ত এনক্রিপ্টেড অফলাইন রিলে; কাছের কোনো AM Air sms ফোনে ইন্টারনেট থাকলে সেটি সাইলেন্ট Bridge Node হিসেবে Firebase Firestore-এ পৌঁছে দেয়।
-- **আল্ট্রা-লো-ল্যাটেন্সি WebRTC + Cloudflare TURN (`turn.cloudflare.com`):** ৩০–৬০ ms লো-ল্যাটেন্সি **Opus (48 kHz, FEC, DTX অফ)** ভয়েস ও নেটওয়ার্ক-অ্যাডাপ্টিভ **HD ভিডিও কল**।
-- **Paid Verified Plans & 3-Tier Global RBAC:** Owner (`@alaminislam3829` | `985487`), Paid Verified (`1M / 1Y / Lifetime / Manual`), Google Drive প্রাইভেট `appDataFolder` ব্যাকআপ ও ইন-অ্যাপ অটো-আপডেটার।
+- **আল্ট্রা-লো-ল্যাটেন্সি WebRTC + Cloudflare TURN (`turn.cloudflare.com`):** ৩০–৬০ ms লো-ল্যাটেন্সি **Opus (48 kHz, FEC, DTX অফ)** ভয়েস ও নেটওয়ার্ক-অ্যাডাপ্টিভ **HD ভিডিও কল**, Paid Verified (`1M / 1Y / Lifetime / Manual`), 3-Tier RBAC Owner (`@alaminislam3829` | `985487`), ও Google Drive প্রাইভেট `appDataFolder` ব্যাকআপ।
 
 ---
 
-## 📥 Download Dual ABI APKs (`v4.2.0`)
+## 📥 Download Dual ABI APKs (`v4.3.0`)
 
-👉 **[ডাউনলোড করুন: AM Air sms Latest Release (v4.2.0)](https://github.com/mamavagne082-wq/air-sms/releases/latest)**
+👉 **[ডাউনলোড করুন: AM Air sms Latest Release (v4.3.0)](https://github.com/mamavagne082-wq/air-sms/releases/latest)**
 
 - **নতুন 64-bit ফোন (Android 10–15):** [`app-arm64-v8a-release.apk`](https://github.com/mamavagne082-wq/air-sms/releases/latest/download/app-arm64-v8a-release.apk)
 - **পুরোনো 32-bit ফোন (Android 7/8/9):** [`app-armeabi-v7a-release.apk`](https://github.com/mamavagne082-wq/air-sms/releases/latest/download/app-armeabi-v7a-release.apk)

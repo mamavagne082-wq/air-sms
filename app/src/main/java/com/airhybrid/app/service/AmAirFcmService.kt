@@ -143,19 +143,17 @@ class AmAirFcmService : FirebaseMessagingService() {
             publicKeyBase64 = packet.senderPublicKey,
             avatarPath = existing?.avatarPath.orEmpty(),
             isAccepted = existing?.isAccepted == true ||
-                packet.type == PacketType.TEXT ||
-                packet.type == PacketType.IMAGE ||
-                packet.type == PacketType.VOICE ||
-                packet.type == PacketType.FILE ||
                 packet.type == PacketType.FRIEND_ACCEPT
         )
         if (peer.isAccepted) store.upsertPeer(peer) else store.upsertKnownPeerOnly(peer)
         val convKey = store.resolveConversationKey(peer.username.ifBlank { packet.senderId })
         store.registerPeerAliases(peer, convKey)
+        val isFriend = peer.isAccepted || convKey == com.airhybrid.app.core.AppStore.SAVED_MESSAGES_KEY
 
         ensureWakeupNotificationChannels()
         when (packet.type) {
             PacketType.TEXT -> {
+                if (!isFriend && !allowsMessageRequest(store, convKey)) return
                 val text = String(plainBytes, Charsets.UTF_8)
                 store.appendMessage(
                     ChatMessage(
@@ -170,10 +168,27 @@ class AmAirFcmService : FirebaseMessagingService() {
                         delivered = true
                     )
                 )
-                store.incrementUnread(convKey)
-                notifyMessage(convKey, peer.displayTitle(), text)
+                if (isFriend) {
+                    store.incrementUnread(convKey)
+                    notifyMessage(convKey, peer.displayTitle(), text)
+                } else {
+                    store.upsertMessageRequest(
+                        com.airhybrid.app.core.MessageRequestEntry(
+                            id = convKey,
+                            peerId = packet.senderId,
+                            userId = peer.userId,
+                            name = peer.displayTitle(),
+                            username = peer.username,
+                            preview = text.take(100),
+                            avatarPath = peer.avatarPath,
+                            timestamp = packet.timestamp
+                        )
+                    )
+                    notifyRequest("msgreq_$convKey", "Message Request from ${peer.displayTitle()}", text.take(80))
+                }
             }
             PacketType.IMAGE -> {
+                if (!isFriend && !allowsMessageRequest(store, convKey)) return
                 val file = store.saveOwnMediaFile(
                     packet.fileName.ifBlank { "img_${packet.messageId.take(8)}.jpg" },
                     plainBytes
@@ -194,10 +209,27 @@ class AmAirFcmService : FirebaseMessagingService() {
                         delivered = true
                     )
                 )
-                store.incrementUnread(convKey)
-                notifyMessage(convKey, peer.displayTitle(), "Sent a photo")
+                if (isFriend) {
+                    store.incrementUnread(convKey)
+                    notifyMessage(convKey, peer.displayTitle(), "Sent a photo")
+                } else {
+                    store.upsertMessageRequest(
+                        com.airhybrid.app.core.MessageRequestEntry(
+                            id = convKey,
+                            peerId = packet.senderId,
+                            userId = peer.userId,
+                            name = peer.displayTitle(),
+                            username = peer.username,
+                            preview = "Sent a photo",
+                            avatarPath = peer.avatarPath,
+                            timestamp = packet.timestamp
+                        )
+                    )
+                    notifyRequest("msgreq_$convKey", "Message Request from ${peer.displayTitle()}", "Sent a photo")
+                }
             }
             PacketType.VOICE -> {
+                if (!isFriend && !allowsMessageRequest(store, convKey)) return
                 val file = store.saveOwnMediaFile(
                     packet.fileName.ifBlank { "voice_${packet.messageId.take(8)}.m4a" },
                     plainBytes
@@ -218,30 +250,51 @@ class AmAirFcmService : FirebaseMessagingService() {
                         delivered = true
                     )
                 )
-                store.incrementUnread(convKey)
-                notifyMessage(convKey, peer.displayTitle(), "Sent a voice message")
-            }
-            PacketType.FRIEND_REQUEST, PacketType.FOLLOW_EVENT -> {
-                val existingPeer = store.getPeerByAnyId(convKey)
-                if (existingPeer?.isAccepted != true) {
-                    val obj = runCatching { JSONObject(String(plainBytes, Charsets.UTF_8)) }.getOrNull()
-                    val senderName = obj?.optString("name").orEmpty().ifBlank { peer.displayTitle() }
-                    val senderUser = obj?.optString("username").orEmpty().ifBlank { peer.username }
-                    val senderUid = obj?.optString("userId").orEmpty().ifBlank { peer.userId }
-                    store.upsertIncomingRequest(
-                        FriendRequestEntry(
+                if (isFriend) {
+                    store.incrementUnread(convKey)
+                    notifyMessage(convKey, peer.displayTitle(), "Sent a voice message")
+                } else {
+                    store.upsertMessageRequest(
+                        com.airhybrid.app.core.MessageRequestEntry(
                             id = convKey,
                             peerId = packet.senderId,
-                            userId = senderUid,
-                            name = senderName,
-                            username = senderUser,
-                            avatarPath = existing?.avatarPath.orEmpty(),
-                            timestamp = packet.timestamp,
-                            isIncoming = true,
-                            route = RouteMode.ONLINE
+                            userId = peer.userId,
+                            name = peer.displayTitle(),
+                            username = peer.username,
+                            preview = "Sent a voice message",
+                            avatarPath = peer.avatarPath,
+                            timestamp = packet.timestamp
                         )
                     )
-                    notifyRequest(convKey, "New friend request", "$senderName (@${senderUser.ifBlank { convKey }}) wants to connect")
+                    notifyRequest("msgreq_$convKey", "Message Request from ${peer.displayTitle()}", "Sent a voice message")
+                }
+            }
+            PacketType.FRIEND_REQUEST, PacketType.FOLLOW_EVENT -> {
+                val obj = runCatching { JSONObject(String(plainBytes, Charsets.UTF_8)) }.getOrNull()
+                val action = obj?.optString("action").orEmpty()
+                val senderName = obj?.optString("name").orEmpty().ifBlank { peer.displayTitle() }
+                val senderUser = obj?.optString("username").orEmpty().ifBlank { peer.username }
+                val senderUid = obj?.optString("userId").orEmpty().ifBlank { peer.userId }
+                val entry = FriendRequestEntry(
+                    id = convKey,
+                    peerId = packet.senderId,
+                    userId = senderUid,
+                    name = senderName,
+                    username = senderUser,
+                    avatarPath = existing?.avatarPath.orEmpty(),
+                    timestamp = packet.timestamp,
+                    isIncoming = true,
+                    route = RouteMode.ONLINE
+                )
+                if (action == "FOLLOW") {
+                    store.upsertFollower(entry)
+                    notifyRequest("follow_$convKey", "New Follower", "$senderName (@${senderUser.ifBlank { convKey }}) started following you")
+                } else {
+                    val existingPeer = store.getPeerByAnyId(convKey)
+                    if (existingPeer?.isAccepted != true && allowsMessageRequest(store, convKey)) {
+                        store.upsertIncomingRequest(entry)
+                        notifyRequest(convKey, "New Friend Request", "$senderName (@${senderUser.ifBlank { convKey }}) sent you a friend request")
+                    }
                 }
             }
             PacketType.CALL_SIGNAL -> {
@@ -372,4 +425,11 @@ class AmAirFcmService : FirebaseMessagingService() {
             .build()
         (getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.notify(2001, n)
     }
+
+    private fun allowsMessageRequest(store: AppStore, convKey: String): Boolean =
+        when (store.requestPrivacy) {
+            com.airhybrid.app.core.RequestPrivacy.EVERYONE -> true
+            com.airhybrid.app.core.RequestPrivacy.FOLLOWERS_ONLY -> store.isFollowerOrFollowing(convKey)
+            com.airhybrid.app.core.RequestPrivacy.NO_ONE -> false
+        }
 }

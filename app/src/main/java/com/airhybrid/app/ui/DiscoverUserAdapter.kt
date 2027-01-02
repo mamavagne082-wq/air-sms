@@ -13,20 +13,24 @@ import com.airhybrid.app.core.DiscoverUser
 import com.airhybrid.app.core.StaffRole
 
 /**
- * Instagram-style "Suggested / All Users" directory adapter inside Requests tab (DiffUtil-powered).
- * Shows @username, Display Name, Blue Verified badge (Admin/Owner), Bio — NEVER exposes email or phone.
+ * Facebook + Instagram style "Suggested for you" directory adapter (DiffUtil-powered).
+ * Excludes accepted friends cleanly in caller, shows Add Friend + Follow controls & Bio.
+ * Strictly NEVER exposes Gmail or phone numbers.
  */
 class DiscoverUserAdapter(
-    private val isAlreadyFriend: (DiscoverUser) -> Boolean,
+    private val isRequestSent: (DiscoverUser) -> Boolean,
+    private val isIncomingRequest: (DiscoverUser) -> Boolean,
     private val isFollowing: (DiscoverUser) -> Boolean,
-    private val isFollowingUs: (DiscoverUser) -> Boolean,
+    private val isFollowerOfMe: (DiscoverUser) -> Boolean,
     private val staffRoleForUser: (DiscoverUser) -> StaffRole = { StaffRole.USER },
+    private val onAddFriendClick: (DiscoverUser) -> Unit,
     private val onFollowClick: (DiscoverUser) -> Unit
 ) : RecyclerView.Adapter<DiscoverUserAdapter.VH>() {
 
     data class DiscRow(
         val user: DiscoverUser,
-        val friends: Boolean,
+        val requested: Boolean,
+        val incomingRequest: Boolean,
         val following: Boolean,
         val follower: Boolean,
         val staffRole: StaffRole
@@ -38,9 +42,10 @@ class DiscoverUserAdapter(
         val next = list.map { u ->
             DiscRow(
                 user = u,
-                friends = isAlreadyFriend(u),
+                requested = isRequestSent(u),
+                incomingRequest = isIncomingRequest(u),
                 following = isFollowing(u),
-                follower = isFollowingUs(u),
+                follower = isFollowerOfMe(u),
                 staffRole = staffRoleForUser(u)
             )
         }
@@ -73,6 +78,7 @@ class DiscoverUserAdapter(
         private val tvAvatar: TextView = itemView.findViewById(R.id.tvDiscAvatar)
         private val tvName: TextView = itemView.findViewById(R.id.tvDiscName)
         private val tvMeta: TextView = itemView.findViewById(R.id.tvDiscMeta)
+        private val btnAddFriend: TextView = itemView.findViewById(R.id.btnDiscAddFriend)
         private val btnFollow: TextView = itemView.findViewById(R.id.btnDiscFollow)
 
         fun bind(row: DiscRow) {
@@ -84,29 +90,43 @@ class DiscoverUserAdapter(
             tvMeta.text = "@${u.username}$bioPart"
 
             when {
-                row.friends -> {
-                    btnFollow.text = "Friends"
+                row.incomingRequest -> {
+                    btnAddFriend.text = "Confirm"
+                    btnAddFriend.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#25D366"))
+                    btnAddFriend.setTextColor(Color.parseColor("#0B141A"))
+                }
+                row.requested -> {
+                    btnAddFriend.text = "Requested"
+                    btnAddFriend.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#2A3942"))
+                    btnAddFriend.setTextColor(Color.WHITE)
+                }
+                else -> {
+                    btnAddFriend.text = "Add Friend"
+                    btnAddFriend.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#25D366"))
+                    btnAddFriend.setTextColor(Color.parseColor("#0B141A"))
+                }
+            }
+
+            when {
+                row.following -> {
+                    btnFollow.text = "Following"
                     btnFollow.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#1F2C34"))
                     btnFollow.setTextColor(Color.parseColor("#25D366"))
                 }
-                row.following -> {
-                    btnFollow.text = "Following"
+                row.follower -> {
+                    btnFollow.text = "Follow Back"
                     btnFollow.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#2A3942"))
                     btnFollow.setTextColor(Color.WHITE)
                 }
-                row.follower -> {
-                    btnFollow.text = "Follow Back"
-                    btnFollow.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#25D366"))
-                    btnFollow.setTextColor(Color.parseColor("#0B141A"))
-                }
                 else -> {
                     btnFollow.text = "Follow"
-                    btnFollow.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#25D366"))
-                    btnFollow.setTextColor(Color.parseColor("#0B141A"))
+                    btnFollow.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#2A3942"))
+                    btnFollow.setTextColor(Color.WHITE)
                 }
             }
+
+            btnAddFriend.setOnClickListener { onAddFriendClick(u) }
             btnFollow.setOnClickListener { onFollowClick(u) }
-            itemView.setOnClickListener { onFollowClick(u) }
         }
     }
 }

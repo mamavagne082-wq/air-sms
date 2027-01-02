@@ -98,6 +98,17 @@ data class VerifiedGrant(
     }
 }
 
+enum class RequestPrivacy(val code: String, val label: String) {
+    EVERYONE("EVERYONE", "Everyone"),
+    FOLLOWERS_ONLY("FOLLOWERS_ONLY", "Followers only"),
+    NO_ONE("NO_ONE", "No one (Off)");
+
+    companion object {
+        fun fromCode(code: String?): RequestPrivacy =
+            entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: EVERYONE
+    }
+}
+
 data class DiscoverUser(
     val deviceId: String,
     val username: String,
@@ -106,9 +117,12 @@ data class DiscoverUser(
     val bio: String = "",
     val publicKey: String = "",
     val lastSeen: Long = System.currentTimeMillis(),
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val requestPrivacy: String = RequestPrivacy.EVERYONE.code
 ) {
     fun displayTitle(): String = name.ifBlank { "@$username" }
+
+    fun privacyMode(): RequestPrivacy = RequestPrivacy.fromCode(requestPrivacy)
 
     fun toPublicJson(): JSONObject = JSONObject().apply {
         put("deviceId", deviceId)
@@ -119,6 +133,7 @@ data class DiscoverUser(
         if (publicKey.isNotEmpty()) put("publicKey", publicKey)
         put("lastSeen", lastSeen)
         put("createdAt", createdAt)
+        put("requestPrivacy", requestPrivacy)
     }
 
     companion object {
@@ -135,7 +150,8 @@ data class DiscoverUser(
                 bio = o.optString("bio", ""),
                 publicKey = o.optString("publicKey", ""),
                 lastSeen = seen,
-                createdAt = o.optLong("createdAt", seen)
+                createdAt = o.optLong("createdAt", seen),
+                requestPrivacy = o.optString("requestPrivacy", RequestPrivacy.EVERYONE.code)
             )
         }.getOrNull()
     }
@@ -756,6 +772,46 @@ data class FriendRequestEntry(
                 isIncoming = o.optBoolean("isIncoming", true),
                 route = runCatching { RouteMode.valueOf(o.optString("route", "MESH")) }
                     .getOrDefault(RouteMode.MESH)
+            )
+        }.getOrNull()
+    }
+}
+
+data class MessageRequestEntry(
+    val id: String,
+    val peerId: String,
+    val userId: String = "",
+    val name: String,
+    val username: String = "",
+    val preview: String = "",
+    val avatarPath: String = "",
+    val timestamp: Long = System.currentTimeMillis()
+) {
+    fun displayTitle(): String = name.ifBlank { username.ifBlank { id.take(8) } }
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("peerId", peerId)
+        put("userId", userId)
+        put("name", name)
+        put("username", username)
+        put("preview", preview.take(100))
+        put("avatarPath", avatarPath)
+        put("ts", timestamp)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject): MessageRequestEntry? = runCatching {
+            val id = o.getString("id")
+            MessageRequestEntry(
+                id = id,
+                peerId = o.optString("peerId", id),
+                userId = o.optString("userId", ""),
+                name = o.optString("name", o.optString("username", "User")),
+                username = o.optString("username", ""),
+                preview = o.optString("preview", ""),
+                avatarPath = o.optString("avatarPath", ""),
+                timestamp = o.optLong("ts", System.currentTimeMillis())
             )
         }.getOrNull()
     }

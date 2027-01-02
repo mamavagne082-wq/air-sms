@@ -258,7 +258,14 @@ class ChatAdapter(
             }
 
             val timeLabel = timeFormat.format(Date(msg.timestamp))
-            tvTime.text = if (msg.edited && !msg.deleted) "edited • $timeLabel" else timeLabel
+            val isMediaSending = msg.isOutgoing && !msg.deleted &&
+                (msg.type == PacketType.IMAGE || msg.type == PacketType.VOICE || msg.type == PacketType.FILE)
+            tvTime.text = when {
+                msg.edited && !msg.deleted -> "edited • $timeLabel"
+                isMediaSending && msg.deliveryStatus == MessageStatus.PENDING -> "Sending… • $timeLabel"
+                isMediaSending && msg.deliveryStatus == MessageStatus.PENDING_MESH -> "Queued • $timeLabel"
+                else -> timeLabel
+            }
 
             MessageStatusTickHelper.bindTick(
                 imageView = ivDelivered,

@@ -638,6 +638,28 @@ class RelayService : Service() {
             },
             onVerifiedGrantsJson = { verifiedJson ->
                 handleIncomingVerifiedGrantsPacket(verifiedJson)
+            },
+            onSocialAlert = { kind, senderKey, senderName, preview ->
+                when (kind) {
+                    "FRIEND_REQUEST" -> showFriendRequestNotification(
+                        senderKey,
+                        "New Friend Request",
+                        "$senderName (@$senderKey) sent you a friend request",
+                        openChatInstead = false
+                    )
+                    "FOLLOW" -> showFriendRequestNotification(
+                        "follow_$senderKey",
+                        "New Follower",
+                        "$senderName (@$senderKey) started following you",
+                        openChatInstead = false
+                    )
+                    "MESSAGE_REQUEST" -> showFriendRequestNotification(
+                        "msgreq_$senderKey",
+                        "Message Request from $senderName",
+                        preview.ifBlank { "Wants to send you a message" },
+                        openChatInstead = false
+                    )
+                }
             }
         )
     }
@@ -1080,6 +1102,19 @@ class RelayService : Service() {
         }
         if (result.deliveredToTransport && !isOfflineNow) {
             store.updateMessageStatus(convKey, messageId, finalStatus, result.route)
+            val peerObj = store.getPeerByAnyId(convKey)
+            if (peerObj?.isAccepted != true) {
+                serviceScope.launch {
+                    FirebaseSyncManager.sendMessageRequestToFirestore(
+                        context = this@RelayService,
+                        store = store,
+                        targetUsername = peerObj?.username.orEmpty().ifBlank { convKey },
+                        targetUserId = peerObj?.userId.orEmpty(),
+                        targetDeviceId = targetWireId,
+                        preview = text.take(100)
+                    )
+                }
+            }
         }
         return initialMessage.copy(routeMode = result.route, deliveryStatus = finalStatus)
     }
@@ -1267,18 +1302,49 @@ class RelayService : Service() {
         store.getPeers().forEach { peer -> syncMyAvatarToPeerAsync(peer.id) }
     }
 
-    suspend fun sendAttachment(
+    fun stageOptimisticAttachment(
         peerId: String,
-        rawBytes: ByteArray,
         type: PacketType,
         mimeType: String,
         fileName: String,
         localPath: String
     ): ChatMessage {
         val convKey = store.resolveConversationKey(peerId)
-        val targetWireId = store.getPeerByAnyId(convKey)?.id ?: peerId
         val isOfflineNow = !networkMonitor.hasInternet()
         val messageId = java.util.UUID.randomUUID().toString()
+        val msg = ChatMessage(
+            id = messageId,
+            peerId = convKey,
+            senderId = store.deviceId,
+            isOutgoing = true,
+            type = type,
+            attachmentPath = localPath,
+            attachmentName = fileName,
+            mimeType = mimeType,
+            timestamp = System.currentTimeMillis(),
+            routeMode = if (isOfflineNow) RouteMode.MESH else routingEngine.activeRoute.value,
+            delivered = false,
+            deliveryStatus = if (isOfflineNow) MessageStatus.PENDING_MESH else MessageStatus.PENDING
+        )
+        if (!store.isAccountRestricted()) {
+            store.appendMessage(msg)
+        }
+        return msg
+    }
+
+    suspend fun sendAttachment(
+        peerId: String,
+        rawBytes: ByteArray,
+        type: PacketType,
+        mimeType: String,
+        fileName: String,
+        localPath: String,
+        existingMessageId: String? = null
+    ): ChatMessage {
+        val convKey = store.resolveConversationKey(peerId)
+        val targetWireId = store.getPeerByAnyId(convKey)?.id ?: peerId
+        val isOfflineNow = !networkMonitor.hasInternet()
+        val messageId = existingMessageId ?: java.util.UUID.randomUUID().toString()
         val initialMessage = ChatMessage(
             id = messageId,
             peerId = convKey,
@@ -1296,10 +1362,17 @@ class RelayService : Service() {
         if (store.isAccountRestricted()) {
             return initialMessage.copy(deliveryStatus = MessageStatus.PENDING)
         }
-        store.appendMessage(initialMessage)
+        if (existingMessageId == null) {
+            store.appendMessage(initialMessage)
+        }
 
         val sendBytes = if (type == PacketType.IMAGE) {
-            com.airhybrid.app.core.MediaSaveHelper.compressImageForOffline(rawBytes, 720, 62)
+            val webp = com.airhybrid.app.core.MediaSaveHelper.compressChatPhoto(rawBytes, 1080, 75)
+            if (isOfflineNow && webp.size > 480 * 1024) {
+                com.airhybrid.app.core.MediaSaveHelper.compressImageForOffline(rawBytes, 720, 62)
+            } else {
+                webp
+            }
         } else rawBytes
         val targets = resolveWireTargets(convKey)
         val sharedKey = store.deriveSessionKey(targetWireId)
@@ -1365,6 +1438,24 @@ class RelayService : Service() {
         }
         if (result.deliveredToTransport && !isOfflineNow) {
             store.updateMessageStatus(convKey, messageId, finalStatus, result.route)
+            val peerObj = store.getPeerByAnyId(convKey)
+            if (peerObj?.isAccepted != true) {
+                val preview = when (type) {
+                    PacketType.IMAGE -> "Sent a photo"
+                    PacketType.VOICE -> "Sent a voice message"
+                    else -> fileName.ifBlank { "Sent an attachment" }
+                }
+                serviceScope.launch {
+                    FirebaseSyncManager.sendMessageRequestToFirestore(
+                        context = this@RelayService,
+                        store = store,
+                        targetUsername = peerObj?.username.orEmpty().ifBlank { convKey },
+                        targetUserId = peerObj?.userId.orEmpty(),
+                        targetDeviceId = targetWireId,
+                        preview = preview
+                    )
+                }
+            }
         }
         return initialMessage.copy(routeMode = result.route, deliveryStatus = finalStatus)
     }
@@ -1484,13 +1575,13 @@ class RelayService : Service() {
             .distinct()
     }
 
-    // --- Friend / Message Requests (Facebook / Messenger Style) ---
+    // --- Friend Requests, Follows, Message Requests & Unfriend (Real-Time Firestore + Optimistic UI) ---
 
-    suspend fun sendFriendRequest(targetPeer: Peer) {
+    suspend fun sendFriendRequest(targetPeer: Peer): Result<Peer?> {
         val convKey = store.resolveConversationKey(
             targetPeer.username.ifBlank { targetPeer.email.ifBlank { targetPeer.userId.ifBlank { targetPeer.id } } }
         )
-        // Mutual Auto-Accept: if target already sent us a request, accept both immediately!
+        // Mutual Auto-Accept: if target already sent us a request, confirm bidirectionally right away!
         val mutualIncoming = store.getIncomingRequests().firstOrNull { inc ->
             inc.id == convKey ||
                 inc.peerId == targetPeer.id ||
@@ -1498,8 +1589,8 @@ class RelayService : Service() {
                 (targetPeer.userId.isNotBlank() && inc.userId == targetPeer.userId)
         }
         if (mutualIncoming != null) {
-            acceptFriendRequest(mutualIncoming)
-            return
+            val peer = acceptFriendRequest(mutualIncoming)
+            return Result.success(peer)
         }
 
         val entry = FriendRequestEntry(
@@ -1514,11 +1605,27 @@ class RelayService : Service() {
             isIncoming = false,
             route = routingEngine.activeRoute.value
         )
+        // Optimistic UI update before network completes
         store.upsertOutgoingRequest(entry)
         store.upsertKnownPeerOnly(targetPeer.copy(isAccepted = false))
 
+        if (networkMonitor.hasInternet() && FirebaseSyncManager.initIfConfigured(this)) {
+            val fsRes = FirebaseSyncManager.sendFriendRequestToFirestore(
+                context = this,
+                store = store,
+                targetUsername = targetPeer.username,
+                targetUserId = targetPeer.userId,
+                targetDeviceId = targetPeer.id
+            )
+            if (fsRes.isFailure) {
+                // Roll back optimistic state on explicit Firestore rejection (e.g. Request Privacy block)
+                store.removeOutgoingRequest(convKey)
+                return Result.failure(fsRes.exceptionOrNull() ?: IllegalStateException("Request rejected"))
+            }
+        }
+
         val payload = org.json.JSONObject().apply {
-            put("action", "FOLLOW_EVENT")
+            put("action", "FRIEND_REQUEST")
             put("name", store.displayName)
             put("username", store.username)
             put("userId", store.userId)
@@ -1529,13 +1636,67 @@ class RelayService : Service() {
             targetPeer.userId.takeIf { it.isNotBlank() },
             targetPeer.id.takeIf { it.isNotBlank() }
         ).distinct()
-        val primary = targets.firstOrNull() ?: return
-        routingEngine.sendControlPacketAllTransports(primary, PacketType.FOLLOW_EVENT, payload, targets)
+        val primary = targets.firstOrNull()
+        if (primary != null) {
+            routingEngine.sendControlPacketAllTransports(primary, PacketType.FRIEND_REQUEST, payload, targets)
+        }
+        return Result.success(null)
+    }
+
+    suspend fun followUser(targetPeer: Peer): Result<Unit> {
+        val convKey = store.resolveConversationKey(
+            targetPeer.username.ifBlank { targetPeer.userId.ifBlank { targetPeer.id } }
+        )
+        store.addFollowingKey(convKey)
+        store.upsertKnownPeerOnly(targetPeer.copy(isAccepted = targetPeer.isAccepted))
+
+        if (networkMonitor.hasInternet() && FirebaseSyncManager.initIfConfigured(this)) {
+            val fsRes = FirebaseSyncManager.sendFollowToFirestore(
+                context = this,
+                store = store,
+                targetUsername = targetPeer.username,
+                targetUserId = targetPeer.userId,
+                targetDeviceId = targetPeer.id
+            )
+            if (fsRes.isFailure) {
+                store.removeFollowingKey(convKey)
+                return Result.failure(fsRes.exceptionOrNull() ?: IllegalStateException("Follow failed"))
+            }
+        }
+
+        val payload = org.json.JSONObject().apply {
+            put("action", "FOLLOW")
+            put("name", store.displayName)
+            put("username", store.username)
+            put("userId", store.userId)
+            put("ts", System.currentTimeMillis())
+        }.toString()
+        val targets = listOfNotNull(
+            targetPeer.username.takeIf { it.isNotBlank() },
+            targetPeer.userId.takeIf { it.isNotBlank() },
+            targetPeer.id.takeIf { it.isNotBlank() }
+        ).distinct()
+        val primary = targets.firstOrNull()
+        if (primary != null) {
+            routingEngine.sendControlPacketAllTransports(primary, PacketType.FOLLOW_EVENT, payload, targets)
+        }
+        return Result.success(Unit)
+    }
+
+    suspend fun unfollowUser(targetPeerOrKey: String) {
+        val convKey = store.resolveConversationKey(targetPeerOrKey)
+        store.removeFollowingKey(convKey)
+        if (networkMonitor.hasInternet() && FirebaseSyncManager.initIfConfigured(this)) {
+            FirebaseSyncManager.removeFollowInFirestore(this, store, convKey)
+        }
     }
 
     suspend fun acceptFriendRequest(entry: FriendRequestEntry): Peer {
         val acceptedPeer = store.acceptIncomingRequest(entry)
         cancelRequestNotification(entry.id)
+        if (networkMonitor.hasInternet() && FirebaseSyncManager.initIfConfigured(this)) {
+            FirebaseSyncManager.confirmFriendRequestBidirectional(this, store, entry)
+        }
         val payload = org.json.JSONObject().apply {
             put("action", "FRIEND_ACCEPT")
             put("name", store.displayName)
@@ -1553,6 +1714,9 @@ class RelayService : Service() {
     suspend fun rejectFriendRequest(entry: FriendRequestEntry) {
         store.removeIncomingRequest(entry.id)
         cancelRequestNotification(entry.id)
+        if (networkMonitor.hasInternet() && FirebaseSyncManager.initIfConfigured(this)) {
+            FirebaseSyncManager.deleteFriendRequestInFirestore(this, store, entry.id, isOutgoing = false)
+        }
         val payload = org.json.JSONObject().apply {
             put("action", "FRIEND_REJECT")
             put("ts", System.currentTimeMillis())
@@ -1567,6 +1731,9 @@ class RelayService : Service() {
 
     suspend fun cancelOutgoingRequest(entry: FriendRequestEntry) {
         store.removeOutgoingRequest(entry.id)
+        if (networkMonitor.hasInternet() && FirebaseSyncManager.initIfConfigured(this)) {
+            FirebaseSyncManager.deleteFriendRequestInFirestore(this, store, entry.id, isOutgoing = true)
+        }
         val payload = org.json.JSONObject().apply {
             put("action", "FRIEND_REJECT")
             put("ts", System.currentTimeMillis())
@@ -1577,6 +1744,44 @@ class RelayService : Service() {
             entry.peerId.takeIf { it.isNotBlank() }
         ).distinct()
         routingEngine.sendControlPacketAllTransports(entry.peerId, PacketType.FRIEND_REJECT, payload, targets)
+    }
+
+    suspend fun acceptMessageRequest(entry: com.airhybrid.app.core.MessageRequestEntry): Peer {
+        val acceptedPeer = store.acceptMessageRequest(entry)
+        cancelRequestNotification("msgreq_${entry.id}")
+        if (networkMonitor.hasInternet() && FirebaseSyncManager.initIfConfigured(this)) {
+            FirebaseSyncManager.acceptMessageRequestInFirestore(this, store, entry)
+        }
+        val payload = org.json.JSONObject().apply {
+            put("action", "FRIEND_ACCEPT")
+            put("name", store.displayName)
+            put("username", store.username)
+            put("userId", store.userId)
+            put("ts", System.currentTimeMillis())
+        }.toString()
+        val targets = resolveWireTargets(acceptedPeer.canonicalConversationKey())
+        routingEngine.sendControlPacketAllTransports(acceptedPeer.id, PacketType.FRIEND_ACCEPT, payload, targets)
+        syncMyAvatarToPeerAsync(acceptedPeer.id)
+        _peerUpdates.tryEmit(acceptedPeer)
+        return acceptedPeer
+    }
+
+    suspend fun deleteMessageRequest(entry: com.airhybrid.app.core.MessageRequestEntry) {
+        store.removeMessageRequest(entry.id)
+        store.clearChat(entry.id)
+        cancelRequestNotification("msgreq_${entry.id}")
+        if (networkMonitor.hasInternet() && FirebaseSyncManager.initIfConfigured(this)) {
+            FirebaseSyncManager.deleteMessageRequestInFirestore(this, store, entry.id)
+        }
+    }
+
+    suspend fun unfriendPeer(peer: Peer) {
+        val convKey = peer.canonicalConversationKey()
+        store.unfriendPeer(convKey)
+        if (networkMonitor.hasInternet() && FirebaseSyncManager.initIfConfigured(this)) {
+            FirebaseSyncManager.unfriendBidirectionalInFirestore(this, store, convKey)
+        }
+        _peerUpdates.tryEmit(peer.copy(isAccepted = false))
     }
 
     fun meshRadarStats(): String {
@@ -1756,10 +1961,6 @@ class RelayService : Service() {
             publicKeyBase64 = packet.senderPublicKey,
             avatarPath = existing?.avatarPath.orEmpty(),
             isAccepted = existing?.isAccepted == true ||
-                packet.type == PacketType.TEXT ||
-                packet.type == PacketType.IMAGE ||
-                packet.type == PacketType.VOICE ||
-                packet.type == PacketType.FILE ||
                 packet.type == PacketType.FRIEND_ACCEPT
         )
         if (peer.isAccepted) {
@@ -1862,6 +2063,7 @@ class RelayService : Service() {
 
             PacketType.FRIEND_REQUEST, PacketType.FOLLOW_EVENT -> {
                 val obj = runCatching { org.json.JSONObject(String(decryptedBytes, Charsets.UTF_8)) }.getOrNull()
+                val action = obj?.optString("action").orEmpty()
                 val reqName = obj?.optString("name").orEmpty().ifBlank { peer.name }
                 val reqUser = obj?.optString("username").orEmpty().ifBlank { peer.username }
                 val reqUid = obj?.optString("userId").orEmpty().ifBlank { peer.userId }
@@ -1890,7 +2092,25 @@ class RelayService : Service() {
                     )
                 }
 
-                // Mutual Follow / Request Auto-Accept: unlock Chats immediately when both follow!
+                if (action == "FOLLOW") {
+                    store.upsertFollower(entry)
+                    showFriendRequestNotification(
+                        "follow_$convKey",
+                        "New Follower",
+                        "$reqName (@${reqUser.ifBlank { reqName }}) started following you",
+                        openChatInstead = false
+                    )
+                    return
+                }
+
+                val isAllowed = when (store.requestPrivacy) {
+                    com.airhybrid.app.core.RequestPrivacy.EVERYONE -> true
+                    com.airhybrid.app.core.RequestPrivacy.FOLLOWERS_ONLY -> store.isFollowerOrFollowing(convKey)
+                    com.airhybrid.app.core.RequestPrivacy.NO_ONE -> false
+                }
+                if (!isAllowed) return
+
+                // Mutual Follow / Request Auto-Accept: unlock Chats immediately when both request!
                 val mutualOut = store.getOutgoingRequests().firstOrNull { out ->
                     out.id == convKey ||
                         out.peerId == packet.senderId ||
@@ -1902,8 +2122,8 @@ class RelayService : Service() {
                         val accepted = acceptFriendRequest(entry)
                         showFriendRequestNotification(
                             accepted.canonicalConversationKey(),
-                            "Mutual Follow Connected!",
-                            "@${reqUser.ifBlank { accepted.username }} followed back — you can now chat & call!",
+                            "Friend Request Confirmed!",
+                            "@${reqUser.ifBlank { accepted.username }} accepted — you are now friends!",
                             openChatInstead = true
                         )
                     }
@@ -1911,8 +2131,8 @@ class RelayService : Service() {
                 }
 
                 store.upsertIncomingRequest(entry)
-                val body = "@${reqUser.ifBlank { reqName }} started following you. Tap Follow Back to chat."
-                showFriendRequestNotification(convKey, "@${reqUser.ifBlank { reqName }} started following you", body, openChatInstead = false)
+                val body = "@${reqUser.ifBlank { reqName }} sent you a friend request."
+                showFriendRequestNotification(convKey, "New Friend Request", body, openChatInstead = false)
             }
 
             PacketType.FRIEND_ACCEPT -> {
@@ -2276,7 +2496,39 @@ class RelayService : Service() {
         preview: String,
         convKey: String = store.resolveConversationKey(msg.peerId)
     ) {
+        val peerObj = store.getPeerByAnyId(convKey)
+        val isFriend = peerObj?.isAccepted == true || convKey == AppStore.SAVED_MESSAGES_KEY
+        if (!isFriend) {
+            val allowed = when (store.requestPrivacy) {
+                com.airhybrid.app.core.RequestPrivacy.EVERYONE -> true
+                com.airhybrid.app.core.RequestPrivacy.FOLLOWERS_ONLY -> store.isFollowerOrFollowing(convKey)
+                com.airhybrid.app.core.RequestPrivacy.NO_ONE -> false
+            }
+            if (!allowed) return
+        }
         val stored = store.appendMessage(msg.copy(peerId = convKey))
+        if (!isFriend) {
+            store.upsertMessageRequest(
+                com.airhybrid.app.core.MessageRequestEntry(
+                    id = convKey,
+                    peerId = peerObj?.id ?: msg.senderId,
+                    userId = peerObj?.userId.orEmpty(),
+                    name = senderName,
+                    username = peerObj?.username.orEmpty(),
+                    preview = preview.take(100),
+                    avatarPath = peerObj?.avatarPath.orEmpty(),
+                    timestamp = stored.timestamp
+                )
+            )
+            showFriendRequestNotification(
+                "msgreq_$convKey",
+                "Message Request from $senderName",
+                preview.take(80),
+                openChatInstead = false
+            )
+            _incomingMessages.tryEmit(stored)
+            return
+        }
         val isChatOpen = activeChatPeerId != null &&
             store.resolveConversationKey(activeChatPeerId!!) == convKey
         if (!isChatOpen) {

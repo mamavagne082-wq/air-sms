@@ -146,6 +146,12 @@ class AppStore private constructor(context: Context) {
             prefs.edit().putBoolean(KEY_BLOCK_SCREENSHOTS, value).apply()
         }
 
+    var requestPrivacy: RequestPrivacy
+        get() = RequestPrivacy.fromCode(prefs.getString(KEY_REQUEST_PRIVACY, RequestPrivacy.EVERYONE.code))
+        set(value) {
+            prefs.edit().putString(KEY_REQUEST_PRIVACY, value.code).apply()
+        }
+
     fun setAppLockPin(pin4: String) {
         val hash = CryptoManager.sha256("pin:$pin4".toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
@@ -409,6 +415,7 @@ class AppStore private constructor(context: Context) {
             put("accentBubbleHex", accentBubbleHex)
             put("chatWallpaperId", chatWallpaperId)
             put("blockScreenshots", blockScreenshots)
+            put("requestPrivacy", requestPrivacy.code)
             put("appLockEnabled", appLockEnabled)
             put("autoBackupFrequency", autoBackupFrequency)
             put("backupWifiOnly", backupWifiOnly)
@@ -467,6 +474,7 @@ class AppStore private constructor(context: Context) {
             if (prefsObj.has("accentBubbleHex")) editor.putString(KEY_ACCENT_HEX, prefsObj.optString("accentBubbleHex", ""))
             if (prefsObj.has("chatWallpaperId")) editor.putString(KEY_WALLPAPER_ID, prefsObj.optString("chatWallpaperId", "doodle"))
             if (prefsObj.has("blockScreenshots")) editor.putBoolean(KEY_BLOCK_SCREENSHOTS, prefsObj.optBoolean("blockScreenshots", false))
+            if (prefsObj.has("requestPrivacy")) editor.putString(KEY_REQUEST_PRIVACY, prefsObj.optString("requestPrivacy", RequestPrivacy.EVERYONE.code))
             if (prefsObj.has("autoBackupFrequency")) editor.putString(KEY_AUTO_BACKUP_FREQ, prefsObj.optString("autoBackupFrequency", "manual"))
             if (prefsObj.has("backupWifiOnly")) editor.putBoolean(KEY_BACKUP_WIFI_ONLY, prefsObj.optBoolean("backupWifiOnly", true))
             if (prefsObj.has("isCommunityMember")) {
@@ -1268,6 +1276,9 @@ class AppStore private constructor(context: Context) {
     val peersFlow: StateFlow<List<Peer>> = sharedPeersFlow.asStateFlow()
     val incomingRequestsFlow: StateFlow<List<FriendRequestEntry>> = sharedIncomingReqFlow.asStateFlow()
     val outgoingRequestsFlow: StateFlow<List<FriendRequestEntry>> = sharedOutgoingReqFlow.asStateFlow()
+    val followersFlow: StateFlow<List<FriendRequestEntry>> = sharedFollowersFlow.asStateFlow()
+    val followingKeysFlow: StateFlow<Set<String>> = sharedFollowingKeysFlow.asStateFlow()
+    val messageRequestsFlow: StateFlow<List<MessageRequestEntry>> = sharedMessageRequestsFlow.asStateFlow()
     val notesFlow: StateFlow<List<NoteEntry>> = sharedNotesFlow.asStateFlow()
     val storiesFlow: StateFlow<List<StoryEntry>> = sharedStoriesFlow.asStateFlow()
 
@@ -1449,6 +1460,9 @@ class AppStore private constructor(context: Context) {
         if (blocked) {
             next.add(convKey)
             if (peer != null) next.add(peer.id)
+            removeIncomingRequest(convKey)
+            removeOutgoingRequest(convKey)
+            removeMessageRequest(convKey)
         } else {
             next.remove(convKey)
             next.remove(peerIdOrKey)
@@ -1637,17 +1651,48 @@ class AppStore private constructor(context: Context) {
     private fun hydrateRequestFlows() {
         sharedIncomingReqFlow.value = readRequestArray(KEY_INCOMING_REQUESTS)
         sharedOutgoingReqFlow.value = readRequestArray(KEY_OUTGOING_REQUESTS)
+        sharedFollowersFlow.value = readRequestArray(KEY_FOLLOWERS)
+        sharedFollowingKeysFlow.value = readStringSetLower(KEY_FOLLOWING_KEYS)
+        sharedMessageRequestsFlow.value = readMessageRequestArray()
         sharedNotesFlow.value = getActiveNotes()
         sharedStoriesFlow.value = getActiveStories()
         sharedCommunityMemberFlow.value = isCommunityMember
         sharedCommunityMsgsFlow.value = if (isCommunityMember) getCommunityMessages() else emptyList()
     }
 
+    private fun readStringSetLower(prefKey: String): Set<String> =
+        prefs.getStringSet(prefKey, emptySet()).orEmpty()
+            .map { resolveConversationKey(it) }
+            .filter { it.isNotBlank() }
+            .toSet()
+
     @Synchronized
     fun getIncomingRequests(): List<FriendRequestEntry> = readRequestArray(KEY_INCOMING_REQUESTS)
 
     @Synchronized
     fun getOutgoingRequests(): List<FriendRequestEntry> = readRequestArray(KEY_OUTGOING_REQUESTS)
+
+    @Synchronized
+    fun getFollowers(): List<FriendRequestEntry> = readRequestArray(KEY_FOLLOWERS)
+
+    @Synchronized
+    fun getFollowingKeys(): Set<String> = readStringSetLower(KEY_FOLLOWING_KEYS)
+
+    fun isFollowingKey(keyOrUsername: String): Boolean {
+        val k = resolveConversationKey(keyOrUsername)
+        return sharedFollowingKeysFlow.value.contains(k) ||
+            readRequestArray(KEY_OUTGOING_REQUESTS).any { resolveConversationKey(it.id) == k }
+    }
+
+    fun isFollowerOrFollowing(keyOrUsername: String): Boolean {
+        val k = resolveConversationKey(keyOrUsername)
+        if (getPeerByAnyId(k)?.isAccepted == true) return true
+        if (isFollowingKey(k)) return true
+        return sharedFollowersFlow.value.any { resolveConversationKey(it.id) == k }
+    }
+
+    @Synchronized
+    fun getMessageRequests(): List<MessageRequestEntry> = readMessageRequestArray()
 
     private fun readRequestArray(prefKey: String): List<FriendRequestEntry> {
         val raw = prefs.getString(prefKey, null) ?: return emptyList()
@@ -1663,14 +1708,186 @@ class AppStore private constructor(context: Context) {
     }
 
     private fun saveRequestArray(prefKey: String, list: List<FriendRequestEntry>) {
+        val sorted = list.sortedByDescending { it.timestamp }
         val arr = JSONArray()
-        list.sortedByDescending { it.timestamp }.forEach { arr.put(it.toJson()) }
+        sorted.forEach { arr.put(it.toJson()) }
         prefs.edit().putString(prefKey, arr.toString()).apply()
-        if (prefKey == KEY_INCOMING_REQUESTS) {
-            sharedIncomingReqFlow.value = list.sortedByDescending { it.timestamp }
-        } else {
-            sharedOutgoingReqFlow.value = list.sortedByDescending { it.timestamp }
+        when (prefKey) {
+            KEY_INCOMING_REQUESTS -> sharedIncomingReqFlow.value = sorted
+            KEY_OUTGOING_REQUESTS -> sharedOutgoingReqFlow.value = sorted
+            KEY_FOLLOWERS -> sharedFollowersFlow.value = sorted
         }
+    }
+
+    @Synchronized
+    fun replaceIncomingRequests(list: List<FriendRequestEntry>) {
+        val cleaned = list
+            .filterNot { isBlocked(it.id) || getPeerByAnyId(it.id)?.isAccepted == true }
+            .distinctBy { resolveConversationKey(it.id) }
+        saveRequestArray(KEY_INCOMING_REQUESTS, cleaned)
+    }
+
+    @Synchronized
+    fun replaceFollowers(list: List<FriendRequestEntry>) {
+        val cleaned = list
+            .filterNot { isBlocked(it.id) }
+            .distinctBy { resolveConversationKey(it.id) }
+        saveRequestArray(KEY_FOLLOWERS, cleaned)
+    }
+
+    @Synchronized
+    fun upsertFollower(entry: FriendRequestEntry) {
+        val convKey = resolveConversationKey(entry.username.ifBlank { entry.email.ifBlank { entry.userId.ifBlank { entry.peerId } } })
+        if (isBlocked(convKey)) return
+        val normalized = entry.copy(id = convKey, isIncoming = true)
+        val existing = readRequestArray(KEY_FOLLOWERS).toMutableList()
+        val idx = existing.indexOfFirst { it.id == convKey || it.peerId == entry.peerId }
+        if (idx >= 0) existing[idx] = normalized.copy(
+            userId = normalized.userId.ifBlank { existing[idx].userId },
+            avatarPath = normalized.avatarPath.ifBlank { existing[idx].avatarPath }
+        ) else existing.add(0, normalized)
+        saveRequestArray(KEY_FOLLOWERS, existing)
+    }
+
+    @Synchronized
+    fun removeFollower(idOrKey: String) {
+        val convKey = resolveConversationKey(idOrKey)
+        val remaining = readRequestArray(KEY_FOLLOWERS).filterNot {
+            it.id == convKey || it.id == idOrKey || it.peerId == idOrKey
+        }
+        saveRequestArray(KEY_FOLLOWERS, remaining)
+    }
+
+    @Synchronized
+    fun addFollowingKey(keyOrUsername: String) {
+        val convKey = resolveConversationKey(keyOrUsername)
+        if (convKey.isBlank()) return
+        val next = (getFollowingKeys() + convKey).toSet()
+        prefs.edit().putStringSet(KEY_FOLLOWING_KEYS, next).apply()
+        sharedFollowingKeysFlow.value = next
+    }
+
+    @Synchronized
+    fun removeFollowingKey(keyOrUsername: String) {
+        val convKey = resolveConversationKey(keyOrUsername)
+        val next = (getFollowingKeys() - convKey - keyOrUsername.trim().lowercase()).toSet()
+        prefs.edit().putStringSet(KEY_FOLLOWING_KEYS, next).apply()
+        sharedFollowingKeysFlow.value = next
+    }
+
+    private fun readMessageRequestArray(): List<MessageRequestEntry> {
+        val raw = prefs.getString(KEY_MESSAGE_REQUESTS, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    MessageRequestEntry.fromJson(arr.getJSONObject(i))?.let { add(it) }
+                }
+            }.distinctBy { resolveConversationKey(it.id) }
+                .sortedByDescending { it.timestamp }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun saveMessageRequestArray(list: List<MessageRequestEntry>) {
+        val sorted = list.sortedByDescending { it.timestamp }
+        val arr = JSONArray()
+        sorted.forEach { arr.put(it.toJson()) }
+        prefs.edit().putString(KEY_MESSAGE_REQUESTS, arr.toString()).apply()
+        sharedMessageRequestsFlow.value = sorted
+    }
+
+    @Synchronized
+    fun replaceMessageRequests(list: List<MessageRequestEntry>) {
+        val cleaned = list
+            .filterNot { isBlocked(it.id) || getPeerByAnyId(it.id)?.isAccepted == true }
+            .distinctBy { resolveConversationKey(it.id) }
+        saveMessageRequestArray(cleaned)
+    }
+
+    @Synchronized
+    fun upsertMessageRequest(entry: MessageRequestEntry) {
+        val convKey = resolveConversationKey(entry.username.ifBlank { entry.userId.ifBlank { entry.peerId } })
+        if (isBlocked(convKey) || getPeerByAnyId(convKey)?.isAccepted == true) return
+        val normalized = entry.copy(id = convKey)
+        val existing = readMessageRequestArray().toMutableList()
+        val idx = existing.indexOfFirst { it.id == convKey || it.peerId == entry.peerId }
+        if (idx >= 0) existing[idx] = normalized.copy(
+            userId = normalized.userId.ifBlank { existing[idx].userId },
+            avatarPath = normalized.avatarPath.ifBlank { existing[idx].avatarPath }
+        ) else existing.add(0, normalized)
+        saveMessageRequestArray(existing)
+    }
+
+    @Synchronized
+    fun removeMessageRequest(idOrKey: String) {
+        val convKey = resolveConversationKey(idOrKey)
+        val remaining = readMessageRequestArray().filterNot {
+            it.id == convKey || it.id == idOrKey || it.peerId == idOrKey
+        }
+        saveMessageRequestArray(remaining)
+    }
+
+    @Synchronized
+    fun acceptMessageRequest(entry: MessageRequestEntry): Peer {
+        removeMessageRequest(entry.id)
+        removeIncomingRequest(entry.id)
+        val existing = getPeerByAnyId(entry.id) ?: getPeerByAnyId(entry.peerId)
+        val peer = Peer(
+            id = existing?.id?.takeIf { it.isNotBlank() } ?: entry.peerId,
+            name = entry.name.ifBlank { existing?.name ?: entry.username },
+            username = entry.username.ifBlank { existing?.username.orEmpty() },
+            userId = entry.userId.ifBlank { existing?.userId.orEmpty() },
+            email = existing?.email.orEmpty(),
+            avatarPath = entry.avatarPath.ifBlank { existing?.avatarPath.orEmpty() },
+            publicKeyBase64 = existing?.publicKeyBase64.orEmpty(),
+            lanIp = existing?.lanIp.orEmpty(),
+            meshEndpointId = existing?.meshEndpointId.orEmpty(),
+            lastSeen = System.currentTimeMillis(),
+            route = existing?.route ?: RouteMode.ONLINE,
+            isAccepted = true
+        )
+        upsertPeer(peer)
+        return getPeerByAnyId(peer.canonicalConversationKey()) ?: peer
+    }
+
+    @Synchronized
+    fun syncCloudFriends(cloudFriends: List<FriendRequestEntry>) {
+        cloudFriends.forEach { entry ->
+            val convKey = resolveConversationKey(entry.username.ifBlank { entry.userId.ifBlank { entry.id } })
+            if (isBlocked(convKey)) return@forEach
+            removeIncomingRequest(convKey)
+            removeOutgoingRequest(convKey)
+            removeMessageRequest(convKey)
+            val existing = getPeerByAnyId(convKey) ?: getPeerByAnyId(entry.peerId)
+            if (existing == null || !existing.isAccepted) {
+                val peer = Peer(
+                    id = existing?.id?.takeIf { it.isNotBlank() } ?: entry.peerId,
+                    name = entry.name.ifBlank { existing?.name ?: entry.username },
+                    username = entry.username.ifBlank { existing?.username.orEmpty() },
+                    userId = entry.userId.ifBlank { existing?.userId.orEmpty() },
+                    email = existing?.email.orEmpty(),
+                    avatarPath = entry.avatarPath.ifBlank { existing?.avatarPath.orEmpty() },
+                    publicKeyBase64 = existing?.publicKeyBase64.orEmpty(),
+                    lanIp = existing?.lanIp.orEmpty(),
+                    meshEndpointId = existing?.meshEndpointId.orEmpty(),
+                    lastSeen = maxOf(existing?.lastSeen ?: 0L, entry.timestamp),
+                    route = RouteMode.ONLINE,
+                    isAccepted = true
+                )
+                upsertPeer(peer)
+            }
+        }
+    }
+
+    @Synchronized
+    fun unfriendPeer(peerIdOrKey: String) {
+        val convKey = resolveConversationKey(peerIdOrKey)
+        val peers = readPeerArray(KEY_PEERS).map {
+            if (it.canonicalConversationKey() == convKey || it.id == peerIdOrKey) {
+                it.copy(isAccepted = false)
+            } else it
+        }
+        savePeers(peers)
     }
 
     @Synchronized
@@ -1720,6 +1937,7 @@ class AppStore private constructor(context: Context) {
     fun acceptIncomingRequest(entry: FriendRequestEntry): Peer {
         removeIncomingRequest(entry.id)
         removeOutgoingRequest(entry.id)
+        removeMessageRequest(entry.id)
         val existing = getPeerByAnyId(entry.id) ?: getPeerByAnyId(entry.peerId)
         val peer = Peer(
             id = existing?.id?.takeIf { it.isNotBlank() } ?: entry.peerId,
@@ -1868,6 +2086,10 @@ class AppStore private constructor(context: Context) {
             peers.add(merged)
         }
         savePeers(peers)
+        val msgs = readMessagesDirect(incomingKey)
+        if (msgs.isNotEmpty()) {
+            refreshPeerPreviewFromMessages(incomingKey, msgs)
+        }
     }
 
     private fun mergePeer(base: Peer, update: Peer, forceAccepted: Boolean): Peer {
@@ -2490,10 +2712,17 @@ class AppStore private constructor(context: Context) {
         private val sharedPeersFlow = MutableStateFlow<List<Peer>>(emptyList())
         private val sharedIncomingReqFlow = MutableStateFlow<List<FriendRequestEntry>>(emptyList())
         private val sharedOutgoingReqFlow = MutableStateFlow<List<FriendRequestEntry>>(emptyList())
+        private val sharedFollowersFlow = MutableStateFlow<List<FriendRequestEntry>>(emptyList())
+        private val sharedFollowingKeysFlow = MutableStateFlow<Set<String>>(emptySet())
+        private val sharedMessageRequestsFlow = MutableStateFlow<List<MessageRequestEntry>>(emptyList())
         private val sharedMessageFlows = ConcurrentHashMap<String, MutableStateFlow<List<ChatMessage>>>()
 
         private const val KEY_INCOMING_REQUESTS = "incoming_friend_requests"
         private const val KEY_OUTGOING_REQUESTS = "outgoing_friend_requests"
+        private const val KEY_FOLLOWERS = "social_followers"
+        private const val KEY_FOLLOWING_KEYS = "social_following_keys"
+        private const val KEY_MESSAGE_REQUESTS = "social_message_requests"
+        private const val KEY_REQUEST_PRIVACY = "request_privacy_mode"
         private const val KEY_EMOJI_STATUS = "emoji_status"
         private const val KEY_ACCENT_HEX = "accent_bubble_hex"
         private const val KEY_WALLPAPER_ID = "chat_wallpaper_id"

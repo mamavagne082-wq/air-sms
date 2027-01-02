@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.DocumentChange
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreSettings
 import com.google.firebase.firestore.ListenerRegistration
@@ -18,6 +19,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resume
 
 /**
@@ -36,12 +38,17 @@ object FirebaseSyncManager {
     private const val COL_USERS = "users"
     private const val COL_MAILBOXES = "mailboxes"
     private const val SUBCOL_PACKETS = "packets"
+    private const val SUBCOL_FRIEND_REQUESTS = "friend_requests"
+    private const val SUBCOL_FOLLOWERS = "followers"
+    private const val SUBCOL_FRIENDS = "friends"
+    private const val SUBCOL_MESSAGE_REQUESTS = "message_requests"
     private const val COL_APP_CONFIG = "app_config"
     private const val DOC_STAFF_ROSTER = "staff_roster"
     private const val DOC_VERIFIED_GRANTS = "verified_grants"
 
     private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val authMutex = Mutex()
+    private val syncedCloudFriendKeys = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
     private var initialized = false
@@ -51,6 +58,10 @@ object FirebaseSyncManager {
     private var verifiedReg: ListenerRegistration? = null
     private var mailboxUsernameReg: ListenerRegistration? = null
     private var mailboxUidReg: ListenerRegistration? = null
+    private var friendRequestsReg: ListenerRegistration? = null
+    private var followersReg: ListenerRegistration? = null
+    private var friendsReg: ListenerRegistration? = null
+    private var messageRequestsReg: ListenerRegistration? = null
 
     fun initIfConfigured(context: Context): Boolean {
         return runCatching {
@@ -135,6 +146,7 @@ object FirebaseSyncManager {
                 "bio" to store.aboutStatus.take(120),
                 "publicKey" to store.publicKeyBase64,
                 "role" to store.myStaffRole().name,
+                "requestPrivacy" to store.requestPrivacy.code,
                 "lastSeen" to System.currentTimeMillis(),
                 "createdAt" to store.accountCreatedAtMs
             )
@@ -226,7 +238,8 @@ object FirebaseSyncManager {
         store: AppStore,
         onPacketReceived: (HybridPacket, Boolean) -> Unit,
         onMasterRosterJson: (String) -> Unit,
-        onVerifiedGrantsJson: (String) -> Unit = {}
+        onVerifiedGrantsJson: (String) -> Unit = {},
+        onSocialAlert: (kind: String, senderKey: String, senderName: String, preview: String) -> Unit = { _, _, _, _ -> }
     ) {
         if (!store.isSignedIn || !initIfConfigured(context)) return
         stopListeners()
@@ -251,6 +264,7 @@ object FirebaseSyncManager {
                             val name = doc.getString("displayName").orEmpty().ifBlank { uname }
                             val bio = doc.getString("bio").orEmpty()
                             val pub = doc.getString("publicKey").orEmpty()
+                            val privacy = doc.getString("requestPrivacy").orEmpty().ifBlank { RequestPrivacy.EVERYONE.code }
                             val lastSeen = doc.getLong("lastSeen") ?: System.currentTimeMillis()
                             val createdAt = doc.getLong("createdAt") ?: lastSeen
                             val user = DiscoverUser(
@@ -261,7 +275,8 @@ object FirebaseSyncManager {
                                 bio = bio,
                                 publicKey = pub,
                                 lastSeen = lastSeen,
-                                createdAt = createdAt
+                                createdAt = createdAt,
+                                requestPrivacy = privacy
                             )
                             store.upsertDiscoverUser(user)
                             val existing = store.getPeerByAnyId(uname) ?: store.getPeerByAnyId(user.deviceId)
@@ -308,12 +323,186 @@ object FirebaseSyncManager {
             val uname = normalizeKey(store.username)
             if (uname.isNotEmpty()) {
                 mailboxUsernameReg = attachMailboxListener(db, uname, onPacketReceived)
+                attachSocialListeners(db, store, uname, onSocialAlert)
             }
             val uid = normalizeKey(store.userId)
             if (uid.isNotEmpty() && uid != uname) {
                 mailboxUidReg = attachMailboxListener(db, uid, onPacketReceived)
             }
         }
+    }
+
+    private fun attachSocialListeners(
+        db: FirebaseFirestore,
+        store: AppStore,
+        myKey: String,
+        onSocialAlert: (kind: String, senderKey: String, senderName: String, preview: String) -> Unit
+    ) {
+        val myUserDoc = db.collection(COL_USERS).document(myKey)
+
+        // Real-time Incoming Friend Requests
+        friendRequestsReg = runCatching {
+            myUserDoc.collection(SUBCOL_FRIEND_REQUESTS)
+                .addSnapshotListener { snap, err ->
+                    if (err != null || snap == null) return@addSnapshotListener
+                    val incoming = snap.documents.mapNotNull { doc ->
+                        val status = doc.getString("status").orEmpty()
+                        if (status == "deleted" || status == "rejected") return@mapNotNull null
+                        val skey = normalizeKey(doc.getString("senderKey").orEmpty().ifBlank {
+                            doc.getString("username").orEmpty().ifBlank { doc.id }
+                        })
+                        if (skey.isEmpty() || skey == myKey) return@mapNotNull null
+                        val suid = doc.getString("senderUid").orEmpty().ifBlank { doc.getString("userId").orEmpty() }
+                        val did = doc.getString("deviceId").orEmpty().ifBlank { skey }
+                        val dname = doc.getString("displayName").orEmpty().ifBlank { "@$skey" }
+                        val ts = doc.getLong("timestamp") ?: System.currentTimeMillis()
+                        FriendRequestEntry(
+                            id = skey,
+                            peerId = did,
+                            userId = suid,
+                            name = dname,
+                            username = skey,
+                            timestamp = ts,
+                            isIncoming = true,
+                            route = RouteMode.ONLINE
+                        )
+                    }
+                    store.replaceIncomingRequests(incoming)
+                    for (dc in snap.documentChanges) {
+                        if (dc.type == DocumentChange.Type.ADDED) {
+                            val d = dc.document
+                            val skey = normalizeKey(d.getString("senderKey").orEmpty().ifBlank { d.id })
+                            val dname = d.getString("displayName").orEmpty().ifBlank { "@$skey" }
+                            if (skey.isNotEmpty() && skey != myKey && !store.isBlocked(skey) &&
+                                store.getPeerByAnyId(skey)?.isAccepted != true
+                            ) {
+                                onSocialAlert("FRIEND_REQUEST", skey, dname, "Sent you a friend request")
+                            }
+                        }
+                    }
+                }
+        }.getOrNull()
+
+        // Real-time Followers
+        followersReg = runCatching {
+            myUserDoc.collection(SUBCOL_FOLLOWERS)
+                .addSnapshotListener { snap, err ->
+                    if (err != null || snap == null) return@addSnapshotListener
+                    val followers = snap.documents.mapNotNull { doc ->
+                        val skey = normalizeKey(doc.getString("senderKey").orEmpty().ifBlank {
+                            doc.getString("username").orEmpty().ifBlank { doc.id }
+                        })
+                        if (skey.isEmpty() || skey == myKey) return@mapNotNull null
+                        val suid = doc.getString("senderUid").orEmpty().ifBlank { doc.getString("userId").orEmpty() }
+                        val did = doc.getString("deviceId").orEmpty().ifBlank { skey }
+                        val dname = doc.getString("displayName").orEmpty().ifBlank { "@$skey" }
+                        val ts = doc.getLong("timestamp") ?: System.currentTimeMillis()
+                        FriendRequestEntry(
+                            id = skey,
+                            peerId = did,
+                            userId = suid,
+                            name = dname,
+                            username = skey,
+                            timestamp = ts,
+                            isIncoming = true,
+                            route = RouteMode.ONLINE
+                        )
+                    }
+                    store.replaceFollowers(followers)
+                    for (dc in snap.documentChanges) {
+                        if (dc.type == DocumentChange.Type.ADDED) {
+                            val d = dc.document
+                            val skey = normalizeKey(d.getString("senderKey").orEmpty().ifBlank { d.id })
+                            val dname = d.getString("displayName").orEmpty().ifBlank { "@$skey" }
+                            if (skey.isNotEmpty() && skey != myKey && !store.isBlocked(skey)) {
+                                onSocialAlert("FOLLOW", skey, dname, "Started following you")
+                            }
+                        }
+                    }
+                }
+        }.getOrNull()
+
+        // Real-time Bidirectional Friends
+        friendsReg = runCatching {
+            myUserDoc.collection(SUBCOL_FRIENDS)
+                .addSnapshotListener { snap, err ->
+                    if (err != null || snap == null) return@addSnapshotListener
+                    val cloudFriends = snap.documents.mapNotNull { doc ->
+                        val fkey = normalizeKey(doc.getString("friendKey").orEmpty().ifBlank {
+                            doc.getString("username").orEmpty().ifBlank { doc.id }
+                        })
+                        if (fkey.isEmpty() || fkey == myKey) return@mapNotNull null
+                        val fuid = doc.getString("uid").orEmpty().ifBlank { doc.getString("userId").orEmpty() }
+                        val did = doc.getString("deviceId").orEmpty().ifBlank { fkey }
+                        val dname = doc.getString("displayName").orEmpty().ifBlank { "@$fkey" }
+                        val ts = doc.getLong("timestamp") ?: System.currentTimeMillis()
+                        syncedCloudFriendKeys.add(fkey)
+                        FriendRequestEntry(
+                            id = fkey,
+                            peerId = did,
+                            userId = fuid,
+                            name = dname,
+                            username = fkey,
+                            timestamp = ts,
+                            isIncoming = true,
+                            route = RouteMode.ONLINE
+                        )
+                    }
+                    if (cloudFriends.isNotEmpty()) {
+                        store.syncCloudFriends(cloudFriends)
+                    }
+                    for (dc in snap.documentChanges) {
+                        if (dc.type == DocumentChange.Type.REMOVED) {
+                            val rKey = normalizeKey(dc.document.getString("friendKey").orEmpty().ifBlank { dc.document.id })
+                            if (rKey.isNotEmpty() && syncedCloudFriendKeys.remove(rKey)) {
+                                store.unfriendPeer(rKey)
+                            }
+                        }
+                    }
+                }
+        }.getOrNull()
+
+        // Real-time Message Requests (from non-friends)
+        messageRequestsReg = runCatching {
+            myUserDoc.collection(SUBCOL_MESSAGE_REQUESTS)
+                .addSnapshotListener { snap, err ->
+                    if (err != null || snap == null) return@addSnapshotListener
+                    val msgReqs = snap.documents.mapNotNull { doc ->
+                        val skey = normalizeKey(doc.getString("senderKey").orEmpty().ifBlank {
+                            doc.getString("username").orEmpty().ifBlank { doc.id }
+                        })
+                        if (skey.isEmpty() || skey == myKey) return@mapNotNull null
+                        val suid = doc.getString("senderUid").orEmpty().ifBlank { doc.getString("userId").orEmpty() }
+                        val did = doc.getString("deviceId").orEmpty().ifBlank { skey }
+                        val dname = doc.getString("displayName").orEmpty().ifBlank { "@$skey" }
+                        val preview = doc.getString("preview").orEmpty()
+                        val ts = doc.getLong("timestamp") ?: System.currentTimeMillis()
+                        MessageRequestEntry(
+                            id = skey,
+                            peerId = did,
+                            userId = suid,
+                            name = dname,
+                            username = skey,
+                            preview = preview,
+                            timestamp = ts
+                        )
+                    }
+                    store.replaceMessageRequests(msgReqs)
+                    for (dc in snap.documentChanges) {
+                        if (dc.type == DocumentChange.Type.ADDED) {
+                            val d = dc.document
+                            val skey = normalizeKey(d.getString("senderKey").orEmpty().ifBlank { d.id })
+                            val dname = d.getString("displayName").orEmpty().ifBlank { "@$skey" }
+                            val prev = d.getString("preview").orEmpty().ifBlank { "New message request" }
+                            if (skey.isNotEmpty() && skey != myKey && !store.isBlocked(skey) &&
+                                store.getPeerByAnyId(skey)?.isAccepted != true
+                            ) {
+                                onSocialAlert("MESSAGE_REQUEST", skey, dname, prev)
+                            }
+                        }
+                    }
+                }
+        }.getOrNull()
     }
 
     private fun attachMailboxListener(
@@ -389,17 +578,414 @@ object FirebaseSyncManager {
         return processed
     }
 
+    suspend fun resolveCanonicalUserKey(
+        db: FirebaseFirestore,
+        store: AppStore,
+        targetUsername: String,
+        targetUserId: String,
+        targetDeviceId: String
+    ): String {
+        val cleanU = normalizeKey(targetUsername)
+        if (cleanU.isNotEmpty()) return cleanU
+
+        val cached = store.getDiscoverUsers().firstOrNull {
+            (targetUserId.isNotBlank() && it.userId == targetUserId) ||
+                (targetDeviceId.isNotBlank() && it.deviceId == targetDeviceId)
+        }?.username?.let { normalizeKey(it) }.orEmpty()
+        if (cached.isNotEmpty()) return cached
+
+        val localPeer = listOfNotNull(
+            targetUserId.takeIf { it.isNotBlank() }?.let { store.getPeerByAnyId(it) },
+            targetDeviceId.takeIf { it.isNotBlank() }?.let { store.getPeerByAnyId(it) }
+        ).firstOrNull()?.username?.let { normalizeKey(it) }.orEmpty()
+        if (localPeer.isNotEmpty()) return localPeer
+
+        if (targetUserId.isNotBlank()) {
+            val found = withTimeoutOrNull(3000L) {
+                suspendCancellableCoroutine<String?> { cont ->
+                    db.collection(COL_USERS).whereEqualTo("userId", targetUserId).limit(1).get()
+                        .addOnSuccessListener { snap ->
+                            val u = snap.documents.firstOrNull()?.getString("username").orEmpty()
+                            if (cont.isActive) cont.resume(normalizeKey(u).takeIf { it.isNotEmpty() })
+                        }
+                        .addOnFailureListener { if (cont.isActive) cont.resume(null) }
+                }
+            }
+            if (!found.isNullOrBlank()) return found
+        }
+        if (targetDeviceId.isNotBlank()) {
+            val found = withTimeoutOrNull(3000L) {
+                suspendCancellableCoroutine<String?> { cont ->
+                    db.collection(COL_USERS).whereEqualTo("deviceId", targetDeviceId).limit(1).get()
+                        .addOnSuccessListener { snap ->
+                            val u = snap.documents.firstOrNull()?.getString("username").orEmpty()
+                            if (cont.isActive) cont.resume(normalizeKey(u).takeIf { it.isNotEmpty() })
+                        }
+                        .addOnFailureListener { if (cont.isActive) cont.resume(null) }
+                }
+            }
+            if (!found.isNullOrBlank()) return found
+        }
+        return normalizeKey(targetUserId.ifBlank { targetDeviceId })
+    }
+
+    private suspend fun checkTargetRequestPrivacy(
+        db: FirebaseFirestore,
+        store: AppStore,
+        myKey: String,
+        targetKey: String
+    ): Result<Unit> {
+        val privacyStr = withTimeoutOrNull(3000L) {
+            suspendCancellableCoroutine<String?> { cont ->
+                db.collection(COL_USERS).document(targetKey).get()
+                    .addOnSuccessListener { doc ->
+                        if (cont.isActive) cont.resume(doc.getString("requestPrivacy"))
+                    }
+                    .addOnFailureListener { if (cont.isActive) cont.resume(null) }
+            }
+        } ?: store.getDiscoverUsers()
+            .firstOrNull { normalizeKey(it.username) == targetKey }
+            ?.requestPrivacy
+
+        return when (RequestPrivacy.fromCode(privacyStr)) {
+            RequestPrivacy.EVERYONE -> Result.success(Unit)
+            RequestPrivacy.NO_ONE -> Result.failure(
+                IllegalStateException("@$targetKey has disabled incoming requests")
+            )
+            RequestPrivacy.FOLLOWERS_ONLY -> {
+                if (store.isFollowerOrFollowing(targetKey)) {
+                    Result.success(Unit)
+                } else {
+                    val isRel = withTimeoutOrNull(2500L) {
+                        suspendCancellableCoroutine<Boolean> { cont ->
+                            db.collection(COL_USERS).document(targetKey)
+                                .collection(SUBCOL_FOLLOWERS).document(myKey).get()
+                                .addOnSuccessListener { d ->
+                                    if (cont.isActive) cont.resume(d.exists())
+                                }
+                                .addOnFailureListener { if (cont.isActive) cont.resume(false) }
+                        }
+                    } ?: false
+                    if (isRel) Result.success(Unit)
+                    else Result.failure(
+                        IllegalStateException("@$targetKey accepts requests from followers only — follow first")
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun sendFriendRequestToFirestore(
+        context: Context,
+        store: AppStore,
+        targetUsername: String,
+        targetUserId: String,
+        targetDeviceId: String
+    ): Result<String> {
+        if (!initIfConfigured(context)) return Result.failure(IllegalStateException("Firebase not ready"))
+        ensureFirebaseSession(context)
+        val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull()
+            ?: return Result.failure(IllegalStateException("Firestore unavailable"))
+        val myKey = normalizeKey(store.username)
+        val targetKey = resolveCanonicalUserKey(db, store, targetUsername, targetUserId, targetDeviceId)
+        if (myKey.isEmpty() || targetKey.isEmpty() || targetKey == myKey) {
+            return Result.failure(IllegalStateException("Invalid recipient"))
+        }
+        val privCheck = checkTargetRequestPrivacy(db, store, myKey, targetKey)
+        if (privCheck.isFailure) return Result.failure(privCheck.exceptionOrNull()!!)
+
+        val payload = hashMapOf<String, Any>(
+            "senderUid" to store.userId,
+            "senderKey" to myKey,
+            "deviceId" to store.deviceId,
+            "displayName" to store.displayName,
+            "username" to myKey,
+            "timestamp" to System.currentTimeMillis(),
+            "status" to "pending"
+        )
+        val ok = withTimeoutOrNull(6000L) {
+            suspendCancellableCoroutine<Boolean> { cont ->
+                db.collection(COL_USERS).document(targetKey)
+                    .collection(SUBCOL_FRIEND_REQUESTS).document(myKey)
+                    .set(payload, SetOptions.merge())
+                    .addOnSuccessListener { if (cont.isActive) cont.resume(true) }
+                    .addOnFailureListener { e ->
+                        Log.w(TAG, "sendFriendRequest failed: ${e.message}")
+                        if (cont.isActive) cont.resume(false)
+                    }
+            }
+        } ?: false
+        return if (ok) Result.success(targetKey) else Result.failure(IllegalStateException("Could not send request"))
+    }
+
+    suspend fun sendFollowToFirestore(
+        context: Context,
+        store: AppStore,
+        targetUsername: String,
+        targetUserId: String,
+        targetDeviceId: String
+    ): Result<String> {
+        if (!initIfConfigured(context)) return Result.failure(IllegalStateException("Firebase not ready"))
+        ensureFirebaseSession(context)
+        val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull()
+            ?: return Result.failure(IllegalStateException("Firestore unavailable"))
+        val myKey = normalizeKey(store.username)
+        val targetKey = resolveCanonicalUserKey(db, store, targetUsername, targetUserId, targetDeviceId)
+        if (myKey.isEmpty() || targetKey.isEmpty() || targetKey == myKey) {
+            return Result.failure(IllegalStateException("Invalid recipient"))
+        }
+        val payload = hashMapOf<String, Any>(
+            "senderUid" to store.userId,
+            "senderKey" to myKey,
+            "deviceId" to store.deviceId,
+            "displayName" to store.displayName,
+            "username" to myKey,
+            "timestamp" to System.currentTimeMillis()
+        )
+        val ok = withTimeoutOrNull(6000L) {
+            suspendCancellableCoroutine<Boolean> { cont ->
+                db.collection(COL_USERS).document(targetKey)
+                    .collection(SUBCOL_FOLLOWERS).document(myKey)
+                    .set(payload, SetOptions.merge())
+                    .addOnSuccessListener { if (cont.isActive) cont.resume(true) }
+                    .addOnFailureListener { e ->
+                        Log.w(TAG, "sendFollow failed: ${e.message}")
+                        if (cont.isActive) cont.resume(false)
+                    }
+            }
+        } ?: false
+        return if (ok) Result.success(targetKey) else Result.failure(IllegalStateException("Follow failed"))
+    }
+
+    suspend fun removeFollowInFirestore(
+        context: Context,
+        store: AppStore,
+        targetKeyRaw: String
+    ): Result<Unit> {
+        if (!initIfConfigured(context)) return Result.success(Unit)
+        ensureFirebaseSession(context)
+        val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return Result.success(Unit)
+        val myKey = normalizeKey(store.username)
+        val targetKey = normalizeKey(targetKeyRaw)
+        if (myKey.isEmpty() || targetKey.isEmpty()) return Result.success(Unit)
+        withTimeoutOrNull(5000L) {
+            suspendCancellableCoroutine<Unit> { cont ->
+                db.collection(COL_USERS).document(targetKey)
+                    .collection(SUBCOL_FOLLOWERS).document(myKey)
+                    .delete()
+                    .addOnCompleteListener { if (cont.isActive) cont.resume(Unit) }
+            }
+        }
+        return Result.success(Unit)
+    }
+
+    suspend fun confirmFriendRequestBidirectional(
+        context: Context,
+        store: AppStore,
+        entry: FriendRequestEntry
+    ): Result<Unit> {
+        if (!initIfConfigured(context)) return Result.failure(IllegalStateException("Firebase not ready"))
+        ensureFirebaseSession(context)
+        val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull()
+            ?: return Result.failure(IllegalStateException("Firestore unavailable"))
+        val myKey = normalizeKey(store.username)
+        val friendKey = resolveCanonicalUserKey(db, store, entry.username, entry.userId, entry.peerId)
+        if (myKey.isEmpty() || friendKey.isEmpty()) return Result.failure(IllegalStateException("Invalid user"))
+
+        val now = System.currentTimeMillis()
+        val myUserDoc = db.collection(COL_USERS).document(myKey)
+        val friendUserDoc = db.collection(COL_USERS).document(friendKey)
+        val batch = db.batch()
+        batch.delete(myUserDoc.collection(SUBCOL_FRIEND_REQUESTS).document(friendKey))
+        batch.delete(friendUserDoc.collection(SUBCOL_FRIEND_REQUESTS).document(myKey))
+        batch.delete(myUserDoc.collection(SUBCOL_MESSAGE_REQUESTS).document(friendKey))
+        batch.set(
+            myUserDoc.collection(SUBCOL_FRIENDS).document(friendKey),
+            hashMapOf(
+                "uid" to entry.userId,
+                "friendKey" to friendKey,
+                "deviceId" to entry.peerId,
+                "displayName" to entry.name.ifBlank { "@$friendKey" },
+                "username" to friendKey,
+                "timestamp" to now
+            ),
+            SetOptions.merge()
+        )
+        batch.set(
+            friendUserDoc.collection(SUBCOL_FRIENDS).document(myKey),
+            hashMapOf(
+                "uid" to store.userId,
+                "friendKey" to myKey,
+                "deviceId" to store.deviceId,
+                "displayName" to store.displayName,
+                "username" to myKey,
+                "timestamp" to now
+            ),
+            SetOptions.merge()
+        )
+
+        val ok = withTimeoutOrNull(6000L) {
+            suspendCancellableCoroutine<Boolean> { cont ->
+                batch.commit()
+                    .addOnSuccessListener { if (cont.isActive) cont.resume(true) }
+                    .addOnFailureListener { e ->
+                        Log.w(TAG, "confirmFriendRequest failed: ${e.message}")
+                        if (cont.isActive) cont.resume(false)
+                    }
+            }
+        } ?: false
+        return if (ok) Result.success(Unit) else Result.failure(IllegalStateException("Could not confirm friend"))
+    }
+
+    suspend fun deleteFriendRequestInFirestore(
+        context: Context,
+        store: AppStore,
+        senderKeyRaw: String,
+        isOutgoing: Boolean
+    ): Result<Unit> {
+        if (!initIfConfigured(context)) return Result.success(Unit)
+        ensureFirebaseSession(context)
+        val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return Result.success(Unit)
+        val myKey = normalizeKey(store.username)
+        val otherKey = normalizeKey(senderKeyRaw)
+        if (myKey.isEmpty() || otherKey.isEmpty()) return Result.success(Unit)
+        val docRef = if (isOutgoing) {
+            db.collection(COL_USERS).document(otherKey).collection(SUBCOL_FRIEND_REQUESTS).document(myKey)
+        } else {
+            db.collection(COL_USERS).document(myKey).collection(SUBCOL_FRIEND_REQUESTS).document(otherKey)
+        }
+        val ok = withTimeoutOrNull(5000L) {
+            suspendCancellableCoroutine<Boolean> { cont ->
+                docRef.delete()
+                    .addOnSuccessListener { if (cont.isActive) cont.resume(true) }
+                    .addOnFailureListener { if (cont.isActive) cont.resume(false) }
+            }
+        } ?: false
+        return if (ok) Result.success(Unit) else Result.failure(IllegalStateException("Failed to delete request"))
+    }
+
+    suspend fun sendMessageRequestToFirestore(
+        context: Context,
+        store: AppStore,
+        targetUsername: String,
+        targetUserId: String,
+        targetDeviceId: String,
+        preview: String
+    ): Result<Unit> {
+        if (!initIfConfigured(context)) return Result.failure(IllegalStateException("Firebase not ready"))
+        ensureFirebaseSession(context)
+        val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull()
+            ?: return Result.failure(IllegalStateException("Firestore unavailable"))
+        val myKey = normalizeKey(store.username)
+        val targetKey = resolveCanonicalUserKey(db, store, targetUsername, targetUserId, targetDeviceId)
+        if (myKey.isEmpty() || targetKey.isEmpty() || targetKey == myKey) return Result.success(Unit)
+        val privCheck = checkTargetRequestPrivacy(db, store, myKey, targetKey)
+        if (privCheck.isFailure) return Result.failure(privCheck.exceptionOrNull()!!)
+
+        val payload = hashMapOf<String, Any>(
+            "senderUid" to store.userId,
+            "senderKey" to myKey,
+            "deviceId" to store.deviceId,
+            "displayName" to store.displayName,
+            "username" to myKey,
+            "preview" to preview.take(100),
+            "timestamp" to System.currentTimeMillis()
+        )
+        withTimeoutOrNull(5000L) {
+            suspendCancellableCoroutine<Unit> { cont ->
+                db.collection(COL_USERS).document(targetKey)
+                    .collection(SUBCOL_MESSAGE_REQUESTS).document(myKey)
+                    .set(payload, SetOptions.merge())
+                    .addOnCompleteListener { if (cont.isActive) cont.resume(Unit) }
+            }
+        }
+        return Result.success(Unit)
+    }
+
+    suspend fun acceptMessageRequestInFirestore(
+        context: Context,
+        store: AppStore,
+        entry: MessageRequestEntry
+    ): Result<Unit> {
+        return confirmFriendRequestBidirectional(
+            context,
+            store,
+            FriendRequestEntry(
+                id = entry.id,
+                peerId = entry.peerId,
+                userId = entry.userId,
+                name = entry.name,
+                username = entry.username,
+                timestamp = entry.timestamp
+            )
+        )
+    }
+
+    suspend fun deleteMessageRequestInFirestore(
+        context: Context,
+        store: AppStore,
+        senderKeyRaw: String
+    ): Result<Unit> {
+        if (!initIfConfigured(context)) return Result.success(Unit)
+        ensureFirebaseSession(context)
+        val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return Result.success(Unit)
+        val myKey = normalizeKey(store.username)
+        val otherKey = normalizeKey(senderKeyRaw)
+        if (myKey.isEmpty() || otherKey.isEmpty()) return Result.success(Unit)
+        withTimeoutOrNull(5000L) {
+            suspendCancellableCoroutine<Unit> { cont ->
+                db.collection(COL_USERS).document(myKey)
+                    .collection(SUBCOL_MESSAGE_REQUESTS).document(otherKey)
+                    .delete()
+                    .addOnCompleteListener { if (cont.isActive) cont.resume(Unit) }
+            }
+        }
+        return Result.success(Unit)
+    }
+
+    suspend fun unfriendBidirectionalInFirestore(
+        context: Context,
+        store: AppStore,
+        friendKeyRaw: String
+    ): Result<Unit> {
+        if (!initIfConfigured(context)) return Result.success(Unit)
+        ensureFirebaseSession(context)
+        val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return Result.success(Unit)
+        val myKey = normalizeKey(store.username)
+        val friendKey = normalizeKey(friendKeyRaw)
+        if (myKey.isEmpty() || friendKey.isEmpty()) return Result.success(Unit)
+        syncedCloudFriendKeys.remove(friendKey)
+        val batch = db.batch()
+        batch.delete(db.collection(COL_USERS).document(myKey).collection(SUBCOL_FRIENDS).document(friendKey))
+        batch.delete(db.collection(COL_USERS).document(friendKey).collection(SUBCOL_FRIENDS).document(myKey))
+        withTimeoutOrNull(5000L) {
+            suspendCancellableCoroutine<Unit> { cont ->
+                batch.commit().addOnCompleteListener { if (cont.isActive) cont.resume(Unit) }
+            }
+        }
+        return Result.success(Unit)
+    }
+
     fun stopListeners() {
         runCatching { usersReg?.remove() }
         runCatching { rosterReg?.remove() }
         runCatching { verifiedReg?.remove() }
         runCatching { mailboxUsernameReg?.remove() }
         runCatching { mailboxUidReg?.remove() }
+        runCatching { friendRequestsReg?.remove() }
+        runCatching { followersReg?.remove() }
+        runCatching { friendsReg?.remove() }
+        runCatching { messageRequestsReg?.remove() }
         usersReg = null
         rosterReg = null
         verifiedReg = null
         mailboxUsernameReg = null
         mailboxUidReg = null
+        friendRequestsReg = null
+        followersReg = null
+        friendsReg = null
+        messageRequestsReg = null
+        syncedCloudFriendKeys.clear()
     }
 
     private fun shouldMirrorPacketType(type: PacketType): Boolean = when (type) {

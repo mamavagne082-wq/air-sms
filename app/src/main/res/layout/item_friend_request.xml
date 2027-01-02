@@ -60,6 +60,17 @@
             android:textColor="?attr/ahTextSecondary"
             android:textSize="12sp" />
 
+        <TextView
+            android:id="@+id/tvReqPreview"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="?attr/ahTextPrimary"
+            android:textSize="13sp"
+            android:visibility="gone" />
+
         <LinearLayout
             android:id="@+id/layoutReqActions"
             android:layout_width="match_parent"
@@ -71,12 +82,12 @@
                 android:id="@+id/btnReqAccept"
                 android:layout_width="0dp"
                 android:layout_height="34dp"
-                android:layout_marginEnd="8dp"
+                android:layout_marginEnd="6dp"
                 android:layout_weight="1"
                 android:background="@drawable/bg_chip_active"
                 android:backgroundTint="@color/wa_dark_accent"
                 android:gravity="center"
-                android:text="Follow Back"
+                android:text="Confirm"
                 android:textColor="#0B141A"
                 android:textSize="13sp"
                 android:textStyle="bold" />
@@ -88,10 +99,25 @@
                 android:layout_weight="1"
                 android:background="@drawable/bg_chip_inactive"
                 android:gravity="center"
-                android:text="Remove"
+                android:text="Delete"
                 android:textColor="?attr/ahTextPrimary"
                 android:textSize="13sp"
                 android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btnReqBlock"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_chip_inactive"
+                android:backgroundTint="#3B1A1E"
+                android:gravity="center"
+                android:paddingHorizontal="12dp"
+                android:text="Block"
+                android:textColor="#F87171"
+                android:textSize="12sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
         </LinearLayout>
     </LinearLayout>
 </LinearLayout>
