@@ -32,7 +32,7 @@ class FriendRequestAdapter(
         OUTGOING
     }
 
-    private data class Row(
+    data class Row(
         val entry: FriendRequestEntry,
         val following: Boolean,
         val preview: String,
