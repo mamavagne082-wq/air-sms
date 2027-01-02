@@ -111,14 +111,25 @@ object CloudflareTurnProvider {
     fun getFallbackIceServers(): List<PeerConnection.IceServer> {
         val cfg = StunHelper.currentIceConfig()
         val list = mutableListOf<PeerConnection.IceServer>()
-        list.addAll(buildStunFallbackServers())
         if (cfg.turnUrl.isNotBlank() && cfg.turnUsername.isNotBlank() && cfg.turnCredential.isNotBlank()) {
             val builder = PeerConnection.IceServer.builder(cfg.turnUrl)
                 .setUsername(cfg.turnUsername)
                 .setPassword(cfg.turnCredential)
             list.add(builder.createIceServer())
         }
+        list.addAll(buildStunFallbackServers())
         return list
+    }
+
+    /**
+     * Filters ICE servers down to ONLY TURN / TURNS relay entries (preserving credentials and
+     * TCP/TLS 443 priority) so callers can fall back to `IceTransportsType.RELAY` cleanly.
+     */
+    fun relayOnlyIceServers(servers: List<PeerConnection.IceServer>): List<PeerConnection.IceServer> {
+        val relay = servers.filter { srv ->
+            srv.urls.any { it.startsWith("turn:", true) || it.startsWith("turns:", true) }
+        }
+        return relay.ifEmpty { servers }
     }
 
     private fun buildStunFallbackServers(): List<PeerConnection.IceServer> =
@@ -193,17 +204,14 @@ object CloudflareTurnProvider {
                 it.startsWith("turn:", ignoreCase = true) || it.startsWith("turns:", ignoreCase = true)
             }.toMutableList()
 
-            if (stunUrls.isNotEmpty()) {
-                out.add(PeerConnection.IceServer.builder(stunUrls).createIceServer())
-            }
             if (turnUrls.isNotEmpty() && username.isNotEmpty() && credential.isNotEmpty()) {
                 val hasCloudflareHost = turnUrls.any { it.contains("turn.cloudflare.com", ignoreCase = true) }
                 if (hasCloudflareHost) {
                     val extras = listOf(
                         "turns:turn.cloudflare.com:443?transport=tcp",
-                        "turn:turn.cloudflare.com:80?transport=tcp",
                         "turns:turn.cloudflare.com:5349?transport=tcp",
                         "turn:turn.cloudflare.com:3478?transport=tcp",
+                        "turn:turn.cloudflare.com:80?transport=tcp",
                         "turn:turn.cloudflare.com:3478?transport=udp"
                     )
                     extras.forEach { extra ->
@@ -212,15 +220,33 @@ object CloudflareTurnProvider {
                         }
                     }
                 }
-                // Pass all TURN/TURNS URLs in one IceServer so libwebrtc allocates
-                // UDP/TCP/TLS 443 relays in parallel without spawning 6 separate sessions.
+                // Keep EVERY returned turns:/turn: URL, prioritizing TCP/TLS (443, 5349, 3478 TCP)
+                // ahead of UDP 3478 so Bangladesh mobile carrier CGNAT connects without stalling.
+                val prioritizedTurnUrls = turnUrls.distinct().sortedBy { url ->
+                    val low = url.lowercase()
+                    when {
+                        low.startsWith("turns:") && low.contains(":443") -> 0
+                        low.startsWith("turns:") && low.contains(":5349") -> 1
+                        low.startsWith("turns:") && low.contains("transport=tcp") -> 2
+                        low.startsWith("turn:") && low.contains("transport=tcp") && low.contains(":3478") -> 3
+                        low.startsWith("turn:") && low.contains("transport=tcp") && low.contains(":80") -> 4
+                        low.startsWith("turn:") && low.contains("transport=tcp") -> 5
+                        low.startsWith("turn:") && low.contains("transport=udp") -> 6
+                        else -> 7
+                    }
+                }
+                // Pass prioritized TURN/TURNS URLs first so libwebrtc allocates TCP/TLS 443/5349 relays immediately.
                 out.add(
-                    PeerConnection.IceServer.builder(turnUrls)
+                    PeerConnection.IceServer.builder(prioritizedTurnUrls)
                         .setUsername(username)
                         .setPassword(credential)
                         .createIceServer()
                 )
-            } else if (stunUrls.isEmpty()) {
+            }
+            if (stunUrls.isNotEmpty()) {
+                out.add(PeerConnection.IceServer.builder(stunUrls).createIceServer())
+            }
+            if (turnUrls.isEmpty() && stunUrls.isEmpty()) {
                 val builder = PeerConnection.IceServer.builder(urls)
                 if (username.isNotEmpty()) builder.setUsername(username)
                 if (credential.isNotEmpty()) builder.setPassword(credential)

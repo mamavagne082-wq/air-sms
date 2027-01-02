@@ -441,9 +441,9 @@ class AppStore private constructor(context: Context) {
             prefs.edit().putBoolean(KEY_OFFLINE_MODE_ENABLED, value).apply()
         }
 
-    /** Sticky background foreground notification is strictly OFF by default (FCM wakes app silently). */
+    /** Always-on silent background listener is ON by default so incoming calls ring when minimized/locked. */
     var stickyBackgroundEnabled: Boolean
-        get() = prefs.getBoolean(KEY_STICKY_BG_ENABLED, false)
+        get() = prefs.getBoolean(KEY_STICKY_BG_ENABLED, true)
         set(value) {
             prefs.edit().putBoolean(KEY_STICKY_BG_ENABLED, value).apply()
         }

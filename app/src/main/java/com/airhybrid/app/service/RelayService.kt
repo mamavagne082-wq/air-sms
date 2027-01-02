@@ -1,5 +1,6 @@
 package com.airhybrid.app.service
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -16,11 +17,13 @@ import android.os.Binder
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
 import com.airhybrid.app.CallActivity
 import com.airhybrid.app.MainActivity
 import com.airhybrid.app.R
@@ -388,7 +391,7 @@ class RelayService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (store.stickyBackgroundEnabled) {
+        if (store.stickyBackgroundEnabled || intent?.action == ACTION_INCOMING_CALL_WAKEUP) {
             startForegroundSafely()
         } else {
             disableStickyForegroundNotification()
@@ -403,11 +406,12 @@ class RelayService : Service() {
                 stopIncomingCallAlert()
                 setActiveCall(null)
                 val target = convKey.ifBlank { peerId }
+                if (callId.isNotEmpty()) {
+                    endedCallIds[callId] = System.currentTimeMillis()
+                    FirebaseSyncManager.publishFirestoreCallStatus(applicationContext, callId, "declined")
+                    FirebaseSyncManager.cleanupFirestoreCall(applicationContext, callId, "declined")
+                }
                 if (target.isNotEmpty()) {
-                    if (callId.isNotEmpty()) {
-                        endedCallIds[callId] = System.currentTimeMillis()
-                        FirebaseSyncManager.cleanupFirestoreCall(applicationContext, callId)
-                    }
                     _callEvents.tryEmit(CallEvent.Ended(store.resolveConversationKey(target), callId, "CALL_REJECT"))
                     serviceScope.launch {
                         sendCallControlAllTransports(target, "CALL_REJECT", isVideo, callId)
@@ -423,6 +427,9 @@ class RelayService : Service() {
                 val isVideo = intent.getBooleanExtra(CallActivity.EXTRA_IS_VIDEO, false)
                 stopIncomingCallAlert()
                 val target = convKey.ifBlank { peerId }
+                if (callId.isNotEmpty()) {
+                    FirebaseSyncManager.publishFirestoreCallStatus(applicationContext, callId, "accepted")
+                }
                 if (target.isNotEmpty()) {
                     serviceScope.launch {
                         sendCallControlAllTransports(target, "CALL_ACCEPT", isVideo, callId)
@@ -439,8 +446,39 @@ class RelayService : Service() {
                     )
                 }
             }
+            ACTION_INCOMING_CALL_WAKEUP -> {
+                startFirebaseCloudSync()
+                val callId = intent.getStringExtra(CallActivity.EXTRA_CALL_ID).orEmpty()
+                val callerKey = intent.getStringExtra(CallActivity.EXTRA_CONV_KEY).orEmpty()
+                    .ifBlank { intent.getStringExtra(CallActivity.EXTRA_PEER_ID).orEmpty() }
+                val callerName = intent.getStringExtra(CallActivity.EXTRA_PEER_NAME).orEmpty()
+                val isVideo = intent.getBooleanExtra(CallActivity.EXTRA_IS_VIDEO, false)
+                val offerSdp = intent.getStringExtra(CallActivity.EXTRA_OFFER_SDP).orEmpty()
+                if (callerKey.isNotBlank()) {
+                    handleIncomingCloudCallNotification(callId, callerKey, callerName, isVideo, offerSdp)
+                }
+            }
         }
         return if (store.stickyBackgroundEnabled) START_STICKY else START_NOT_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        if (store.isSignedIn && store.stickyBackgroundEnabled) {
+            runCatching {
+                val restartIntent = Intent(applicationContext, BootReceiver::class.java).apply {
+                    action = "com.airhybrid.app.RESTART_RELAY"
+                }
+                val pi = PendingIntent.getBroadcast(
+                    applicationContext,
+                    4101,
+                    restartIntent,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                )
+                val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+                am?.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 1500L, pi)
+            }
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
@@ -3006,9 +3044,10 @@ class RelayService : Service() {
         )
 
         val label = if (isVideo) "Incoming video call" else "Incoming voice call"
+        val displayCaller = peerName.ifBlank { convKey.ifBlank { "AM Air sms Call" } }
         val builder = NotificationCompat.Builder(this, CHANNEL_CALLS)
             .setSmallIcon(R.drawable.ic_call)
-            .setContentTitle(peerName)
+            .setContentTitle(displayCaller)
             .setContentText(label)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_MAX)
@@ -3017,12 +3056,48 @@ class RelayService : Service() {
             .setAutoCancel(true)
             .setTimeoutAfter(60_000L)
             .setContentIntent(fullScreenPi)
-            .addAction(R.drawable.ic_call_end, "Decline", declinePi)
-            .addAction(R.drawable.ic_call, "Answer", acceptPi)
             .setFullScreenIntent(fullScreenPi, true)
 
+        val callerPerson = Person.Builder()
+            .setName(displayCaller)
+            .setImportant(true)
+            .build()
+        val callStyleApplied = runCatching {
+            builder.setStyle(
+                NotificationCompat.CallStyle.forIncomingCall(callerPerson, declinePi, acceptPi)
+            )
+            true
+        }.getOrDefault(false)
+        if (!callStyleApplied) {
+            builder
+                .addAction(R.drawable.ic_call_end, "Decline", declinePi)
+                .addAction(R.drawable.ic_call, "Answer", acceptPi)
+        }
+
+        // Briefly wake a locked screen so full-screen incoming call alert surfaces immediately
+        runCatching {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            @Suppress("DEPRECATION")
+            val screenWake = pm?.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                "AMAirSms::CallScreenWake"
+            )
+            screenWake?.setReferenceCounted(false)
+            screenWake?.acquire(8_000L)
+        }
+
+        val notification = builder.build()
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-        runCatching { nm?.notify(NOTIF_ID_INCOMING_CALL, builder.build()) }
+        runCatching { nm?.notify(NOTIF_ID_INCOMING_CALL, notification) }
+        if (!store.stickyBackgroundEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                startForeground(
+                    NOTIF_ID_INCOMING_CALL,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
+                )
+            }
+        }
 
         // Start default ringtone + vibration until answered, declined, or 60s timeout
         startIncomingCallAlert()
@@ -3192,6 +3267,7 @@ class RelayService : Service() {
         private const val NOTIF_ID_SOS_BASE = 4000
         const val ACTION_ACCEPT_CALL = "com.airhybrid.app.ACTION_ACCEPT_CALL"
         const val ACTION_DECLINE_CALL = "com.airhybrid.app.ACTION_DECLINE_CALL"
+        const val ACTION_INCOMING_CALL_WAKEUP = "com.airhybrid.app.ACTION_INCOMING_CALL_WAKEUP"
         private const val CLEANUP_INTERVAL_MS = 30_000L
         private const val AUTO_DISCOVERY_INTERVAL_MS = 8_000L
         private const val FAST_RETRY_INTERVAL_MS = 1_500L

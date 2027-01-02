@@ -11,6 +11,8 @@ import android.media.RingtoneManager
 import android.os.Build
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
+import androidx.core.content.ContextCompat
 import com.airhybrid.app.CallActivity
 import com.airhybrid.app.MainActivity
 import com.airhybrid.app.R
@@ -81,7 +83,10 @@ class AmAirFcmService : FirebaseMessagingService() {
                         runCatching { FirebaseSyncManager.fetchFirestoreCallDoc(applicationContext, callId) }.getOrNull()
                     }
                     if (snap != null) {
-                        if (snap.status.equals("ended", true) || snap.status.equals("rejected", true)) {
+                        if (snap.status.equals("ended", true) ||
+                            snap.status.equals("declined", true) ||
+                            snap.status.equals("rejected", true)
+                        ) {
                             return
                         }
                         offerSdp = snap.offerSdp
@@ -99,15 +104,32 @@ class AmAirFcmService : FirebaseMessagingService() {
                     } else {
                         ensureWakeupNotificationChannels()
                         val known = store.getPeerByAnyId(callerKey)
+                        val displayTitle = known?.displayTitle() ?: callerName
+                        val wireId = known?.id ?: callerKey
                         notifyIncomingCall(
-                            wirePeerId = known?.id ?: callerKey,
+                            wirePeerId = wireId,
                             convKey = callerKey,
-                            peerName = known?.displayTitle() ?: callerName,
+                            peerName = displayTitle,
                             isVideo = isVideo,
                             callId = callId,
                             avatarPath = known?.avatarPath.orEmpty(),
                             offerSdp = offerSdp
                         )
+                        // Start RelayService foreground ringing + live Firestore/MQTT call signaling immediately
+                        runCatching {
+                            ContextCompat.startForegroundService(
+                                applicationContext,
+                                Intent(applicationContext, RelayService::class.java).apply {
+                                    action = RelayService.ACTION_INCOMING_CALL_WAKEUP
+                                    putExtra(CallActivity.EXTRA_PEER_ID, wireId)
+                                    putExtra(CallActivity.EXTRA_CONV_KEY, callerKey)
+                                    putExtra(CallActivity.EXTRA_CALL_ID, callId)
+                                    putExtra(CallActivity.EXTRA_PEER_NAME, displayTitle)
+                                    putExtra(CallActivity.EXTRA_IS_VIDEO, isVideo)
+                                    if (offerSdp.isNotBlank()) putExtra(CallActivity.EXTRA_OFFER_SDP, offerSdp)
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -476,11 +498,12 @@ class AmAirFcmService : FirebaseMessagingService() {
         avatarPath: String,
         offerSdp: String = ""
     ) {
+        val displayCaller = peerName.ifBlank { convKey.ifBlank { "AM Air sms Call" } }
         val callIntent = Intent(this, CallActivity::class.java).apply {
             putExtra(CallActivity.EXTRA_PEER_ID, wirePeerId)
             putExtra(CallActivity.EXTRA_CONV_KEY, convKey)
             putExtra(CallActivity.EXTRA_CALL_ID, callId)
-            putExtra(CallActivity.EXTRA_PEER_NAME, peerName)
+            putExtra(CallActivity.EXTRA_PEER_NAME, displayCaller)
             putExtra(CallActivity.EXTRA_PEER_AVATAR_PATH, avatarPath)
             putExtra(CallActivity.EXTRA_IS_VIDEO, isVideo)
             putExtra(CallActivity.EXTRA_IS_INCOMING, true)
@@ -495,10 +518,47 @@ class AmAirFcmService : FirebaseMessagingService() {
             callIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val acceptPi = PendingIntent.getService(
+            this,
+            2002,
+            Intent(this, RelayService::class.java).apply {
+                action = RelayService.ACTION_ACCEPT_CALL
+                putExtra(CallActivity.EXTRA_PEER_ID, wirePeerId)
+                putExtra(CallActivity.EXTRA_CONV_KEY, convKey)
+                putExtra(CallActivity.EXTRA_CALL_ID, callId)
+                putExtra(CallActivity.EXTRA_PEER_NAME, displayCaller)
+                putExtra(CallActivity.EXTRA_PEER_AVATAR_PATH, avatarPath)
+                putExtra(CallActivity.EXTRA_IS_VIDEO, isVideo)
+                if (offerSdp.isNotBlank()) putExtra(CallActivity.EXTRA_OFFER_SDP, offerSdp)
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val declinePi = PendingIntent.getService(
+            this,
+            2003,
+            Intent(this, RelayService::class.java).apply {
+                action = RelayService.ACTION_DECLINE_CALL
+                putExtra(CallActivity.EXTRA_PEER_ID, wirePeerId)
+                putExtra(CallActivity.EXTRA_CONV_KEY, convKey)
+                putExtra(CallActivity.EXTRA_CALL_ID, callId)
+                putExtra(CallActivity.EXTRA_IS_VIDEO, isVideo)
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        runCatching {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            @Suppress("DEPRECATION")
+            val screenWake = pm?.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                "AMAirSms::FcmCallScreenWake"
+            )
+            screenWake?.setReferenceCounted(false)
+            screenWake?.acquire(8_000L)
+        }
         val label = if (isVideo) "Incoming video call" else "Incoming voice call"
-        val n = NotificationCompat.Builder(this, "airhybrid_calls_v2")
+        val builder = NotificationCompat.Builder(this, "airhybrid_calls_v2")
             .setSmallIcon(R.drawable.ic_call)
-            .setContentTitle(peerName)
+            .setContentTitle(displayCaller)
             .setContentText(label)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_MAX)
@@ -508,8 +568,29 @@ class AmAirFcmService : FirebaseMessagingService() {
             .setTimeoutAfter(60_000L)
             .setContentIntent(fullScreenPi)
             .setFullScreenIntent(fullScreenPi, true)
+
+        val callerPerson = Person.Builder()
+            .setName(displayCaller)
+            .setImportant(true)
             .build()
-        (getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.notify(2001, n)
+        val callStyleApplied = runCatching {
+            builder.setStyle(
+                NotificationCompat.CallStyle.forIncomingCall(callerPerson, declinePi, acceptPi)
+            )
+            true
+        }.getOrDefault(false)
+        if (!callStyleApplied) {
+            builder
+                .addAction(R.drawable.ic_call_end, "Decline", declinePi)
+                .addAction(R.drawable.ic_call, "Answer", acceptPi)
+        }
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        runCatching { nm?.notify(2001, builder.build()) }
+        val canFullScreen = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
+            (nm?.canUseFullScreenIntent() ?: true)
+        if (canFullScreen) {
+            runCatching { startActivity(callIntent) }
+        }
     }
 
     private fun allowsMessageRequest(store: AppStore, convKey: String): Boolean =

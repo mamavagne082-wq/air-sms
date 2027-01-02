@@ -102,14 +102,19 @@ class CallActivity : AppCompatActivity() {
     private var timeoutJob: Job? = null
     private var statsLogJob: Job? = null
     private var iceDisconnectedJob: Job? = null
+    private var iceCheckingWatchdogJob: Job? = null
     private var networkEventsJob: Job? = null
 
     private val isEnding = AtomicBoolean(false)
     private val webrtcStarted = AtomicBoolean(false)
     private val audioActivated = AtomicBoolean(false)
     private val remoteAnswered = AtomicBoolean(false)
+    private val forceRelayMode = AtomicBoolean(false)
+    private val awaitingRestartAnswer = AtomicBoolean(false)
     private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val webrtcExecutor = Executors.newSingleThreadExecutor()
+
+    private var activeIceServers: List<PeerConnection.IceServer> = emptyList()
 
     private lateinit var peerId: String
     private lateinit var convKey: String
@@ -377,14 +382,24 @@ class CallActivity : AppCompatActivity() {
                             remoteRingingAcked = true
                             routeBadgeLabel = routeLabelFor(event.route)
                             updateRouteDiagnostic()
-                            if (!callConnected) setCallStatusText("Ringing…")
+                            if (!callConnected && !remoteAnswered.get() && !remoteDescriptionSet &&
+                                !hasAnswered && iceDiagLabel != "ICE: Checking" && iceDiagLabel != "ICE: Connecting"
+                            ) {
+                                setCallStatusText("Ringing…")
+                            }
                         }
                         is RelayService.CallEvent.Accepted -> {
                             if (!matchesThisCall(svc, event.convKey, event.callId)) return@collect
                             lastRemoteActivityMs = System.currentTimeMillis()
                             remoteRingingAcked = true
                             routeBadgeLabel = routeLabelFor(event.route)
-                            iceDiagLabel = if (callConnected) iceDiagLabel else "ICE: Connecting"
+                            if (!callConnected && iceDiagLabel in setOf(
+                                    "ICE: Initializing", "ICE: Starting", "ICE: Gathering",
+                                    "ICE: Ready", "ICE: Offer Sent", "ICE: Awaiting Offer"
+                                )
+                            ) {
+                                iceDiagLabel = "ICE: Connecting"
+                            }
                             if (!callConnected) setCallStatusText("Connecting…")
                             updateRouteDiagnostic()
                             activateWebRtcAudioPath()
@@ -421,6 +436,9 @@ class CallActivity : AppCompatActivity() {
         when (action) {
             "CALL_OFFER", "invite", "CALL_INVITE" -> {
                 val sdpText = obj.optString("sdp")
+                val isRestart = obj.optBoolean("iceRestart", false)
+                val wantsRelay = obj.optBoolean("forceRelay", false)
+                if (wantsRelay) forceRelayMode.set(true)
                 val videoWanted = obj.optBoolean("video", isVideoEnabled) || sdpText.contains("m=video")
                 if (videoWanted && !isVideoEnabled) {
                     isVideoEnabled = true
@@ -431,7 +449,7 @@ class CallActivity : AppCompatActivity() {
                 if (sdpText.isNotEmpty() && isIncoming) {
                     intentOfferSdp = sdpText
                     if (webrtcStarted.get() && peerConnection != null) {
-                        applyRemoteOfferAndSendAnswer(svc, sdpText)
+                        applyRemoteOfferAndSendAnswer(svc, sdpText, isRestart = isRestart, forceRelay = wantsRelay)
                     } else {
                         pendingRemoteOfferSdp = sdpText
                     }
@@ -446,17 +464,18 @@ class CallActivity : AppCompatActivity() {
             }
             "CALL_ANSWER", "CALL_ACCEPT", "accept" -> {
                 val sdpText = obj.optString("sdp")
+                val wantsRelay = obj.optBoolean("forceRelay", false)
+                if (wantsRelay) forceRelayMode.set(true)
                 if (!isIncoming) {
                     remoteRingingAcked = true
                     if (sdpText.isNotEmpty() || action == "CALL_ANSWER") {
                         remoteAnswered.set(true)
-                        offerRetryJob?.cancel()
                     }
                     if (!callConnected) setCallStatusText("Connecting…")
                 }
                 activateWebRtcAudioPath()
                 if (sdpText.isNotEmpty() && !isIncoming) {
-                    applyRemoteAnswer(sdpText)
+                    applyRemoteAnswer(sdpText, forceRelay = wantsRelay)
                 } else if (!isIncoming && !callConnected) {
                     // Notification "Answer" action arrived before receiver parsed offer SDP; re-emit offer immediately
                     localOfferJsonCached?.let { cachedOffer ->
@@ -474,7 +493,8 @@ class CallActivity : AppCompatActivity() {
             }
             "CALL_RESTART_REQ" -> {
                 if (!isIncoming) {
-                    triggerIceRestartRecovery(svc, peerId)
+                    val wantsRelay = obj.optBoolean("forceRelay", true)
+                    triggerIceRestartRecovery(svc, peerId, forceRelay = wantsRelay)
                 }
             }
         }
@@ -486,9 +506,10 @@ class CallActivity : AppCompatActivity() {
             context = this,
             callId = callId,
             isCaller = !isIncoming,
-            onRemoteSdp = { type, sdp, seq, video ->
+            onRemoteSdp = { type, sdp, seq, video, forceRelay ->
                 if (isEnding.get()) return@listenFirestoreCallSession
                 lastRemoteActivityMs = System.currentTimeMillis()
+                if (forceRelay) forceRelayMode.set(true)
                 if (type == "OFFER" && isIncoming) {
                     if (remoteOfferAppliedSeq.getAndSet(seq) == seq && sdp == lastAppliedOfferSdp) {
                         return@listenFirestoreCallSession
@@ -501,20 +522,20 @@ class CallActivity : AppCompatActivity() {
                             if (!isEnding.get()) updateCallUiMode()
                         }
                     }
+                    val isRestartOffer = lastAppliedOfferSdp.isNotEmpty() && sdp != lastAppliedOfferSdp
                     if (webrtcStarted.get() && peerConnection != null) {
-                        applyRemoteOfferAndSendAnswer(svc, sdp)
+                        applyRemoteOfferAndSendAnswer(svc, sdp, isRestart = isRestartOffer, forceRelay = forceRelay)
                     } else {
                         pendingRemoteOfferSdp = sdp
                     }
                 } else if (type == "ANSWER" && !isIncoming) {
                     remoteRingingAcked = true
                     remoteAnswered.set(true)
-                    offerRetryJob?.cancel()
                     runOnUiThread {
                         if (!callConnected) setCallStatusText("Connecting…")
                         activateWebRtcAudioPath()
                     }
-                    applyRemoteAnswer(sdp)
+                    applyRemoteAnswer(sdp, forceRelay = forceRelay)
                 }
             },
             onRemoteStatus = { status ->
@@ -528,7 +549,7 @@ class CallActivity : AppCompatActivity() {
                             updateRouteDiagnostic()
                         }
                     }
-                    "ended", "rejected" -> {
+                    "ended", "declined", "rejected" -> {
                         endCall(sendRemoteSignal = false, toast = "Call ended")
                     }
                 }
@@ -536,6 +557,11 @@ class CallActivity : AppCompatActivity() {
             onRemoteCandidate = { sdpMid, sdpMLineIndex, candidate ->
                 if (!isEnding.get()) {
                     addOrQueueRemoteIceCandidate(IceCandidate(sdpMid, sdpMLineIndex, candidate))
+                }
+            },
+            onRemoteRestartRequest = { forceRelay ->
+                if (!isEnding.get() && !isIncoming) {
+                    triggerIceRestartRecovery(svc, peerId, forceRelay = forceRelay)
                 }
             }
         )
@@ -579,8 +605,9 @@ class CallActivity : AppCompatActivity() {
         if (isIncoming) {
             mediaEngine.stopRingbackTone()
             svc.stopIncomingCallAlert()
-            configureCommunicationAudioFocus()
         }
+        // Always initialize MODE_IN_COMMUNICATION audio focus on call start & answer
+        configureCommunicationAudioFocus()
 
         PeerConnectionFactory.initialize(
             PeerConnectionFactory.InitializationOptions.builder(applicationContext)
@@ -657,17 +684,12 @@ class CallActivity : AppCompatActivity() {
             .createPeerConnectionFactory()
         peerConnectionFactory = factory
 
-        val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
-            iceTransportsType = PeerConnection.IceTransportsType.ALL
-            bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
-            rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
-            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_ONCE
-            iceCandidatePoolSize = 4
-            audioJitterBufferMaxPackets = 25
-            audioJitterBufferFastAccelerate = true
-            enableDscp = true
-            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
-        }
+        activeIceServers = iceServers
+        val initialRelayOnly = forceRelayMode.get()
+        val rtcConfig = buildRtcConfig(
+            if (initialRelayOnly) CloudflareTurnProvider.relayOnlyIceServers(iceServers) else iceServers,
+            relayOnly = initialRelayOnly
+        )
 
         val pc = factory.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
             override fun onSignalingChange(state: PeerConnection.SignalingState?) {}
@@ -675,13 +697,16 @@ class CallActivity : AppCompatActivity() {
             override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
                 when (state) {
                     PeerConnection.IceConnectionState.CHECKING -> {
-                        iceDiagLabel = "ICE: Checking"
+                        iceDiagLabel = if (forceRelayMode.get()) "ICE: TURN Relay Checking" else "ICE: Checking"
                         runOnUiThread { updateRouteDiagnostic() }
+                        startIceCheckingWatchdog(svc, peerId)
                     }
                     PeerConnection.IceConnectionState.CONNECTED,
                     PeerConnection.IceConnectionState.COMPLETED -> {
                         iceDisconnectedJob?.cancel()
                         iceDisconnectedJob = null
+                        iceCheckingWatchdogJob?.cancel()
+                        iceCheckingWatchdogJob = null
                         lastRemoteActivityMs = System.currentTimeMillis()
                         iceDiagLabel = "ICE: Connected"
                         runCatching {
@@ -715,21 +740,21 @@ class CallActivity : AppCompatActivity() {
                         runOnUiThread { updateRouteDiagnostic() }
                         iceDisconnectedJob?.cancel()
                         iceDisconnectedJob = lifecycleScope.launch {
-                            delay(4_500L)
+                            delay(4_000L)
                             if (!isEnding.get() &&
                                 peerConnection?.iceConnectionState() == PeerConnection.IceConnectionState.DISCONNECTED
                             ) {
-                                triggerIceRestartRecovery(svc, peerId)
+                                triggerIceRestartRecovery(svc, peerId, forceRelay = true)
                             }
                         }
                     }
                     PeerConnection.IceConnectionState.FAILED -> {
-                        iceDiagLabel = "ICE: Failed (Restarting)"
+                        iceDiagLabel = "ICE: Failed (TURN Relay)"
                         runOnUiThread { updateRouteDiagnostic() }
                         iceDisconnectedJob?.cancel()
                         iceDisconnectedJob = null
                         if (!isEnding.get()) {
-                            triggerIceRestartRecovery(svc, peerId)
+                            triggerIceRestartRecovery(svc, peerId, forceRelay = true)
                         }
                     }
                     else -> Unit
@@ -862,11 +887,71 @@ class CallActivity : AppCompatActivity() {
         }
 
         if (!isIncoming) {
-            createAndSendOfferLocked(svc, pc, iceRestart = false)
+            createAndSendOfferLocked(svc, pc, iceRestart = false, forceRelay = forceRelayMode.get())
         } else {
             // Read any offer SDP & ICE candidates that arrived before CallActivity opened
             val bufferedOfferJson = svc.peekPendingOfferSignal(callId)
-            val bufferedCandidates = svc.consumePendingIceCandidates(callId)
+            ingestServiceBufferedIceCandidatesLocked(svc)
+            val offerObj = bufferedOfferJson?.let { runCatching { JSONObject(it) }.getOrNull() }
+            if (offerObj?.optBoolean("forceRelay", false) == true) {
+                applyRelayOnlyConfigurationLocked(pc)
+            }
+            val offerSdp = pendingRemoteOfferSdp?.takeIf { it.isNotBlank() }
+                ?: intentOfferSdp.takeIf { it.isNotBlank() }
+                ?: offerObj?.optString("sdp").orEmpty()
+            pendingRemoteOfferSdp = null
+            if (offerSdp.isNotEmpty()) {
+                setRemoteOfferAndAnswerLocked(
+                    svc,
+                    pc,
+                    offerSdp,
+                    isRestart = false,
+                    forceRelay = forceRelayMode.get()
+                )
+            } else {
+                iceDiagLabel = "ICE: Awaiting Offer"
+                runOnUiThread { updateRouteDiagnostic() }
+                startOfferRecoveryPoll(svc)
+            }
+        }
+    }
+
+    private fun buildRtcConfig(
+        servers: List<PeerConnection.IceServer>,
+        relayOnly: Boolean
+    ): PeerConnection.RTCConfiguration = PeerConnection.RTCConfiguration(servers).apply {
+        iceTransportsType = if (relayOnly) {
+            PeerConnection.IceTransportsType.RELAY
+        } else {
+            PeerConnection.IceTransportsType.ALL
+        }
+        bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
+        rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
+        continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+        iceCandidatePoolSize = 4
+        audioJitterBufferMaxPackets = 25
+        audioJitterBufferFastAccelerate = true
+        enableDscp = true
+        sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+    }
+
+    private fun applyRelayOnlyConfigurationLocked(pc: PeerConnection) {
+        val newlyForced = forceRelayMode.compareAndSet(false, true)
+        val relayServers = CloudflareTurnProvider.relayOnlyIceServers(activeIceServers)
+        runCatching { pc.setConfiguration(buildRtcConfig(relayServers, relayOnly = true)) }
+        if (newlyForced || !turnStatusLabel.contains("Relay", true)) {
+            turnStatusLabel = "TURN: Relay (TCP/TLS)"
+            if (!callConnected && !iceDiagLabel.startsWith("ICE: Connected")) {
+                iceDiagLabel = "ICE: TURN Relay"
+            }
+            runOnUiThread { updateRouteDiagnostic() }
+        }
+    }
+
+    private fun ingestServiceBufferedIceCandidatesLocked(svc: RelayService?) {
+        val bufferedCandidates = svc?.consumePendingIceCandidates(callId).orEmpty()
+        if (bufferedCandidates.isEmpty()) return
+        synchronized(pendingOfferLock) {
             bufferedCandidates.forEach { candJson ->
                 val obj = runCatching { JSONObject(candJson) }.getOrNull() ?: return@forEach
                 val candStr = obj.optString("candidate")
@@ -874,25 +959,10 @@ class CallActivity : AppCompatActivity() {
                     val mid = obj.optString("sdpMid")
                     val idx = obj.optInt("sdpMLineIndex", 0)
                     val dedupKey = "$mid|$idx|$candStr"
-                    if (seenRemoteIceKeys.add(dedupKey)) {
-                        synchronized(pendingOfferLock) {
-                            pendingRemoteIceCandidates.add(IceCandidate(mid, idx, candStr))
-                        }
+                    if (seenRemoteIceKeys.add(dedupKey) && pendingRemoteIceCandidates.size < 96) {
+                        pendingRemoteIceCandidates.add(IceCandidate(mid, idx, candStr))
                     }
                 }
-            }
-            val offerSdp = pendingRemoteOfferSdp?.takeIf { it.isNotBlank() }
-                ?: intentOfferSdp.takeIf { it.isNotBlank() }
-                ?: bufferedOfferJson?.let {
-                    runCatching { JSONObject(it).optString("sdp") }.getOrNull().orEmpty()
-                }.orEmpty()
-            pendingRemoteOfferSdp = null
-            if (offerSdp.isNotEmpty()) {
-                setRemoteOfferAndAnswerLocked(svc, pc, offerSdp)
-            } else {
-                iceDiagLabel = "ICE: Awaiting Offer"
-                runOnUiThread { updateRouteDiagnostic() }
-                startOfferRecoveryPoll(svc)
             }
         }
     }
@@ -978,8 +1048,16 @@ class CallActivity : AppCompatActivity() {
         }
     }
 
-    private fun createAndSendOfferLocked(svc: RelayService, pc: PeerConnection, iceRestart: Boolean) {
+    private fun createAndSendOfferLocked(
+        svc: RelayService,
+        pc: PeerConnection,
+        iceRestart: Boolean,
+        forceRelay: Boolean = forceRelayMode.get()
+    ) {
         if (isEnding.get()) return
+        if (forceRelay) {
+            applyRelayOnlyConfigurationLocked(pc)
+        }
         val constraints = MediaConstraints().apply {
             mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
             mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", if (isVideoEnabled) "true" else "false"))
@@ -1000,8 +1078,9 @@ class CallActivity : AppCompatActivity() {
                             override fun onSetSuccess() {
                                 if (isEnding.get()) return
                                 localOfferCreated.set(true)
+                                if (iceRestart) awaitingRestartAnswer.set(true)
                                 if (!callConnected && !iceDiagLabel.startsWith("ICE: Connected")) {
-                                    iceDiagLabel = "ICE: Offer Sent"
+                                    iceDiagLabel = if (forceRelay) "ICE: Relay Offer Sent" else "ICE: Offer Sent"
                                     runOnUiThread { updateRouteDiagnostic() }
                                 }
                                 val json = JSONObject().apply {
@@ -1011,10 +1090,11 @@ class CallActivity : AppCompatActivity() {
                                     put("video", isVideoEnabled)
                                     put("sdp", chosen.description)
                                     put("iceRestart", iceRestart)
+                                    put("forceRelay", forceRelay)
                                     put("ts", System.currentTimeMillis())
                                 }.toString()
                                 localOfferJsonCached = json
-                                Log.d(TAG, "SENDING_OFFER callId=$callId conv=$convKey iceRestart=$iceRestart")
+                                Log.d(TAG, "SENDING_OFFER callId=$callId conv=$convKey iceRestart=$iceRestart forceRelay=$forceRelay")
                                 cleanupScope.launch {
                                     svc.sendCallSignalAllTransports(convKey, json)
                                 }
@@ -1026,12 +1106,13 @@ class CallActivity : AppCompatActivity() {
                                     calleeKey = convKey,
                                     isVideo = isVideoEnabled,
                                     offerSdp = chosen.description,
-                                    iceRestart = iceRestart
+                                    iceRestart = iceRestart,
+                                    forceRelay = forceRelay
                                 )
                                 val earlyAns = pendingRemoteAnswerSdp
                                 if (!earlyAns.isNullOrBlank()) {
                                     pendingRemoteAnswerSdp = null
-                                    applyRemoteAnswer(earlyAns)
+                                    applyRemoteAnswer(earlyAns, forceRelay = forceRelay)
                                 }
                             }
 
@@ -1060,17 +1141,36 @@ class CallActivity : AppCompatActivity() {
         }, constraints)
     }
 
-    private fun applyRemoteOfferAndSendAnswer(svc: RelayService, sdpText: String) {
+    private fun applyRemoteOfferAndSendAnswer(
+        svc: RelayService,
+        sdpText: String,
+        isRestart: Boolean = false,
+        forceRelay: Boolean = forceRelayMode.get()
+    ) {
         webrtcExecutor.execute {
             val pc = peerConnection ?: return@execute
             if (isEnding.get()) return@execute
-            setRemoteOfferAndAnswerLocked(svc, pc, sdpText)
+            setRemoteOfferAndAnswerLocked(svc, pc, sdpText, isRestart = isRestart, forceRelay = forceRelay)
         }
     }
 
-    private fun setRemoteOfferAndAnswerLocked(svc: RelayService, pc: PeerConnection, rawOfferSdp: String) {
+    private fun setRemoteOfferAndAnswerLocked(
+        svc: RelayService,
+        pc: PeerConnection,
+        rawOfferSdp: String,
+        isRestart: Boolean,
+        forceRelay: Boolean
+    ) {
         if (isEnding.get() || rawOfferSdp.isBlank()) return
+        val allowRestart = isRestart || (lastAppliedOfferSdp.isNotEmpty() && rawOfferSdp != lastAppliedOfferSdp)
+        if (pc.remoteDescription != null && !allowRestart) {
+            // Guard against duplicate setRemoteDescription() calls on initial offer
+            return
+        }
         if (rawOfferSdp == lastAppliedOfferSdp && remoteDescriptionSet) return
+        if (forceRelay) {
+            applyRelayOnlyConfigurationLocked(pc)
+        }
         val remoteHasVideo = rawOfferSdp.contains("m=video")
         if (remoteHasVideo) {
             isVideoEnabled = true
@@ -1092,6 +1192,7 @@ class CallActivity : AppCompatActivity() {
                     svc.clearPendingOfferSignal(callId)
                     webrtcExecutor.execute {
                         if (isEnding.get()) return@execute
+                        ingestServiceBufferedIceCandidatesLocked(svc)
                         synchronized(pendingOfferLock) {
                             remoteDescriptionSet = true
                             drainQueuedRemoteCandidatesLocked(pc)
@@ -1118,7 +1219,7 @@ class CallActivity : AppCompatActivity() {
                                             override fun onSetSuccess() {
                                                 if (isEnding.get()) return
                                                 if (!callConnected && !iceDiagLabel.startsWith("ICE: Connected")) {
-                                                    iceDiagLabel = "ICE: Answer Sent"
+                                                    iceDiagLabel = if (forceRelayMode.get()) "ICE: Relay Answer" else "ICE: Checking"
                                                     runOnUiThread { updateRouteDiagnostic() }
                                                 }
                                                 val ansJson = JSONObject().apply {
@@ -1127,6 +1228,7 @@ class CallActivity : AppCompatActivity() {
                                                     put("convKey", convKey)
                                                     put("video", isVideoEnabled)
                                                     put("sdp", chosenAns.description)
+                                                    put("forceRelay", forceRelayMode.get())
                                                     put("ts", System.currentTimeMillis())
                                                 }.toString()
                                                 cleanupScope.launch {
@@ -1138,7 +1240,10 @@ class CallActivity : AppCompatActivity() {
                                                     isVideo = isVideoEnabled,
                                                     answerSdp = chosenAns.description
                                                 )
-                                                runOnUiThread { activateWebRtcAudioPath() }
+                                                runOnUiThread {
+                                                    activateWebRtcAudioPath()
+                                                    startIceCheckingWatchdog(svc, peerId)
+                                                }
                                             }
 
                                             override fun onSetFailure(err: String?) {
@@ -1184,24 +1289,33 @@ class CallActivity : AppCompatActivity() {
         applyOfferSdp(tunedOffer, true)
     }
 
-    private fun applyRemoteAnswer(rawAnswerSdp: String) {
+    private fun applyRemoteAnswer(rawAnswerSdp: String, forceRelay: Boolean = false) {
         if (rawAnswerSdp.isBlank() || isEnding.get()) return
         webrtcExecutor.execute {
             if (isEnding.get()) return@execute
-            if (rawAnswerSdp == lastAppliedAnswerSdp && remoteDescriptionSet) return@execute
+            if (rawAnswerSdp == lastAppliedAnswerSdp && remoteDescriptionSet && !awaitingRestartAnswer.get()) {
+                return@execute
+            }
             val pc = peerConnection
             if (pc == null || !localOfferCreated.get()) {
                 pendingRemoteAnswerSdp = rawAnswerSdp
+                return@execute
+            }
+            if (pc.remoteDescription != null && !awaitingRestartAnswer.get()) {
+                // Guard against duplicate setRemoteDescription() once remote answer is already set
                 return@execute
             }
             val state = pc.signalingState()
             if (state != PeerConnection.SignalingState.HAVE_LOCAL_OFFER &&
                 state != PeerConnection.SignalingState.HAVE_REMOTE_PRANSWER
             ) {
-                if (!remoteDescriptionSet) {
+                if (pc.remoteDescription == null || awaitingRestartAnswer.get()) {
                     pendingRemoteAnswerSdp = rawAnswerSdp
                 }
                 return@execute
+            }
+            if (forceRelay) {
+                applyRelayOnlyConfigurationLocked(pc)
             }
             val rawAns = SessionDescription(SessionDescription.Type.ANSWER, rawAnswerSdp)
             val tunedAnswer = SessionDescription(SessionDescription.Type.ANSWER, tuneOpusSdp(rawAnswerSdp))
@@ -1210,14 +1324,21 @@ class CallActivity : AppCompatActivity() {
                 pc.setRemoteDescription(object : SdpObserver {
                     override fun onSetSuccess() {
                         lastAppliedAnswerSdp = rawAnswerSdp
+                        awaitingRestartAnswer.set(false)
                         answerPollJob?.cancel()
+                        offerRetryJob?.cancel()
                         webrtcExecutor.execute {
                             if (isEnding.get()) return@execute
+                            ingestServiceBufferedIceCandidatesLocked(relayService)
                             synchronized(pendingOfferLock) {
                                 remoteDescriptionSet = true
                                 drainQueuedRemoteCandidatesLocked(pc)
                             }
-                            runOnUiThread { activateWebRtcAudioPath() }
+                            val svc = relayService
+                            runOnUiThread {
+                                activateWebRtcAudioPath()
+                                if (svc != null) startIceCheckingWatchdog(svc, peerId)
+                            }
                         }
                     }
 
@@ -1291,7 +1412,37 @@ class CallActivity : AppCompatActivity() {
         }
     }
 
-    private fun triggerIceRestartRecovery(svc: RelayService, targetWireId: String) {
+    private fun startIceCheckingWatchdog(svc: RelayService, targetWireId: String) {
+        if (callConnected || isEnding.get()) return
+        if (iceCheckingWatchdogJob?.isActive == true) return
+        iceCheckingWatchdogJob = lifecycleScope.launch {
+            delay(4_000L)
+            if (callConnected || isEnding.get()) return@launch
+            val st = peerConnection?.iceConnectionState()
+            if (st != PeerConnection.IceConnectionState.CONNECTED &&
+                st != PeerConnection.IceConnectionState.COMPLETED
+            ) {
+                Log.w(TAG, "ICE stuck in $st >4s — forcing Cloudflare TURN RELAY + restartIce")
+                triggerIceRestartRecovery(svc, targetWireId, forceRelay = true)
+            }
+            delay(4_500L)
+            if (!callConnected && !isEnding.get()) {
+                val st2 = peerConnection?.iceConnectionState()
+                if (st2 != PeerConnection.IceConnectionState.CONNECTED &&
+                    st2 != PeerConnection.IceConnectionState.COMPLETED
+                ) {
+                    Log.w(TAG, "ICE still in $st2 >8.5s — retrying RELAY ICE restart")
+                    triggerIceRestartRecovery(svc, targetWireId, forceRelay = true)
+                }
+            }
+        }
+    }
+
+    private fun triggerIceRestartRecovery(
+        svc: RelayService,
+        targetWireId: String,
+        forceRelay: Boolean = forceRelayMode.get()
+    ) {
         if (isEnding.get() || !webrtcStarted.get()) return
         val now = System.currentTimeMillis()
         if (now - lastRecoveryAtMs < 3_500L) return
@@ -1300,17 +1451,26 @@ class CallActivity : AppCompatActivity() {
         webrtcExecutor.execute {
             val pc = peerConnection ?: return@execute
             if (isEnding.get()) return@execute
+            if (forceRelay) {
+                applyRelayOnlyConfigurationLocked(pc)
+            }
             runCatching { pc.restartIce() }
             if (!isIncoming) {
-                createAndSendOfferLocked(svc, pc, iceRestart = true)
+                createAndSendOfferLocked(svc, pc, iceRestart = true, forceRelay = forceRelay || forceRelayMode.get())
             } else {
                 val reqJson = JSONObject().apply {
                     put("action", "CALL_RESTART_REQ")
                     put("callId", callId)
                     put("convKey", convKey)
+                    put("forceRelay", forceRelay || forceRelayMode.get())
                     put("ts", System.currentTimeMillis())
                 }.toString()
-                cleanupScope.launch { svc.sendCallSignalAllTransports(targetWireId, reqJson) }
+                cleanupScope.launch { svc.sendCallSignalAllTransports(convKey, reqJson) }
+                FirebaseSyncManager.publishFirestoreCallRestartRequest(
+                    context = this@CallActivity,
+                    callId = callId,
+                    forceRelay = forceRelay || forceRelayMode.get()
+                )
             }
         }
     }
@@ -1444,12 +1604,16 @@ class CallActivity : AppCompatActivity() {
                 }
                 val doc = FirebaseSyncManager.fetchFirestoreCallDoc(this@CallActivity, callId)
                 if (doc != null) {
-                    if (doc.status.equals("ended", true) || doc.status.equals("rejected", true)) {
+                    if (doc.status.equals("ended", true) ||
+                        doc.status.equals("declined", true) ||
+                        doc.status.equals("rejected", true)
+                    ) {
                         endCall(sendRemoteSignal = false, toast = "Call ended")
                         return@launch
                     }
                     if (doc.offerSdp.isNotBlank()) {
                         intentOfferSdp = doc.offerSdp
+                        if (doc.forceRelay) forceRelayMode.set(true)
                         if (doc.video && !isVideoEnabled) {
                             isVideoEnabled = true
                             runOnUiThread { if (!isEnding.get()) updateCallUiMode() }
@@ -1458,7 +1622,12 @@ class CallActivity : AppCompatActivity() {
                             .forEach { (mid, idx, cand) ->
                                 addOrQueueRemoteIceCandidate(IceCandidate(mid, idx, cand))
                             }
-                        applyRemoteOfferAndSendAnswer(svc, doc.offerSdp)
+                        applyRemoteOfferAndSendAnswer(
+                            svc,
+                            doc.offerSdp,
+                            isRestart = false,
+                            forceRelay = doc.forceRelay
+                        )
                         return@launch
                     }
                 }
@@ -1470,18 +1639,25 @@ class CallActivity : AppCompatActivity() {
     private fun startOutgoingOfferRetryLoop(svc: RelayService) {
         offerRetryJob?.cancel()
         offerRetryJob = lifecycleScope.launch {
-            repeat(14) { step ->
+            repeat(18) { step ->
                 delay(1200L)
-                if (remoteAnswered.get() || remoteDescriptionSet || callConnected || isEnding.get()) return@launch
-                val cached = localOfferJsonCached
-                if (!cached.isNullOrBlank()) {
-                    Log.d(TAG, "RETRY_OFFER step=$step callId=$callId conv=$convKey")
-                    svc.sendCallSignalAllTransports(convKey, cached)
+                if ((remoteDescriptionSet && !awaitingRestartAnswer.get()) || callConnected || isEnding.get()) {
+                    return@launch
+                }
+                if (!remoteAnswered.get()) {
+                    val cached = localOfferJsonCached
+                    if (!cached.isNullOrBlank()) {
+                        Log.d(TAG, "RETRY_OFFER step=$step callId=$callId conv=$convKey")
+                        svc.sendCallSignalAllTransports(convKey, cached)
+                    }
                 }
                 // Direct server poll fallback ensures cellular NAT / delayed snapshot still catches Answer + ICE
                 val doc = FirebaseSyncManager.fetchFirestoreCallDoc(this@CallActivity, callId)
                 if (doc != null) {
-                    if (doc.status.equals("rejected", true) || doc.status.equals("ended", true)) {
+                    if (doc.status.equals("declined", true) ||
+                        doc.status.equals("rejected", true) ||
+                        doc.status.equals("ended", true)
+                    ) {
                         endCall(sendRemoteSignal = false, toast = "Call ended")
                         return@launch
                     }
@@ -1498,8 +1674,7 @@ class CallActivity : AppCompatActivity() {
                             .forEach { (mid, idx, cand) ->
                                 addOrQueueRemoteIceCandidate(IceCandidate(mid, idx, cand))
                             }
-                        applyRemoteAnswer(doc.answerSdp)
-                        return@launch
+                        applyRemoteAnswer(doc.answerSdp, forceRelay = doc.forceRelay)
                     }
                 }
             }
@@ -1774,7 +1949,8 @@ class CallActivity : AppCompatActivity() {
         val svc = relayService
         val action = if (isIncoming && !hasAnswered) "CALL_REJECT" else "CALL_END"
         if (sendRemoteSignal) {
-            FirebaseSyncManager.cleanupFirestoreCall(applicationContext, callId)
+            val fsStatus = if (isIncoming && !hasAnswered) "declined" else "ended"
+            FirebaseSyncManager.cleanupFirestoreCall(applicationContext, callId, fsStatus)
         }
         if (svc != null) {
             svc.endCallFromUi(convKey, action, isVideoEnabled, callId, sendRemoteSignal)
@@ -1839,6 +2015,7 @@ class CallActivity : AppCompatActivity() {
         timerJob?.cancel()
         statsLogJob?.cancel()
         iceDisconnectedJob?.cancel()
+        iceCheckingWatchdogJob?.cancel()
         callEventsJob?.cancel()
         networkEventsJob?.cancel()
         offerRetryJob = null
@@ -1849,6 +2026,7 @@ class CallActivity : AppCompatActivity() {
         timerJob = null
         statsLogJob = null
         iceDisconnectedJob = null
+        iceCheckingWatchdogJob = null
         callEventsJob = null
         networkEventsJob = null
         firestoreCallSub?.cancel()
@@ -1937,6 +2115,7 @@ class CallActivity : AppCompatActivity() {
         if (renderersInitialized || isEnding.get()) return
         runCatching {
             svrRemoteVideo.init(localEgl.eglBaseContext, null)
+            svrRemoteVideo.setZOrderMediaOverlay(false)
             svrRemoteVideo.setEnableHardwareScaler(true)
             svrRemoteVideo.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
             svrRemoteVideo.setMirror(false)
@@ -2237,19 +2416,26 @@ class CallActivity : AppCompatActivity() {
         callConnected = true
         lastRemoteActivityMs = System.currentTimeMillis()
         offerRetryJob?.cancel()
+        iceCheckingWatchdogJob?.cancel()
+        iceCheckingWatchdogJob = null
         activateWebRtcAudioPath()
         relayService?.setActiveCall(
             RelayService.ActiveCallState(peerId, peerName, isVideoEnabled, isIncoming, connected = true, callId = callId)
         )
         tvRouteHintVideo.visibility = View.GONE
+        if (isVideoEnabled) {
+            layoutAudioBackdrop.visibility = View.GONE
+            svrRemoteVideo.visibility = View.VISIBLE
+        }
         updateVideoRenderSinks()
         updateCallUiMode()
+        setCallStatusText("Connected (00:00)")
         callStartMs = System.currentTimeMillis()
         timerJob?.cancel()
         timerJob = lifecycleScope.launch {
             while (isActive && !isEnding.get()) {
                 val sec = ((System.currentTimeMillis() - callStartMs) / 1000L).toInt()
-                setCallStatusText(String.format(Locale.US, "%02d:%02d", sec / 60, sec % 60))
+                setCallStatusText(String.format(Locale.US, "Connected (%02d:%02d)", sec / 60, sec % 60))
                 delay(1000)
             }
         }

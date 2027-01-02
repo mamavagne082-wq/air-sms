@@ -1,14 +1,18 @@
 # AM Air sms — Global Messaging, Community & WebRTC Calling 🚀
 
-[![Latest Release](https://img.shields.io/badge/Latest%20Release-v4.12.0-25D366?style=for-the-badge)](https://github.com/mamavagne082-wq/air-sms/releases/latest)
+[![Latest Release](https://img.shields.io/badge/Latest%20Release-v4.13.0-25D366?style=for-the-badge)](https://github.com/mamavagne082-wq/air-sms/releases/latest)
 [![Platform](https://img.shields.io/badge/Android-7.0%2B%20(API%2024%E2%80%9334)-1877F2?style=for-the-badge)](https://github.com/mamavagne082-wq/air-sms/releases/latest)
 
 **AM Air sms** একটি WhatsApp / Messenger / Telegram / Discord-হাইব্রিড প্রাইভেসি-ফার্স্ট মেসেজিং, কমিউনিটি ও কলিং অ্যাপ। এটি **Firebase (Firestore + Auth + FCM) + MQTT-over-WSS + Cloudflare Realtime TURN** এবং Bluetooth-মুক্ত **Wi-Fi Direct / NSD MeshRelayManager (Offline-to-Online Bridge)**-এর মাধ্যমে **Android 7.0 থেকে 15** পর্যন্ত সব ফোনে দ্রুত কাজ করে।
 
 ---
 
-## ✨ মূল ফিচারসমূহ (`v4.12.0`)
+## ✨ মূল ফিচারসমূহ (`v4.13.0`)
 
+- **সর্বজনীন বাই-ডাইরেকশনাল WebRTC কলিং ও ব্যাকগ্রাউন্ড/লক-স্ক্রিন রিংগিং (`v4.13.0`):**
+  - যেকোনো ইউজার যেকোনো ইউজারকে Wi-Fi <-> Mobile Data বা Mobile Data <-> Mobile Data-তে অডিও/ভিডিও কল দিলে `CloudflareTurnProvider`-এ TCP/TLS (`443` / `5349` / `3478`) TURN রুট অগ্রাধিকার পায় এবং **`ICE: Checking`-এ ৪ সেকেন্ডের বেশি আটকে থাকলে স্বয়ংক্রিয়ভাবে `IceTransportsType.RELAY` + `restartIce()`** ট্রিগার হয়ে ১–৩ সেকেন্ডে `Connected (00:00)` অবস্থায় চলে আসে।
+  - মনোটোনিক `calls/{callId}` সিগনালিং স্ট্যাটাস (`ringing` → `accepted` → `answered` → `ended`/`declined`), `pc.remoteDescription == null` ডুপ্লিকেট গার্ড, `onSetSuccess()`-এর ভেতর ICE ক্যান্ডিডেট ফ্লাশিং এবং `MODE_IN_COMMUNICATION` অডিও ফোকাস যুক্ত হয়েছে।
+  - অ্যাপ মিনিমাইজ, বন্ধ বা ফোন লক থাকলেও **Always-On ব্যাকগ্রাউন্ড `RelayService` + `FOREGROUND_SERVICE_PHONE_CALL` + `CallStyle` হাই-প্রায়োরিটি ফুল-স্ক্রিন ওয়েকআপ (`Answer` / `Decline`)** দিয়ে সাথে সাথে স্ক্রিন জ্বলে উঠে রিং হবে।
 - **আসল Display Name ও সঠিক Avatar Initial ফিক্স (`v4.12.0`):**
   - Chats লিস্ট, Stories সারি, চ্যাট হেডার, Calls এবং Friends/Requests-এ এখন কঠোর অগ্রাধিকার মেনে নাম দেখানো হয়: **১) কাস্টম Nickname → ২) Firestore-এর আসল `displayName` → ৩) `@` ছাড়া পরিচ্ছন্ন fallback** — কখনোই প্রোফাইলের আসল নামের জায়গায় `@username` ওভাররাইট হবে না এবং যাদের নাম অসম্পূর্ণ ছিল তা পেছন থেকে স্বয়ংক্রিয়ভাবে Firestore `users/{peer}` থেকে সিঙ্ক হবে।
   - সকল গোলাকার লেটার অ্যাভাটার থেকে `@` অক্ষর বাদ দিয়ে নামের প্রথম প্রকৃত অক্ষর দেখানো হয়েছে (`DisplayNameUtils.avatarInitial`)।
@@ -37,9 +41,9 @@
 
 ---
 
-## 📥 Download Dual ABI APKs (`v4.12.0`)
+## 📥 Download Dual ABI APKs (`v4.13.0`)
 
-👉 **[ডাউনলোড করুন: AM Air sms Latest Release (v4.12.0)](https://github.com/mamavagne082-wq/air-sms/releases/latest)**
+👉 **[ডাউনলোড করুন: AM Air sms Latest Release (v4.13.0)](https://github.com/mamavagne082-wq/air-sms/releases/latest)**
 
 - **নতুন 64-bit ফোন (Android 10–15):** [`app-arm64-v8a-release.apk`](https://github.com/mamavagne082-wq/air-sms/releases/latest/download/app-arm64-v8a-release.apk)
 - **পুরোনো 32-bit ফোন (Android 7/8/9):** [`app-armeabi-v7a-release.apk`](https://github.com/mamavagne082-wq/air-sms/releases/latest/download/app-armeabi-v7a-release.apk)

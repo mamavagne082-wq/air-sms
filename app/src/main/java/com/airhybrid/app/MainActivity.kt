@@ -2032,6 +2032,9 @@ class MainActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         if (store.isSignedIn) {
+            if (store.stickyBackgroundEnabled) {
+                RelayService.start(applicationContext)
+            }
             bindRelayServiceIfNeeded()
         }
     }
@@ -4245,7 +4248,7 @@ class MainActivity : AppCompatActivity() {
             .setMessage(
                 "$desc\n\n" +
                     "• Cloud Sync & Wakeup (Firebase + FCM): Active\n" +
-                    "• Sticky Background Notification: ${if (store.stickyBackgroundEnabled) "ON" else "OFF (Default)"}\n" +
+                    "• Background Call Service: ${if (store.stickyBackgroundEnabled) "ON (Always-On Calls)" else "OFF"}\n" +
                     "• Offline Wi-Fi/LAN Mesh: ${if (offlineOn) "ON" else "OFF (Auto-prompts only when offline)"}\n" +
                     "• Nearby Wi-Fi/LAN relay nodes: $meshCount\n" +
                     "• Pending queue / Mesh buffer: $dtnCount packets\n\n" +
@@ -4294,9 +4297,9 @@ class MainActivity : AppCompatActivity() {
             orientation = android.widget.LinearLayout.VERTICAL
             setPadding(52, 24, 52, 12)
             addView(TextView(this@MainActivity).apply {
-                text = "Personal messages, friend requests, and calls alert you immediately via Firebase Cloud Messaging (FCM).\n\n" +
+                text = "Personal messages, friend requests, and calls alert you immediately even when the app is minimized or screen-locked.\n\n" +
                     "• FCM Wakeup: $fcmState\n" +
-                    "• Sticky Notification: OFF by default\n"
+                    "• Always-On Background Calls: ${if (store.stickyBackgroundEnabled) "ON" else "OFF"}\n"
                 textSize = 14f
             })
             addView(stickySwitch)
