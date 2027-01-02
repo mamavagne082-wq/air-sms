@@ -1445,7 +1445,7 @@ class AppStore private constructor(context: Context) {
     private fun emitPeers(peers: List<Peer>) {
         sharedPeersFlow.value = peers
             .filter { it.isAccepted }
-            .sortedByDescending { maxOf(it.lastMessageTime, it.lastSeen) }
+            .sortedWith(CHAT_LIST_COMPARATOR)
     }
 
     // --- Canonical Conversation Key & Alias Resolution ---
@@ -1780,7 +1780,9 @@ class AppStore private constructor(context: Context) {
     }
 
     @Synchronized
-    fun getPeers(): List<Peer> = readPeerArray(KEY_PEERS).filter { it.isAccepted }
+    fun getPeers(): List<Peer> = readPeerArray(KEY_PEERS)
+        .filter { it.isAccepted }
+        .sortedWith(CHAT_LIST_COMPARATOR)
 
     @Synchronized
     fun getKnownPeers(): List<Peer> = readPeerArray(KEY_KNOWN_PEERS)
@@ -2276,6 +2278,7 @@ class AppStore private constructor(context: Context) {
                             if (obj.optBoolean("lastDeliv", false)) MessageStatus.DELIVERED else MessageStatus.SENT
                         ),
                         isFavorite = obj.optBoolean("fav", false),
+                        isPinned = obj.optBoolean("pinned", false),
                         isGroup = obj.optBoolean("group", false),
                         isAccepted = obj.optBoolean("accepted", prefKey == KEY_PEERS),
                         lanIp = obj.optString("lanIp", ""),
@@ -2422,6 +2425,7 @@ class AppStore private constructor(context: Context) {
             lastMessageStatus = if (update.lastMessageTime >= base.lastMessageTime && update.lastMessageTime > 0L)
                 update.lastMessageStatus else base.lastMessageStatus,
             isFavorite = base.isFavorite || update.isFavorite,
+            isPinned = base.isPinned || update.isPinned,
             isGroup = base.isGroup || update.isGroup,
             isAccepted = forceAccepted || base.isAccepted || update.isAccepted,
             lanIp = nextLanIp,
@@ -2557,6 +2561,47 @@ class AppStore private constructor(context: Context) {
     }
 
     @Synchronized
+    fun togglePinChat(peerIdOrKey: String): Boolean {
+        val convKey = resolveConversationKey(peerIdOrKey)
+        var newState = false
+        val updated = readPeerArray(KEY_PEERS).map {
+            if (it.canonicalConversationKey() == convKey || it.id == peerIdOrKey) {
+                newState = !it.isPinned
+                it.copy(isPinned = newState)
+            } else it
+        }
+        savePeers(updated)
+        return newState
+    }
+
+    @Synchronized
+    fun recordCallActivityTimestamp(
+        peerIdOrKey: String,
+        isVideo: Boolean,
+        isOutgoing: Boolean,
+        timestampMs: Long = System.currentTimeMillis()
+    ) {
+        val convKey = resolveConversationKey(peerIdOrKey)
+        var changed = false
+        val label = if (isVideo) "📹 Video call" else "📞 Voice call"
+        val updated = readPeerArray(KEY_PEERS).map { p ->
+            if ((p.canonicalConversationKey() == convKey || p.id == peerIdOrKey) &&
+                timestampMs > p.lastMessageTime
+            ) {
+                changed = true
+                p.copy(
+                    lastMessagePreview = label,
+                    lastMessageTime = timestampMs,
+                    lastMessageOutgoing = isOutgoing,
+                    lastMessageDelivered = false,
+                    lastMessageStatus = MessageStatus.SENT
+                )
+            } else p
+        }
+        if (changed) savePeers(updated)
+    }
+
+    @Synchronized
     fun markAllRead() {
         val updated = readPeerArray(KEY_PEERS).map { it.copy(unreadCount = 0) }
         savePeers(updated)
@@ -2641,7 +2686,7 @@ class AppStore private constructor(context: Context) {
 
     private fun serializePeerList(peers: List<Peer>): String {
         val arr = JSONArray()
-        peers.sortedByDescending { maxOf(it.lastMessageTime, it.lastSeen) }.forEach { p ->
+        peers.sortedWith(CHAT_LIST_COMPARATOR).forEach { p ->
             arr.put(JSONObject().apply {
                 put("id", p.id)
                 put("name", p.name)
@@ -2660,6 +2705,7 @@ class AppStore private constructor(context: Context) {
                 put("lastDeliv", p.lastMessageDelivered)
                 put("lastStatus", p.lastMessageStatus.name)
                 put("fav", p.isFavorite)
+                put("pinned", p.isPinned)
                 put("group", p.isGroup)
                 put("accepted", p.isAccepted)
                 put("lanIp", p.lanIp)
@@ -3056,6 +3102,19 @@ class AppStore private constructor(context: Context) {
         const val FIRST_REGULAR_UID = 51L
         const val OWNER_USERNAME = "alaminislam3829"
         private const val OWNER_EMAIL = "alaminislam3829@gmail.com"
+
+        /**
+         * Canonical WhatsApp / Messenger chat order:
+         * 1. Pinned chats stay at top
+         * 2. Strictly `lastMessageTime` descending (0L / inactive chats stay at bottom;
+         *    online status / lastSeen / profile updates NEVER reorder chats)
+         * 3. Deterministic tie-breaker (`userId` then canonical conversation key)
+         */
+        val CHAT_LIST_COMPARATOR: Comparator<Peer> =
+            compareByDescending<Peer> { it.isPinned }
+                .thenByDescending { it.lastMessageTime }
+                .thenBy { it.userId.ifBlank { it.canonicalConversationKey() } }
+                .thenBy { it.canonicalConversationKey() }
 
         private val sharedNotesFlow = MutableStateFlow<List<NoteEntry>>(emptyList())
         private val sharedStoriesFlow = MutableStateFlow<List<StoryEntry>>(emptyList())

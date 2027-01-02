@@ -4868,6 +4868,7 @@ class MainActivity : AppCompatActivity() {
             acceptedMatches + exactHidden
         }
 
+        val sortedFiltered = filtered.sortedWith(AppStore.CHAT_LIST_COMPARATOR)
         val online = isCurrentlyOnline()
         val storiesByKey = if (online) {
             store.getActiveStories().filterNot { it.isMine }.associateBy { it.peerKey }
@@ -4876,13 +4877,13 @@ class MainActivity : AppCompatActivity() {
             ?.mapValues { it.value.online }
             .orEmpty()
         peerAdapter.submitList(
-            filtered,
+            sortedFiltered,
             online = online,
             storiesByKey = storiesByKey,
             presenceByKey = presenceBoolMap
         )
-        layoutEmptyPeers.visibility = if (filtered.isEmpty()) View.VISIBLE else View.GONE
-        rvPeers.visibility = if (filtered.isEmpty()) View.GONE else View.VISIBLE
+        layoutEmptyPeers.visibility = if (sortedFiltered.isEmpty()) View.VISIBLE else View.GONE
+        rvPeers.visibility = if (sortedFiltered.isEmpty()) View.GONE else View.VISIBLE
     }
 
     // ==================== 1-TO-1 CHAT ====================
@@ -5783,6 +5784,7 @@ class MainActivity : AppCompatActivity() {
                 routeMode = route
             )
         )
+        store.recordCallActivityTimestamp(peer.canonicalConversationKey(), isVideo = isVideo, isOutgoing = true)
         CallActivity.start(this, peer.id, peer.name, isVideo = isVideo, isIncoming = false)
     }
 
@@ -6181,6 +6183,7 @@ class MainActivity : AppCompatActivity() {
     private fun showPeerQuickDialog(peer: Peer) {
         val blocked = store.isBlocked(peer.id)
         val options = arrayOf(
+            if (peer.isPinned) "Unpin chat" else "Pin chat",
             if (peer.isFavorite) "Remove from Favorites" else "Add to Favorites",
             if (blocked) "Unblock user" else "Block user",
             "Clear chat"
@@ -6189,9 +6192,18 @@ class MainActivity : AppCompatActivity() {
             .setTitle(peer.name)
             .setItems(options) { _, which ->
                 when (which) {
-                    0 -> { store.toggleFavorite(peer.id); refreshPeersList() }
-                    1 -> { store.setBlocked(peer.id, !blocked); refreshPeersList() }
-                    2 -> store.clearChat(peer.id)
+                    0 -> {
+                        val pinned = store.togglePinChat(peer.id)
+                        refreshPeersList()
+                        Toast.makeText(
+                            this,
+                            if (pinned) "Pinned ${peer.displayTitle()}" else "Unpinned ${peer.displayTitle()}",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    1 -> { store.toggleFavorite(peer.id); refreshPeersList() }
+                    2 -> { store.setBlocked(peer.id, !blocked); refreshPeersList() }
+                    3 -> { store.clearChat(peer.id); refreshPeersList() }
                 }
             }
             .show()

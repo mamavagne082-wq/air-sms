@@ -2371,6 +2371,7 @@ class RelayService : Service() {
 
             PacketType.LOCATION -> {
                 val jsonText = String(decryptedBytes, Charsets.UTF_8)
+                val canonicalTs = canonicalMessageTimestamp(packet.timestamp)
                 val msg = ChatMessage(
                     id = packet.messageId,
                     peerId = convKey,
@@ -2378,7 +2379,7 @@ class RelayService : Service() {
                     isOutgoing = false,
                     type = PacketType.LOCATION,
                     text = jsonText,
-                    timestamp = packet.timestamp,
+                    timestamp = canonicalTs,
                     routeMode = route,
                     delivered = true
                 )
@@ -2388,6 +2389,7 @@ class RelayService : Service() {
 
             PacketType.CONTACT_CARD -> {
                 val jsonText = String(decryptedBytes, Charsets.UTF_8)
+                val canonicalTs = canonicalMessageTimestamp(packet.timestamp)
                 val msg = ChatMessage(
                     id = packet.messageId,
                     peerId = convKey,
@@ -2395,7 +2397,7 @@ class RelayService : Service() {
                     isOutgoing = false,
                     type = PacketType.CONTACT_CARD,
                     text = jsonText,
-                    timestamp = packet.timestamp,
+                    timestamp = canonicalTs,
                     routeMode = route,
                     delivered = true
                 )
@@ -2462,6 +2464,7 @@ class RelayService : Service() {
                                 routeMode = route
                             )
                         )
+                        store.recordCallActivityTimestamp(convKey, isVideo = isVideo, isOutgoing = false)
                         // Immediately ACK ringing back across ALL channels with full wire targets
                         serviceScope.launch {
                             sendCallControlAllTransports(convKey, "CALL_RINGING", isVideo, callId)
@@ -2545,7 +2548,7 @@ class RelayService : Service() {
                     isOutgoing = false,
                     type = PacketType.TEXT,
                     text = text,
-                    timestamp = packet.timestamp,
+                    timestamp = canonicalMessageTimestamp(packet.timestamp),
                     routeMode = route,
                     delivered = true
                 )
@@ -2554,10 +2557,11 @@ class RelayService : Service() {
 
             PacketType.VOICE, PacketType.IMAGE, PacketType.FILE -> {
                 sendAckAsync(packet.senderId, packet.messageId, resolveWireTargets(convKey))
+                val canonicalTs = canonicalMessageTimestamp(packet.timestamp)
                 val fallbackExt = when (packet.type) {
-                    PacketType.VOICE -> "voice_${packet.timestamp}.m4a"
-                    PacketType.IMAGE -> "img_${packet.timestamp}.jpg"
-                    else -> "file_${packet.timestamp}.bin"
+                    PacketType.VOICE -> "voice_${canonicalTs}.m4a"
+                    PacketType.IMAGE -> "img_${canonicalTs}.jpg"
+                    else -> "file_${canonicalTs}.bin"
                 }
                 val fileName = packet.fileName.ifBlank { fallbackExt }
                 val file = store.saveOwnMediaFile(fileName, decryptedBytes)
@@ -2575,13 +2579,20 @@ class RelayService : Service() {
                     attachmentPath = file.absolutePath,
                     attachmentName = fileName,
                     mimeType = packet.mimeType,
-                    timestamp = packet.timestamp,
+                    timestamp = canonicalTs,
                     routeMode = route,
                     delivered = true
                 )
                 deliverIncomingMessage(msg, peer.displayTitle(), label, convKey)
             }
         }
+    }
+
+    private fun canonicalMessageTimestamp(rawTs: Long): Long {
+        val now = System.currentTimeMillis()
+        if (rawTs <= 0L) return now
+        // Guard against skewed future device clocks pinning a conversation at #1 forever.
+        return if (rawTs > now + 15_000L) now else rawTs
     }
 
     private fun deliverIncomingMessage(

@@ -704,6 +704,7 @@ data class Peer(
     val lastMessageDelivered: Boolean = false,
     val lastMessageStatus: MessageStatus = if (lastMessageDelivered) MessageStatus.DELIVERED else MessageStatus.SENT,
     val isFavorite: Boolean = false,
+    val isPinned: Boolean = false,
     val isGroup: Boolean = false,
     val isAccepted: Boolean = false,
     val lanIp: String = "",
@@ -716,6 +717,9 @@ data class Peer(
     val memberIds: List<String> = emptyList(),
     val disappearMs: Long = 0L
 ) {
+    val lastMessageTimestamp: Long
+        get() = lastMessageTime
+
     fun displayTitle(): String = nickname.ifBlank { name.ifBlank { username.ifBlank { id.take(8) } } }
 
     fun canonicalConversationKey(): String {

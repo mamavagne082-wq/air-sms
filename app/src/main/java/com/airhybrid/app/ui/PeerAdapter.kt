@@ -10,6 +10,7 @@ import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import com.airhybrid.app.R
+import com.airhybrid.app.core.AppStore
 import com.airhybrid.app.core.ImageCacheHelper
 import com.airhybrid.app.core.Peer
 import com.airhybrid.app.core.StaffRole
@@ -36,13 +37,18 @@ class PeerAdapter(
     private val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
     private val dateFormat = SimpleDateFormat("MM/dd/yy", Locale.getDefault())
 
+    companion object {
+        private const val PAYLOAD_STATUS_ONLY = "status_only"
+    }
+
     fun submitList(
         peers: List<Peer>,
         online: Boolean = false,
         storiesByKey: Map<String, StoryEntry> = emptyMap(),
         presenceByKey: Map<String, Boolean> = emptyMap()
     ) {
-        val next = peers.map { p ->
+        val sortedPeers = peers.sortedWith(AppStore.CHAT_LIST_COMPARATOR)
+        val next = sortedPeers.map { p ->
             val key = p.canonicalConversationKey()
             val hasStory = online && storiesByKey.containsKey(key)
             val explicitOnline = presenceByKey[key]
@@ -59,6 +65,16 @@ class PeerAdapter(
                 old[oldPos].peer.canonicalConversationKey() == next[newPos].peer.canonicalConversationKey()
             override fun areContentsTheSame(oldPos: Int, newPos: Int): Boolean =
                 old[oldPos] == next[newPos]
+            override fun getChangePayload(oldPos: Int, newPos: Int): Any? {
+                val o = old[oldPos]
+                val n = next[newPos]
+                val sameIdentityAndText = o.peer.displayTitle() == n.peer.displayTitle() &&
+                    o.peer.avatarPath == n.peer.avatarPath &&
+                    o.peer.isPinned == n.peer.isPinned &&
+                    o.peer.emojiStatus == n.peer.emojiStatus &&
+                    o.staffRole == n.staffRole
+                return if (sameIdentityAndText) PAYLOAD_STATUS_ONLY else null
+            }
         })
         items.clear()
         items.addAll(next)
@@ -74,6 +90,15 @@ class PeerAdapter(
     override fun onBindViewHolder(holder: PeerViewHolder, position: Int) {
         val row = items[position]
         holder.bind(row.peer, row.hasStory, row.presenceOnline, row.staffRole)
+    }
+
+    override fun onBindViewHolder(holder: PeerViewHolder, position: Int, payloads: MutableList<Any>) {
+        if (payloads.contains(PAYLOAD_STATUS_ONLY)) {
+            val row = items[position]
+            holder.bindStatusOnly(row.peer, row.hasStory, row.presenceOnline)
+        } else {
+            onBindViewHolder(holder, position)
+        }
     }
 
     override fun getItemCount(): Int = items.size
@@ -94,14 +119,14 @@ class PeerAdapter(
             val ctx = itemView.context
             val displayName = peer.displayTitle()
             avatar.text = displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+            val pinBadge = if (peer.isPinned) "📌" else ""
+            val suffix = listOf(pinBadge, peer.emojiStatus.trim()).filter { it.isNotEmpty() }.joinToString(" ")
             VerifiedBadgeHelper.bindNameWithBadge(
                 textView = name,
                 displayName = displayName,
                 role = staffRole,
-                suffixText = peer.emojiStatus.trim()
+                suffixText = suffix
             )
-
-            storyRing.visibility = if (hasStory) View.VISIBLE else View.GONE
 
             // Cached async downsampled DP load (zero main-thread decode stutter)
             ImageCacheHelper.loadFileAsync(
@@ -111,6 +136,21 @@ class PeerAdapter(
                 reqW = 128,
                 reqH = 128
             )
+
+            bindStatusOnly(peer, hasStory, presenceOnline)
+
+            itemView.alpha = if (peer.isBlocked) 0.55f else 1.0f
+            avatarTapWrap.setOnClickListener { onAvatarClick(peer) }
+            itemView.setOnClickListener { onClick(peer) }
+            itemView.setOnLongClickListener {
+                onLongClick(peer)
+                true
+            }
+        }
+
+        fun bindStatusOnly(peer: Peer, hasStory: Boolean, presenceOnline: Boolean?) {
+            val ctx = itemView.context
+            storyRing.visibility = if (hasStory) View.VISIBLE else View.GONE
 
             if (peer.isBlocked) {
                 dot.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(ctx, R.color.status_danger))
@@ -122,7 +162,8 @@ class PeerAdapter(
                 dot.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(ctx, ThemeManager.routeColorRes(peer.route)))
             }
 
-            val ts = maxOf(peer.lastMessageTime, peer.lastSeen)
+            // Show ONLY real last message timestamp (never lastSeen / presence timestamp).
+            val ts = peer.lastMessageTime
             time.text = if (ts > 0L) {
                 val now = System.currentTimeMillis()
                 if (now - ts < 24 * 60 * 60 * 1000L) timeFormat.format(Date(ts))
@@ -152,14 +193,6 @@ class PeerAdapter(
             } else {
                 unread.visibility = View.GONE
                 time.setTextColor(ContextCompat.getColor(ctx, R.color.wa_text_secondary))
-            }
-
-            itemView.alpha = if (peer.isBlocked) 0.55f else 1.0f
-            avatarTapWrap.setOnClickListener { onAvatarClick(peer) }
-            itemView.setOnClickListener { onClick(peer) }
-            itemView.setOnLongClickListener {
-                onLongClick(peer)
-                true
             }
         }
     }

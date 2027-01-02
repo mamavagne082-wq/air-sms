@@ -6,6 +6,7 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.firestore.DocumentChange
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.FirebaseFirestoreSettings
@@ -463,7 +464,8 @@ object FirebaseSyncManager {
                 "senderId" to packet.senderId,
                 "type" to packet.type.name,
                 "packetJson" to jsonStr,
-                "ts" to System.currentTimeMillis()
+                "clientTs" to packet.timestamp,
+                "ts" to FieldValue.serverTimestamp()
             )
             cleanTargets.forEach { target ->
                 db.collection(COL_MAILBOXES)
@@ -823,6 +825,26 @@ object FirebaseSyncManager {
         }.getOrNull()
     }
 
+    private fun extractServerTimestampMs(doc: com.google.firebase.firestore.DocumentSnapshot): Long {
+        return runCatching { doc.getTimestamp("ts")?.toDate()?.time }.getOrNull()
+            ?: runCatching { doc.getLong("ts") }.getOrNull()
+            ?: 0L
+    }
+
+    private fun normalizePacketTimestamp(pkt: HybridPacket, serverTsMs: Long): HybridPacket {
+        if (serverTsMs <= 0L) return pkt
+        val isChatItem = pkt.type == PacketType.TEXT ||
+            pkt.type == PacketType.VOICE ||
+            pkt.type == PacketType.IMAGE ||
+            pkt.type == PacketType.FILE ||
+            pkt.type == PacketType.LOCATION ||
+            pkt.type == PacketType.CONTACT_CARD
+        if (!isChatItem) return pkt
+        return if (kotlin.math.abs(pkt.timestamp - serverTsMs) > 15_000L) {
+            pkt.copy(timestamp = serverTsMs)
+        } else pkt
+    }
+
     private fun attachMailboxListener(
         db: FirebaseFirestore,
         mailboxKey: String,
@@ -840,7 +862,8 @@ object FirebaseSyncManager {
                         if (raw.isNotBlank()) {
                             val pkt = HybridPacket.fromJson(raw)
                             if (pkt != null) {
-                                onPacketReceived(pkt, true)
+                                val normalized = normalizePacketTimestamp(pkt, extractServerTimestampMs(doc))
+                                onPacketReceived(normalized, true)
                             }
                         }
                         runCatching { doc.reference.delete() }
@@ -865,7 +888,7 @@ object FirebaseSyncManager {
         var processed = 0
         for (key in keys) {
             val docs = withTimeoutOrNull(5000L) {
-                suspendCancellableCoroutine<List<Pair<String, com.google.firebase.firestore.DocumentReference>>> { cont ->
+                suspendCancellableCoroutine<List<Triple<String, Long, com.google.firebase.firestore.DocumentReference>>> { cont ->
                     db.collection(COL_MAILBOXES)
                         .document(key)
                         .collection(SUBCOL_PACKETS)
@@ -874,7 +897,7 @@ object FirebaseSyncManager {
                         .addOnSuccessListener { snap ->
                             val items = snap.documents.mapNotNull { d ->
                                 val json = d.getString("packetJson") ?: return@mapNotNull null
-                                json to d.reference
+                                Triple(json, extractServerTimestampMs(d), d.reference)
                             }
                             if (cont.isActive) cont.resume(items)
                         }
@@ -884,10 +907,11 @@ object FirebaseSyncManager {
                 }
             }.orEmpty()
 
-            for ((raw, ref) in docs) {
+            for ((raw, serverTs, ref) in docs) {
                 val pkt = HybridPacket.fromJson(raw)
                 if (pkt != null) {
-                    onPacketReceived(pkt, true)
+                    val normalized = normalizePacketTimestamp(pkt, serverTs)
+                    onPacketReceived(normalized, true)
                     processed++
                 }
                 runCatching { ref.delete() }
