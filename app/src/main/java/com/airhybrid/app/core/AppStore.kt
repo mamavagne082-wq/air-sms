@@ -36,9 +36,36 @@ class AppStore private constructor(context: Context) {
         }
     }
     val userId: String
-        get() = prefs.getString(KEY_USER_ID, null)?.takeIf { it.isNotBlank() } ?: deriveShortUserId(deviceId).also {
-            prefs.edit().putString(KEY_USER_ID, it).apply()
+        get() {
+            val saved = prefs.getString(KEY_USER_ID, null)?.trim().orEmpty()
+            val storedEmail = prefs.getString(KEY_USER_EMAIL, null)?.trim().orEmpty()
+            val storedUser = prefs.getString(KEY_USERNAME, null)?.trim()?.removePrefix("@").orEmpty()
+            if (storedEmail.equals(OWNER_EMAIL, ignoreCase = true) &&
+                storedUser.equals(OWNER_USERNAME, ignoreCase = true)
+            ) {
+                if (saved != OWNER_USER_ID) {
+                    prefs.edit().putString(KEY_USER_ID, OWNER_USER_ID).apply()
+                }
+                return OWNER_USER_ID
+            }
+            if (saved.isNotBlank()) return saved
+            val pending = deriveShortUserId(deviceId)
+            prefs.edit().putString(KEY_USER_ID, pending).apply()
+            return pending
         }
+
+    @Synchronized
+    fun updateAssignedUserId(newUid: String): Boolean {
+        val clean = newUid.trim()
+        if (!isValidSequentialUid(clean)) return false
+        val isVerifiedOwner = userEmail.equals(OWNER_EMAIL, ignoreCase = true) &&
+            username.equals(OWNER_USERNAME, ignoreCase = true)
+        val finalUid = if (isVerifiedOwner) OWNER_USER_ID else clean
+        if (prefs.getString(KEY_USER_ID, null) != finalUid) {
+            prefs.edit().putString(KEY_USER_ID, finalUid).apply()
+        }
+        return true
+    }
     val accountCreatedAtMs: Long
         get() {
             val existing = prefs.getLong(KEY_ACCOUNT_CREATED_AT, 0L)
@@ -489,7 +516,15 @@ class AppStore private constructor(context: Context) {
         val editor = prefs.edit()
 
         if (prof != null) {
-            prof.optString("userId", "").takeIf { it.isNotBlank() }?.let { editor.putString(KEY_USER_ID, it) }
+            val backupEmail = userEmail
+            val backupUser = prof.optString("username", "").trim().lowercase().removePrefix("@")
+            val isOwnerBackup = backupUser.equals(OWNER_USERNAME, ignoreCase = true) &&
+                backupEmail.equals(OWNER_EMAIL, ignoreCase = true)
+            if (isOwnerBackup) {
+                editor.putString(KEY_USER_ID, OWNER_USER_ID)
+            } else {
+                prof.optString("userId", "").takeIf { it.isNotBlank() }?.let { editor.putString(KEY_USER_ID, it) }
+            }
             prof.optString("username", "").takeIf { it.isNotBlank() }?.let { editor.putString(KEY_USERNAME, it.trim().lowercase().removePrefix("@")) }
             prof.optString("displayName", "").takeIf { it.isNotBlank() }?.let { editor.putString(KEY_DISPLAY_NAME, it.trim().take(32)) }
             prof.optString("aboutStatus", "").takeIf { it.isNotBlank() }?.let { editor.putString(KEY_ABOUT, it.trim().take(60)) }
@@ -575,7 +610,7 @@ class AppStore private constructor(context: Context) {
 
     /**
      * Permanent Owner/Admin identity check (strictly local/auth-side).
-     * Requires exact match on @username AND userId (985487) AND OTP-verified Owner Gmail.
+     * Requires exact match on @username AND userId (0000000001) AND OTP-verified Owner Gmail.
      * NEVER expose or broadcast OWNER_EMAIL anywhere in peer UI or outgoing packets.
      */
     fun isOwnerAccount(
@@ -591,7 +626,7 @@ class AppStore private constructor(context: Context) {
             cleanEmail.equals(OWNER_EMAIL, ignoreCase = true)
     }
 
-    /** Privacy-safe owner check for incoming network packets (requires BOTH 985487 AND @alaminislam3829). */
+    /** Privacy-safe owner check for incoming network packets (requires BOTH 0000000001 AND @alaminislam3829). */
     fun isOwnerAccountPublic(userId: String, username: String): Boolean {
         return userId.trim() == OWNER_USER_ID &&
             username.trim().removePrefix("@").equals(OWNER_USERNAME, ignoreCase = true)
@@ -1268,7 +1303,12 @@ class AppStore private constructor(context: Context) {
         if (isVerifiedOwnerEmail) {
             cleanUser = OWNER_USERNAME
         }
-        val assignedUid = if (isVerifiedOwnerEmail) OWNER_USER_ID else userId
+        val currentUid = prefs.getString(KEY_USER_ID, "").orEmpty().trim()
+        val assignedUid = when {
+            isVerifiedOwnerEmail -> OWNER_USER_ID
+            isValidSequentialUid(currentUid) && currentUid != OWNER_USER_ID -> currentUid
+            else -> deriveShortUserId(deviceId)
+        }
         val editor = prefs.edit()
             .putString(KEY_USER_EMAIL, cleanEmail)
             .putString(KEY_DISPLAY_NAME, cleanName)
@@ -1505,6 +1545,14 @@ class AppStore private constructor(context: Context) {
 
     @Synchronized
     fun runStartupMigrationIfNeeded() {
+        val storedEmail = prefs.getString(KEY_USER_EMAIL, null)?.trim().orEmpty()
+        val storedUser = prefs.getString(KEY_USERNAME, null)?.trim()?.removePrefix("@").orEmpty()
+        if (storedEmail.equals(OWNER_EMAIL, ignoreCase = true) &&
+            storedUser.equals(OWNER_USERNAME, ignoreCase = true) &&
+            prefs.getString(KEY_USER_ID, null) != OWNER_USER_ID
+        ) {
+            prefs.edit().putString(KEY_USER_ID, OWNER_USER_ID).apply()
+        }
         val rawAll = readPeerArray(KEY_PEERS)
         val hiddenKnown = readPeerArray(KEY_KNOWN_PEERS).toMutableList()
         val needsV2 = !prefs.getBoolean(KEY_MIGRATED_V2, false)
@@ -1666,10 +1714,12 @@ class AppStore private constructor(context: Context) {
     fun searchKnownPeersByExactQuery(query: String): List<Peer> {
         val q = query.trim().lowercase().removePrefix("@")
         if (q.isEmpty()) return emptyList()
+        val paddedUid = normalizeUidQuery(q)
         return getKnownPeers().filter { kp ->
             kp.username.lowercase() == q ||
                 kp.email.lowercase() == q ||
                 kp.userId.lowercase() == q ||
+                (paddedUid.isNotEmpty() && normalizeUidQuery(kp.userId) == paddedUid) ||
                 kp.id.lowercase() == q ||
                 kp.name.lowercase() == q
         }
@@ -2815,7 +2865,9 @@ class AppStore private constructor(context: Context) {
         private const val KEY_STRANGER_WANT = "stranger_want_gender"
         private const val KEY_STRANGER_INTERESTS = "stranger_interests"
         const val SAVED_MESSAGES_KEY = "saved_messages"
-        const val OWNER_USER_ID = "985487"
+        const val OWNER_USER_ID = "0000000001"
+        const val RESERVED_UID_MAX = 50L
+        const val FIRST_REGULAR_UID = 51L
         const val OWNER_USERNAME = "alaminislam3829"
         private const val OWNER_EMAIL = "alaminislam3829@gmail.com"
 
@@ -2837,13 +2889,26 @@ class AppStore private constructor(context: Context) {
             }
         }
 
-        fun deriveShortUserId(deviceId: String): String {
-            val hash = CryptoManager.sha256("uid:$deviceId".toByteArray(Charsets.UTF_8))
-            val num = ((hash[0].toInt() and 0x7F) shl 24) or
-                ((hash[1].toInt() and 0xFF) shl 16) or
-                ((hash[2].toInt() and 0xFF) shl 8) or
-                (hash[3].toInt() and 0xFF)
-            return (100_000 + (num % 900_000)).toString()
+        fun formatSequentialUid(idNum: Long): String {
+            return idNum.coerceAtLeast(1L).toString().padStart(10, '0')
+        }
+
+        fun isValidSequentialUid(raw: String): Boolean {
+            val s = raw.trim()
+            if (s.length != 10 || !s.all { it.isDigit() }) return false
+            val num = s.toLongOrNull() ?: return false
+            return s == OWNER_USER_ID || num >= FIRST_REGULAR_UID
+        }
+
+        fun normalizeUidQuery(raw: String): String {
+            val s = raw.trim()
+            if (s.isEmpty() || !s.all { it.isDigit() }) return ""
+            val num = s.toLongOrNull() ?: return ""
+            return if (num >= 1L) formatSequentialUid(num) else ""
+        }
+
+        fun deriveShortUserId(@Suppress("UNUSED_PARAMETER") deviceId: String): String {
+            return "0000000000"
         }
 
         fun hashHandle(normalized: String): String {

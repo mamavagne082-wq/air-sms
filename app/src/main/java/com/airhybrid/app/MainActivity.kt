@@ -142,6 +142,7 @@ class MainActivity : AppCompatActivity() {
     private var pendingAuthUsername = ""
     private var resendTimerJob: Job? = null
     private var resendSecondsLeft = 0
+    private var autoUidMigrationStarted = false
 
     // Home views
     private lateinit var tvHomeTitle: TextView
@@ -3245,6 +3246,14 @@ class MainActivity : AppCompatActivity() {
             if (res.success) {
                 resendTimerJob?.cancel()
                 store.signInWithGmail(pendingAuthEmail, pendingAuthName, pendingAuthUsername)
+                FirebaseSyncManager.ensureSequentialUserIdAllocated(this@MainActivity, store)
+                if (store.isOwner) {
+                    FirebaseSyncManager.migrateExistingUsersToSequentialIds(
+                        this@MainActivity,
+                        store,
+                        onlyIfNeeded = true
+                    )
+                }
                 FirebaseSyncManager.fetchAndRegisterFcmToken(this@MainActivity, store)
                 relayService?.onlineTransport?.updateSubscriptions()
                 relayService?.startFirebaseCloudSync()
@@ -3324,6 +3333,20 @@ class MainActivity : AppCompatActivity() {
         refreshCommunityBottomBar()
         CommunityHubRepository.startHubListSync(this, store)
         updateSuspensionLockUi(store.getMyActiveRestriction())
+        if (!autoUidMigrationStarted) {
+            autoUidMigrationStarted = true
+            lifecycleScope.launch {
+                FirebaseSyncManager.ensureSequentialUserIdAllocated(this@MainActivity, store)
+                if (store.isOwner) {
+                    FirebaseSyncManager.migrateExistingUsersToSequentialIds(
+                        this@MainActivity,
+                        store,
+                        onlyIfNeeded = true
+                    )
+                }
+                refreshOwnProfileRoleUi()
+            }
+        }
         if (DriveBackupManager.shouldRunAutoBackup(this, store)) {
             lifecycleScope.launch {
                 DriveBackupManager.backupToGoogleDrive(this@MainActivity, store)
@@ -3419,6 +3442,7 @@ class MainActivity : AppCompatActivity() {
             layoutFriendsSearchResults.visibility = View.GONE
             return
         }
+        val paddedQueryUid = AppStore.normalizeUidQuery(q)
         val matches = source.filter { u ->
             if (u.deviceId == store.deviceId || u.username.equals(store.username, ignoreCase = true)) {
                 return@filter false
@@ -3426,10 +3450,13 @@ class MainActivity : AppCompatActivity() {
             if (store.isBlocked(u.username)) return@filter false
             u.name.lowercase().contains(q) ||
                 u.username.lowercase().contains(q) ||
-                u.userId.lowercase().contains(q)
+                u.userId.lowercase().contains(q) ||
+                (paddedQueryUid.isNotEmpty() && AppStore.normalizeUidQuery(u.userId) == paddedQueryUid)
         }.sortedByDescending { u ->
             when {
-                u.username.equals(q, true) || u.userId.equals(q, true) -> 3
+                u.username.equals(q, true) ||
+                    u.userId.equals(q, true) ||
+                    (paddedQueryUid.isNotEmpty() && AppStore.normalizeUidQuery(u.userId) == paddedQueryUid) -> 3
                 u.username.startsWith(q, true) || u.name.startsWith(q, true) -> 2
                 else -> 1
             }
@@ -4775,10 +4802,12 @@ class MainActivity : AppCompatActivity() {
             byFilter
         } else {
             val q = searchQuery.removePrefix("@")
+            val paddedQueryUid = AppStore.normalizeUidQuery(q)
             val acceptedMatches = byFilter.filter { p ->
                 p.name.contains(q, ignoreCase = true) ||
                     p.username.contains(q, ignoreCase = true) ||
                     p.userId.contains(q, ignoreCase = true) ||
+                    (paddedQueryUid.isNotEmpty() && AppStore.normalizeUidQuery(p.userId) == paddedQueryUid) ||
                     p.email.contains(q, ignoreCase = true) ||
                     p.id.contains(q, ignoreCase = true) ||
                     p.lastMessagePreview.contains(q, ignoreCase = true)
@@ -6098,19 +6127,25 @@ class MainActivity : AppCompatActivity() {
         l1.text = if (isGroup) "Group name" else "Name"
         e1.hint = if (isGroup) "Friends Mesh" else "Friend"
         l2.text = if (isGroup) "Group ID" else "@username, User ID, or Gmail"
-        e2.hint = if (isGroup) "e.g. group01" else "@alamin3829, 774242, or friend@gmail.com"
+        e2.hint = if (isGroup) "e.g. group01" else "@alamin3829, 0000000051, or friend@gmail.com"
 
         AlertDialog.Builder(this)
             .setTitle(if (isGroup) "New group" else "Follow / Find People")
             .setView(view)
             .setPositiveButton(if (isGroup) "Create" else "Follow") { _, _ ->
                 val raw = e2.text?.toString()?.trim().orEmpty()
-                if (raw.isNotEmpty() && raw != store.deviceId && raw != store.userId) {
+                val paddedQueryUid = AppStore.normalizeUidQuery(raw)
+                if (raw.isNotEmpty() &&
+                    raw != store.deviceId &&
+                    raw != store.userId &&
+                    (paddedQueryUid.isEmpty() || paddedQueryUid != store.userId)
+                ) {
                     val isEmail = Patterns.EMAIL_ADDRESS.matcher(raw).matches()
-                    val isNumericUid = raw.all { it.isDigit() } && raw.length in 5..8
+                    val isNumericUid = raw.all { it.isDigit() } && raw.length in 1..10
                     val isHandle = raw.startsWith("@") || (!isEmail && !isNumericUid && raw.length <= 24)
                     val normalized = raw.lowercase().removePrefix("@")
                     val existing = store.getPeerByAnyId(normalized)
+                        ?: paddedQueryUid.takeIf { it.isNotEmpty() }?.let { store.getPeerByAnyId(it) }
                     if (existing != null) {
                         if (existing.isAccepted || isGroup) {
                             val accepted = existing.copy(isAccepted = true, isGroup = isGroup || existing.isGroup)
@@ -6124,41 +6159,73 @@ class MainActivity : AppCompatActivity() {
                         }
                         return@setPositiveButton
                     }
-                    val disc = if (!isGroup) {
+                    val cachedDisc = if (!isGroup) {
                         store.getDiscoverUsers().firstOrNull {
-                            it.username.equals(normalized, true) || it.userId == normalized || it.deviceId.equals(normalized, true)
+                            it.username.equals(normalized, true) ||
+                                it.userId == normalized ||
+                                (paddedQueryUid.isNotEmpty() && AppStore.normalizeUidQuery(it.userId) == paddedQueryUid) ||
+                                it.deviceId.equals(normalized, true)
                         }
                     } else null
-                    val id = disc?.deviceId ?: if (isEmail || isHandle || isNumericUid) {
-                        AppStore.hashHandle(normalized)
-                    } else raw
-                    if (id == store.deviceId) return@setPositiveButton
-                    val name = e1.text?.toString()?.trim().orEmpty().ifEmpty {
-                        disc?.displayTitle()?.takeIf { it.isNotBlank() } ?: when {
-                            isEmail -> raw.substringBefore("@").replaceFirstChar { it.uppercaseChar() }
-                            isNumericUid -> "User $raw"
-                            else -> raw.removePrefix("@")
-                        }
-                    }
-                    val peer = Peer(
-                        id = id,
-                        name = name,
-                        lastSeen = System.currentTimeMillis(),
-                        publicKeyBase64 = disc?.publicKey.orEmpty(),
-                        email = if (isEmail) raw.lowercase() else "",
-                        username = disc?.username?.ifBlank { normalized } ?: if (isHandle && !isNumericUid) normalized else "",
-                        userId = disc?.userId?.ifBlank { if (isNumericUid) raw else "" } ?: if (isNumericUid) raw else "",
-                        bio = disc?.bio.orEmpty(),
-                        isGroup = isGroup,
-                        isAccepted = isGroup
-                    )
+                    val targetUidFallback = paddedQueryUid.ifBlank { normalized }
                     if (isGroup) {
-                        store.upsertPeer(peer)
+                        val id = if (isEmail || isHandle || isNumericUid) AppStore.hashHandle(normalized) else raw
+                        if (id == store.deviceId) return@setPositiveButton
+                        val name = e1.text?.toString()?.trim().orEmpty().ifEmpty {
+                            raw.removePrefix("@")
+                        }
+                        store.upsertPeer(
+                            Peer(
+                                id = id,
+                                name = name,
+                                lastSeen = System.currentTimeMillis(),
+                                publicKeyBase64 = "",
+                                email = if (isEmail) raw.lowercase() else "",
+                                username = if (isHandle && !isNumericUid) normalized else "",
+                                userId = if (isNumericUid) targetUidFallback else "",
+                                isGroup = true,
+                                isAccepted = true
+                            )
+                        )
                         refreshPeersList()
                     } else {
-                        val svc = relayService
-                        if (svc != null) {
-                            lifecycleScope.launch {
+                        lifecycleScope.launch {
+                            val disc = cachedDisc ?: if (isNumericUid || isHandle) {
+                                FirebaseSyncManager.searchUsersInFirestore(
+                                    this@MainActivity,
+                                    store,
+                                    if (isNumericUid) targetUidFallback else normalized
+                                ).firstOrNull {
+                                    it.username.equals(normalized, true) ||
+                                        (paddedQueryUid.isNotEmpty() && AppStore.normalizeUidQuery(it.userId) == paddedQueryUid)
+                                }
+                            } else null
+                            val id = disc?.deviceId ?: if (isEmail || isHandle || isNumericUid) {
+                                AppStore.hashHandle(disc?.username ?: normalized)
+                            } else raw
+                            if (id == store.deviceId) return@launch
+                            val name = e1.text?.toString()?.trim().orEmpty().ifEmpty {
+                                disc?.displayTitle()?.takeIf { it.isNotBlank() } ?: when {
+                                    isEmail -> raw.substringBefore("@").replaceFirstChar { it.uppercaseChar() }
+                                    isNumericUid -> "User $targetUidFallback"
+                                    else -> raw.removePrefix("@")
+                                }
+                            }
+                            val peer = Peer(
+                                id = id,
+                                name = name,
+                                lastSeen = System.currentTimeMillis(),
+                                publicKeyBase64 = disc?.publicKey.orEmpty(),
+                                email = if (isEmail) raw.lowercase() else "",
+                                username = disc?.username?.ifBlank { normalized } ?: if (isHandle && !isNumericUid) normalized else "",
+                                userId = disc?.userId?.ifBlank { if (isNumericUid) targetUidFallback else "" }
+                                    ?: if (isNumericUid) targetUidFallback else "",
+                                bio = disc?.bio.orEmpty(),
+                                isGroup = false,
+                                isAccepted = false
+                            )
+                            val svc = relayService
+                            if (svc != null) {
                                 val res = svc.sendFriendRequest(peer)
                                 if (res.isFailure) {
                                     Toast.makeText(
@@ -6169,23 +6236,23 @@ class MainActivity : AppCompatActivity() {
                                 } else {
                                     Toast.makeText(this@MainActivity, "Friend request sent to $name", Toast.LENGTH_SHORT).show()
                                 }
-                            }
-                        } else {
-                            store.upsertOutgoingRequest(
-                                com.airhybrid.app.core.FriendRequestEntry(
-                                    id = peer.canonicalConversationKey(),
-                                    peerId = peer.id,
-                                    userId = peer.userId,
-                                    name = name,
-                                    username = peer.username,
-                                    email = peer.email,
-                                    isIncoming = false
+                            } else {
+                                store.upsertOutgoingRequest(
+                                    com.airhybrid.app.core.FriendRequestEntry(
+                                        id = peer.canonicalConversationKey(),
+                                        peerId = peer.id,
+                                        userId = peer.userId,
+                                        name = name,
+                                        username = peer.username,
+                                        email = peer.email,
+                                        isIncoming = false
+                                    )
                                 )
-                            )
-                            store.upsertKnownPeerOnly(peer.copy(isAccepted = false))
-                            Toast.makeText(this, "Friend request queued for $name", Toast.LENGTH_SHORT).show()
+                                store.upsertKnownPeerOnly(peer.copy(isAccepted = false))
+                                Toast.makeText(this@MainActivity, "Friend request queued for $name", Toast.LENGTH_SHORT).show()
+                            }
+                            selectTab(HomeTab.REQUESTS)
                         }
-                        selectTab(HomeTab.REQUESTS)
                     }
                 }
             }

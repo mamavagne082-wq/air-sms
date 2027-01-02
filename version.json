@@ -1,8 +1,8 @@
 {
-  "versionCode": 460,
-  "versionName": "4.6.0",
-  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.6.0/app-arm64-v8a-release.apk",
-  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.6.0/app-armeabi-v7a-release.apk",
-  "changelog": "Cross-Network WebRTC Call Fix, Discord User Profile, Invite Sheet & Anonymous/All Settings Restoration (v4.6.0): Direct real-time Firestore calls/{callId} signaling alongside MQTT + ICE candidate queuing + Android 12+ setCommunicationDevice audio routing + live Cloudflare TURN diagnostics; Discord+Messenger+Telegram UserProfileActivity with live Friends/Followers/Following counters, Mutual Friends/Servers, Member Since, Friends Since, Activity tab & private Notes; Discord-style Invite a friend bottom sheet (Share Invite, Copy Link, QR Code, Messages, Email + live search); and restored Anonymous mode + All Settings dock in Community.",
+  "versionCode": 470,
+  "versionName": "4.7.0",
+  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.7.0/app-arm64-v8a-release.apk",
+  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.7.0/app-armeabi-v7a-release.apk",
+  "changelog": "Free Fire-style 10-Digit Sequential UID System (v4.7.0): Locked Owner @alaminislam3829 ID permanently to 0000000001; reserved 0000000002-0000000050 for official staff/system accounts; atomic Firebase Firestore transaction counter (system/counters.lastUserId) assigning new signups from 0000000051+; safe Owner one-time migration tool for legacy 6-digit accounts in Admin Dashboard; and instant 10-digit UID / numeric search & tap-to-copy profile ID across Friends, Chats, Invite Sheet, and User Profiles.",
   "apkSizeBytes": 15609347
 }

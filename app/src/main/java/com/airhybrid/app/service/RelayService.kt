@@ -852,7 +852,7 @@ class RelayService : Service() {
         val actorPubB64 = obj.optString("actorPubKey", "")
         val sig = obj.optString("sig", "")
 
-        // Strictly reject ANY role updates NOT originating from OWNER (985487 / @alaminislam3829)
+        // Strictly reject ANY role updates NOT originating from OWNER (0000000001 / @alaminislam3829)
         if (!store.isOwnerAccountPublic(actorUid, actorU)) return
         val actorPub = CryptoManager.decodePublicKey(actorPubB64) ?: return
         if (CryptoManager.deriveDeviceId(actorPub) != actorDid) return

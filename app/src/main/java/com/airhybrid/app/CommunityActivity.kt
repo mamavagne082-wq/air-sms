@@ -58,7 +58,7 @@ import java.util.UUID
  * - Persistent real-time Firestore messages (`communities/{cid}/channels/{chid}/messages`).
  * - Expandable Discord channel categories (Announcements, Text Channels, Voice Rooms).
  * - Low-latency WebRTC + Cloudflare TURN Voice Room with Force-Mute Mic moderation.
- * - Creator/Owner + promoted Admin/Moderator RBAC controls (Global OWNER @alaminislam3829 | 985487 retains master oversight).
+ * - Creator/Owner + promoted Admin/Moderator RBAC controls (Global OWNER @alaminislam3829 | 0000000001 retains master oversight).
  * - Zero Gmail/phone exposure: strictly Display Name + @username + Blue Verified Checkmark (✓).
  */
 class CommunityActivity : AppCompatActivity() {

@@ -392,6 +392,14 @@ class UserProfileActivity : AppCompatActivity() {
             if (targetUserId.isNotBlank()) add("ID: $targetUserId")
         }
         tvHandleMeta.text = metaParts.joinToString(" • ")
+        tvHandleMeta.setOnClickListener {
+            val idVal = targetUserId.ifBlank { handle }
+            if (idVal.isNotBlank()) {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("User ID", idVal))
+                Toast.makeText(this, "Copied ID: $idVal", Toast.LENGTH_SHORT).show()
+            }
+        }
 
         tvBio.text = targetBio.ifBlank { "No bio added yet." }
         tvBio.setTextColor(Color.parseColor(if (targetBio.isBlank()) "#949BA4" else "#FFFFFF"))

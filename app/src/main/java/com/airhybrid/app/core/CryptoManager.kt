@@ -147,7 +147,7 @@ object CryptoManager {
     }.getOrDefault(false)
 
     private val staffSealKey: ByteArray by lazy {
-        sha256("AMAirSms-Staff-Seal-v1|985487|alaminislam3829".toByteArray(Charsets.UTF_8))
+        sha256("AMAirSms-Staff-Seal-v1|0000000001|alaminislam3829".toByteArray(Charsets.UTF_8))
     }
 
     fun sealModerationToken(plainJson: String): String =

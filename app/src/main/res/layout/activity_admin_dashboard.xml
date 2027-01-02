@@ -445,7 +445,7 @@
                     android:layout_marginBottom="10dp"
                     android:background="@drawable/bg_date_chip"
                     android:padding="12dp"
-                    android:text="👑 Owner-Only Staff Control: Only you (@alaminislam3829 • 985487) can appoint or remove Admins &amp; Moderators. Staff can NEVER act against you or another Staff member."
+                    android:text="👑 Owner-Only Staff Control: Only you (@alaminislam3829 • 0000000001) can appoint or remove Admins &amp; Moderators. Staff can NEVER act against you or another Staff member."
                     android:textColor="#FDE68A"
                     android:textSize="12sp" />
 
@@ -454,7 +454,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="46dp"
                     android:background="@drawable/bg_input_bar"
-                    android:hint="Enter @username or 6-digit User ID"
+                    android:hint="Enter @username or 10-digit User ID"
                     android:paddingHorizontal="14dp"
                     android:textColor="@color/white"
                     android:textColorHint="#8696A0"

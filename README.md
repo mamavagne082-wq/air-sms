@@ -1,14 +1,19 @@
 # AM Air sms — Global Messaging, Community & WebRTC Calling 🚀
 
-[![Latest Release](https://img.shields.io/badge/Latest%20Release-v4.6.0-25D366?style=for-the-badge)](https://github.com/mamavagne082-wq/air-sms/releases/latest)
+[![Latest Release](https://img.shields.io/badge/Latest%20Release-v4.7.0-25D366?style=for-the-badge)](https://github.com/mamavagne082-wq/air-sms/releases/latest)
 [![Platform](https://img.shields.io/badge/Android-7.0%2B%20(API%2024%E2%80%9334)-1877F2?style=for-the-badge)](https://github.com/mamavagne082-wq/air-sms/releases/latest)
 
 **AM Air sms** একটি WhatsApp / Messenger / Telegram / Discord-হাইব্রিড প্রাইভেসি-ফার্স্ট মেসেজিং, কমিউনিটি ও কলিং অ্যাপ। এটি **Firebase (Firestore + Auth + FCM) + MQTT-over-WSS + Cloudflare Realtime TURN** এবং Bluetooth-মুক্ত **Wi-Fi Direct / NSD MeshRelayManager (Offline-to-Online Bridge)**-এর মাধ্যমে **Android 7.0 থেকে 15** পর্যন্ত সব ফোনে দ্রুত কাজ করে।
 
 ---
 
-## ✨ মূল ফিচারসমূহ (`v4.6.0`)
+## ✨ মূল ফিচারসমূহ (`v4.7.0`)
 
+- **Free Fire-স্টাইল ১০-ডিজিট Sequential UID সিস্টেম:**
+  - Owner (`@alaminislam3829`) অ্যাকাউন্ট স্থায়ীভাবে **`0000000001`** আইডিতে লক করা।
+  - `0000000002` থেকে `0000000050` পর্যন্ত অফিসিয়াল স্টাফ/সিস্টেম অ্যাকাউন্টের জন্য সংরক্ষিত।
+  - নতুন প্রতিটি সাইন-আপে Firebase Firestore **Atomic Transaction** (`system/counters` -> `lastUserId`) দিয়ে `0000000051`, `0000000052`... ক্রমানুসারে ইউনিক আইডি তৈরি ও পুরোনো ৬-ডিজিট অ্যাকাউন্ট নিরাপদে মাইগ্রেট করার টুল (`Admin Dashboard -> Manage Staff`)।
+  - `Friends`, `Chats`, `Invite Friend` ও `Admin Dashboard`-এ সরাসরি ১০-ডিজিট আইডি (`0000000051` বা `51`), `@username` বা নাম দিয়ে তাৎক্ষণিক সার্চ এবং প্রোফাইলে ট্যাপ-টু-কপি UID।
 - **ক্রস-নেটওয়ার্ক WebRTC + Cloudflare TURN কলিং ফিক্স:** Wi-Fi <-> Mobile Data (Robi/Banglalink/GP) কলিংয়ে ডিরেক্ট রিয়েল-টাইম Firestore সিগনালিং (`calls/{callId}` + ICE candidate কিউয়িং), R8 keep-rules, Android 12+ `setCommunicationDevice` অডিও রাউটিং এবং লাইভ অন-স্ক্রিন `TURN: OK • ICE` ডায়াগনস্টিক।
 - **অথেনটিক Discord + Messenger/WhatsApp প্রোফাইল কার্ড (`UserProfileActivity`):** ব্যানার হেডার, লাইভ সবুজ/ধূসর স্ট্যাটাস ডট, লাইভ `Friends / Followers / Following` কাউন্টার, `Mutual Friends • Mutual Servers`, `Main` (`Bio`, `Member Since`, `Friends Since`, `Private Note`) এবং `Activity` ট্যাব।
 - **Discord-স্টাইল `Invite a friend` বটম শীট:** প্রতিটি Server, Channel, Group ও Voice Room-এ `Share Invite`, `Copy Link`, `QR Code`, `Messages`, `Email` টাইলস ও লাইভ সার্চসহ সরাসরি বন্ধু ইনভাইট করার শীট।
@@ -17,9 +22,9 @@
 
 ---
 
-## 📥 Download Dual ABI APKs (`v4.6.0`)
+## 📥 Download Dual ABI APKs (`v4.7.0`)
 
-👉 **[ডাউনলোড করুন: AM Air sms Latest Release (v4.6.0)](https://github.com/mamavagne082-wq/air-sms/releases/latest)**
+👉 **[ডাউনলোড করুন: AM Air sms Latest Release (v4.7.0)](https://github.com/mamavagne082-wq/air-sms/releases/latest)**
 
 - **নতুন 64-bit ফোন (Android 10–15):** [`app-arm64-v8a-release.apk`](https://github.com/mamavagne082-wq/air-sms/releases/latest/download/app-arm64-v8a-release.apk)
 - **পুরোনো 32-bit ফোন (Android 7/8/9):** [`app-armeabi-v7a-release.apk`](https://github.com/mamavagne082-wq/air-sms/releases/latest/download/app-armeabi-v7a-release.apk)

@@ -291,11 +291,13 @@ object InviteFriendSheetHelper {
         fun renderFiltered(queryRaw: String) {
             listContainer.removeAllViews()
             val q = queryRaw.trim().lowercase().removePrefix("@")
+            val paddedUid = AppStore.normalizeUidQuery(q)
             val filtered = if (q.isEmpty()) allCandidates else {
                 allCandidates.filter {
                     it.displayName.lowercase().contains(q) ||
                         it.username.lowercase().contains(q) ||
-                        it.userId.contains(q)
+                        it.userId.contains(q) ||
+                        (paddedUid.isNotEmpty() && AppStore.normalizeUidQuery(it.userId) == paddedUid)
                 }
             }
             if (filtered.isEmpty()) {

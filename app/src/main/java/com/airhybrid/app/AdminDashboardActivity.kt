@@ -21,6 +21,7 @@ import com.airhybrid.app.core.AccountEnforcement
 import com.airhybrid.app.core.AppStore
 import com.airhybrid.app.core.DiscoverUser
 import com.airhybrid.app.core.EnforcementAction
+import com.airhybrid.app.core.FirebaseSyncManager
 import com.airhybrid.app.core.ModerationReport
 import com.airhybrid.app.core.StaffRole
 import com.airhybrid.app.service.RelayService
@@ -34,7 +35,7 @@ import java.util.Locale
  * Meta/Instagram-style 3-Tier RBAC Trust & Safety Dashboard (`OWNER -> ADMIN -> MODERATOR`).
  *
  * Strictly enforces:
- * - Only OWNER (@alaminislam3829 | ID: 985487 | OTP Gmail) sees `Manage Staff` tab and can
+ * - Only OWNER (@alaminislam3829 | ID: 0000000001 | OTP Gmail) sees `Manage Staff` tab and can
  *   appoint/remove ADMIN or MODERATOR roles via `amairsms/v1/admin/roles`.
  * - OWNER is immutable: NO Admin, Mod, or remote packet can ban/suspend/warn/demote OWNER.
  * - ADMIN can Warn / Suspend (24h/7d) / Ban / Unban normal USER accounts ONLY.
@@ -89,6 +90,14 @@ class AdminDashboardActivity : AppCompatActivity() {
             bound = true
             if (store.isOwner) {
                 svc.syncMasterStaffRosterIfOwner()
+                lifecycleScope.launch {
+                    FirebaseSyncManager.migrateExistingUsersToSequentialIds(
+                        this@AdminDashboardActivity,
+                        store,
+                        onlyIfNeeded = true
+                    )
+                    refreshAllPanels()
+                }
             }
         }
         override fun onServiceDisconnected(name: ComponentName?) {
@@ -182,7 +191,7 @@ class AdminDashboardActivity : AppCompatActivity() {
                 Toast.makeText(this, "Enter a @username or User ID first", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            val uid = if (q.all { it.isDigit() }) q else ""
+            val uid = if (q.all { it.isDigit() }) AppStore.normalizeUidQuery(q).ifBlank { q } else ""
             val uname = if (uid.isEmpty()) q else ""
             showEnforcementPickerDialog(uname, uid, "")
         }
@@ -442,9 +451,11 @@ class AdminDashboardActivity : AppCompatActivity() {
         val filtered = if (userQuery.isBlank()) {
             discovered
         } else {
+            val paddedQueryUid = AppStore.normalizeUidQuery(userQuery)
             discovered.filter {
                 it.username.contains(userQuery, ignoreCase = true) ||
                     it.userId.contains(userQuery, ignoreCase = true) ||
+                    (paddedQueryUid.isNotEmpty() && AppStore.normalizeUidQuery(it.userId) == paddedQueryUid) ||
                     it.name.contains(userQuery, ignoreCase = true)
             }
         }
@@ -488,7 +499,7 @@ class AdminDashboardActivity : AppCompatActivity() {
             } else ""
             val createdStr = SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(u.createdAt))
             val meta = TextView(this).apply {
-                text = "@${u.username} • ID: ${u.userId.ifBlank { u.deviceId.take(6) }}\n" +
+                text = "@${u.username} • ID: ${u.userId.ifBlank { "Pending" }}\n" +
                     "$statusStr • $onlineStr$verifiedSub\n" +
                     "Reports: $reportCount • Created: $createdStr$flagStr"
                 setTextColor(Color.parseColor("#94A3B8"))
@@ -552,6 +563,33 @@ class AdminDashboardActivity : AppCompatActivity() {
         }
         containerStaffRoster.addView(ownerCard)
 
+        val migrateBtn = actionPill("🔄 Migrate Legacy Users to 10-Digit UIDs (51+)", "#103529", "#25D366") {
+            lifecycleScope.launch {
+                Toast.makeText(this@AdminDashboardActivity, "Scanning Firestore users…", Toast.LENGTH_SHORT).show()
+                val res = FirebaseSyncManager.migrateExistingUsersToSequentialIds(
+                    this@AdminDashboardActivity,
+                    store,
+                    onlyIfNeeded = false
+                )
+                res.onSuccess { count ->
+                    refreshAllPanels()
+                    val msg = if (count > 0) {
+                        "Migrated $count legacy user(s) to sequential 10-digit UIDs"
+                    } else {
+                        "All users already have valid sequential 10-digit UIDs"
+                    }
+                    Toast.makeText(this@AdminDashboardActivity, msg, Toast.LENGTH_LONG).show()
+                }.onFailure { err ->
+                    Toast.makeText(
+                        this@AdminDashboardActivity,
+                        "Migration failed: ${err.message}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+        containerStaffRoster.addView(migrateBtn)
+
         val roster = store.getStaffRoster().entries.sortedByDescending { it.value.rank }
         if (roster.isEmpty()) {
             containerStaffRoster.addView(emptyHint("No Admins or Moderators appointed yet."))
@@ -600,11 +638,15 @@ class AdminDashboardActivity : AppCompatActivity() {
                 Toast.makeText(this, "Enter a @username or User ID above", Toast.LENGTH_SHORT).show()
                 return@actionPill
             }
+            val paddedRaw = AppStore.normalizeUidQuery(raw)
             val matched = store.getDiscoverUsers().firstOrNull {
-                it.username.equals(raw, true) || it.userId == raw || it.deviceId == raw
+                it.username.equals(raw, true) ||
+                    it.userId == raw ||
+                    (paddedRaw.isNotEmpty() && AppStore.normalizeUidQuery(it.userId) == paddedRaw) ||
+                    it.deviceId == raw
             }
             val u = matched?.username ?: if (raw.all { it.isDigit() }) "" else raw
-            val uid = matched?.userId ?: if (raw.all { it.isDigit() }) raw else ""
+            val uid = matched?.userId ?: if (raw.all { it.isDigit() }) paddedRaw.ifBlank { raw } else ""
             showVerifiedPlanPickerDialog(u, uid, matched?.deviceId.orEmpty())
         }
         containerStaffRoster.addView(btnGrantFromInput)
@@ -719,15 +761,19 @@ class AdminDashboardActivity : AppCompatActivity() {
             Toast.makeText(this, "Enter a @username or User ID", Toast.LENGTH_SHORT).show()
             return
         }
-        if (store.isOwnerAccountPublic(raw, raw)) {
+        val paddedRaw = AppStore.normalizeUidQuery(raw)
+        if (store.isOwnerAccountPublic(paddedRaw.ifBlank { raw }, raw)) {
             Toast.makeText(this, "OWNER account is permanent and cannot be modified", Toast.LENGTH_SHORT).show()
             return
         }
         val matched = store.getDiscoverUsers().firstOrNull {
-            it.username.equals(raw, true) || it.userId == raw || it.deviceId == raw
+            it.username.equals(raw, true) ||
+                it.userId == raw ||
+                (paddedRaw.isNotEmpty() && AppStore.normalizeUidQuery(it.userId) == paddedRaw) ||
+                it.deviceId == raw
         }
         val targetU = matched?.username ?: if (raw.all { it.isDigit() }) "" else raw
-        val targetUid = matched?.userId ?: if (raw.all { it.isDigit() }) raw else ""
+        val targetUid = matched?.userId ?: if (raw.all { it.isDigit() }) paddedRaw.ifBlank { raw } else ""
         val targetDid = matched?.deviceId.orEmpty()
         val ok = relayService?.publishOwnerRoleUpdate(targetU, targetUid, targetDid, role) == true
         etStaffTarget.setText("")
