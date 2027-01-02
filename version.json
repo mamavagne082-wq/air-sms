@@ -4,5 +4,5 @@
   "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.8.0/app-arm64-v8a-release.apk",
   "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.8.0/app-armeabi-v7a-release.apk",
   "changelog": "Reliable Atomic Friend Requests, Persistent State & Live 10-Digit UID Cache Sync (v4.8.0): Fixed Add Friend / Confirm intermittent reverts by resolving real Firestore user document IDs, atomically writing friend_requests + sent_requests in WriteBatch with persistence-safe commit handling and exact Firebase exception diagnostics, and filtering confirmed/deleted requests persistently; added automatic Owner startup migrationV1Done check (Source.SERVER), manual 'Migrate All User IDs (10-Digit)' button in Admin Dashboard, and live displayId cache upgrades across Contact Info, User Profile, Friends, Chats, and Requests.",
-  "apkSizeBytes": 15625731
+  "apkSizeBytes": 15642227
 }
