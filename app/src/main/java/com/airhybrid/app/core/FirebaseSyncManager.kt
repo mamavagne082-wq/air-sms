@@ -4,11 +4,14 @@ import android.content.Context
 import android.util.Log
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.firestore.DocumentChange
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.FirebaseFirestoreSettings
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.Source
 import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,10 +45,12 @@ object FirebaseSyncManager {
     private const val COL_SYSTEM = "system"
     private const val DOC_COUNTERS = "counters"
     private const val FIELD_LAST_USER_ID = "lastUserId"
+    private const val FIELD_MIGRATION_V1_DONE = "migrationV1Done"
     private const val COL_CALLS = "calls"
     private const val COL_MAILBOXES = "mailboxes"
     private const val SUBCOL_PACKETS = "packets"
     private const val SUBCOL_FRIEND_REQUESTS = "friend_requests"
+    private const val SUBCOL_SENT_REQUESTS = "sent_requests"
     private const val SUBCOL_FOLLOWERS = "followers"
     private const val SUBCOL_FOLLOWING = "following"
     private const val SUBCOL_FRIENDS = "friends"
@@ -57,6 +62,27 @@ object FirebaseSyncManager {
     private const val DOC_STAFF_ROSTER = "staff_roster"
     private const val DOC_VERIFIED_GRANTS = "verified_grants"
 
+    data class UidMigrationSummary(
+        val migratedCount: Int,
+        val firstAssignedUid: String = "",
+        val lastAssignedUid: String = "",
+        val highestCounterNum: Long = AppStore.RESERVED_UID_MAX,
+        val alreadyDoneFlag: Boolean = false
+    ) {
+        fun summaryText(): String = when {
+            migratedCount > 1 -> "Migrated $migratedCount users: $firstAssignedUid–$lastAssignedUid"
+            migratedCount == 1 -> "Migrated 1 user: $firstAssignedUid"
+            else -> "All users already migrated (lastUserId: ${AppStore.formatSequentialUid(highestCounterNum)})"
+        }
+    }
+
+    private data class ResolvedUserDoc(
+        val docId: String,
+        val canonicalUsername: String,
+        val displayId: String,
+        val authUid: String
+    )
+
     private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val authMutex = Mutex()
     private val uidAllocMutex = Mutex()
@@ -65,12 +91,16 @@ object FirebaseSyncManager {
     @Volatile
     private var initialized = false
 
+    @Volatile
+    private var lastAuthError: String? = null
+
     private var usersReg: ListenerRegistration? = null
     private var rosterReg: ListenerRegistration? = null
     private var verifiedReg: ListenerRegistration? = null
     private var mailboxUsernameReg: ListenerRegistration? = null
     private var mailboxUidReg: ListenerRegistration? = null
     private var friendRequestsReg: ListenerRegistration? = null
+    private var sentRequestsReg: ListenerRegistration? = null
     private var followersReg: ListenerRegistration? = null
     private var followingReg: ListenerRegistration? = null
     private var friendsReg: ListenerRegistration? = null
@@ -101,19 +131,80 @@ object FirebaseSyncManager {
         if (!initIfConfigured(context)) return false
         return authMutex.withLock {
             val auth = runCatching { FirebaseAuth.getInstance() }.getOrNull() ?: return@withLock false
-            if (auth.currentUser != null) return@withLock true
-            val ok = withTimeoutOrNull(4500L) {
+            if (auth.currentUser != null) {
+                lastAuthError = null
+                return@withLock true
+            }
+            val ok = withTimeoutOrNull(7000L) {
                 suspendCancellableCoroutine<Boolean> { cont ->
                     auth.signInAnonymously()
-                        .addOnSuccessListener { if (cont.isActive) cont.resume(true) }
+                        .addOnSuccessListener {
+                            lastAuthError = null
+                            if (cont.isActive) cont.resume(true)
+                        }
                         .addOnFailureListener { e ->
-                            Log.w(TAG, "Firebase Auth skip/fail: ${e.message}")
+                            val code = (e as? FirebaseAuthException)?.errorCode
+                            lastAuthError = listOfNotNull(code, e.localizedMessage ?: e.message)
+                                .joinToString(": ").ifBlank { "Anonymous auth failed" }
+                            Log.w(TAG, "Firebase Auth skip/fail: $lastAuthError")
                             if (cont.isActive) cont.resume(false)
                         }
                 }
             }
+            if (ok == null) {
+                lastAuthError = "Firebase Auth sign-in timed out"
+            }
             ok == true
         }
+    }
+
+    private fun formatFirestoreError(e: Throwable, fallback: String): String {
+        val ffe = e as? FirebaseFirestoreException
+        val codeName = ffe?.code?.name
+        val msg = e.localizedMessage ?: e.message
+        return listOfNotNull(codeName, msg).joinToString(": ").ifBlank { fallback }
+    }
+
+    private fun isHardFirestoreRejection(e: Throwable): Boolean {
+        val code = (e as? FirebaseFirestoreException)?.code ?: return true
+        return when (code) {
+            FirebaseFirestoreException.Code.PERMISSION_DENIED,
+            FirebaseFirestoreException.Code.UNAUTHENTICATED,
+            FirebaseFirestoreException.Code.INVALID_ARGUMENT,
+            FirebaseFirestoreException.Code.FAILED_PRECONDITION,
+            FirebaseFirestoreException.Code.NOT_FOUND,
+            FirebaseFirestoreException.Code.OUT_OF_RANGE,
+            FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED -> true
+            else -> false
+        }
+    }
+
+    /**
+     * Persistence-safe await for Firestore writes/batches:
+     * - Returns exact exception details ONLY on hard Firestore rejections (`PERMISSION_DENIED`,
+     *   `INVALID_ARGUMENT`, etc.).
+     * - When `Source.DEFAULT` offline persistence is active and the write is queued locally during
+     *   network latency/timeout or `UNAVAILABLE`, returns success so UI does NOT prematurely roll back.
+     */
+    private suspend fun awaitFirestoreWrite(
+        task: com.google.android.gms.tasks.Task<Void>,
+        actionLabel: String
+    ): Result<Unit> {
+        val outcome = withTimeoutOrNull(4500L) {
+            suspendCancellableCoroutine<Result<Unit>> { cont ->
+                task.addOnSuccessListener {
+                    if (cont.isActive) cont.resume(Result.success(Unit))
+                }.addOnFailureListener { e ->
+                    Log.w(TAG, "$actionLabel failed: ${e.message}", e)
+                    if (isHardFirestoreRejection(e)) {
+                        if (cont.isActive) cont.resume(Result.failure(IllegalStateException(formatFirestoreError(e, actionLabel))))
+                    } else {
+                        if (cont.isActive) cont.resume(Result.success(Unit))
+                    }
+                }
+            }
+        }
+        return outcome ?: Result.success(Unit)
     }
 
     fun fetchAndRegisterFcmToken(context: Context, store: AppStore) {
@@ -284,6 +375,7 @@ object FirebaseSyncManager {
             ensureFirebaseSession(context)
             val resolvedUid = ensureSequentialUserIdAllocated(context, store)
             val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return@launch
+            val authUid = runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull().orEmpty()
             val doc = hashMapOf<String, Any>(
                 "username" to uname,
                 "deviceId" to store.deviceId,
@@ -295,6 +387,9 @@ object FirebaseSyncManager {
                 "lastSeen" to System.currentTimeMillis(),
                 "createdAt" to store.accountCreatedAtMs
             )
+            if (authUid.isNotBlank()) {
+                doc["authUid"] = authUid
+            }
             if (AppStore.isValidSequentialUid(resolvedUid)) {
                 doc["userId"] = resolvedUid
                 doc["displayId"] = resolvedUid
@@ -405,6 +500,7 @@ object FirebaseSyncManager {
                     .limit(500)
                     .addSnapshotListener { snap, err ->
                         if (err != null || snap == null) return@addSnapshotListener
+                        val uidUpgrades = mutableMapOf<String, String>()
                         for (doc in snap.documents) {
                             val uname = doc.getString("username")?.trim()?.lowercase().orEmpty()
                             val did = doc.getString("deviceId")?.trim().orEmpty()
@@ -422,6 +518,9 @@ object FirebaseSyncManager {
                                     store.updateAssignedUserId(uid)
                                 }
                                 continue
+                            }
+                            if (AppStore.isValidSequentialUid(uid)) {
+                                uidUpgrades[uname] = uid
                             }
                             val name = doc.getString("displayName").orEmpty().ifBlank { uname }
                             val bio = doc.getString("bio").orEmpty()
@@ -454,6 +553,9 @@ object FirebaseSyncManager {
                                 isAccepted = existing?.isAccepted == true
                             )
                             if (peer.isAccepted) store.upsertPeer(peer) else store.upsertKnownPeerOnly(peer)
+                        }
+                        if (uidUpgrades.isNotEmpty()) {
+                            store.applyCloudUidUpdates(uidUpgrades)
                         }
                     }
             }.getOrNull()
@@ -502,7 +604,7 @@ object FirebaseSyncManager {
     ) {
         val myUserDoc = db.collection(COL_USERS).document(myKey)
 
-        // Real-time Incoming Friend Requests
+        // Real-time Incoming Friend Requests (strictly deduplicated against friends & local Confirm/Delete set)
         friendRequestsReg = runCatching {
             myUserDoc.collection(SUBCOL_FRIEND_REQUESTS)
                 .addSnapshotListener { snap, err ->
@@ -518,6 +620,11 @@ object FirebaseSyncManager {
                         val did = doc.getString("deviceId").orEmpty().ifBlank { skey }
                         val dname = doc.getString("displayName").orEmpty().ifBlank { "@$skey" }
                         val ts = doc.getLong("timestamp") ?: System.currentTimeMillis()
+                        if (store.isIncomingRequestSuppressed(skey, suid, did, doc.id, ts)) {
+                            // Clean up lingering already-accepted/dismissed doc in Firestore quietly.
+                            runCatching { doc.reference.delete() }
+                            return@mapNotNull null
+                        }
                         FriendRequestEntry(
                             id = skey,
                             peerId = did,
@@ -534,14 +641,50 @@ object FirebaseSyncManager {
                         if (dc.type == DocumentChange.Type.ADDED) {
                             val d = dc.document
                             val skey = normalizeKey(d.getString("senderKey").orEmpty().ifBlank { d.id })
+                            val suid = d.getString("senderUid").orEmpty().ifBlank { d.getString("userId").orEmpty() }
+                            val did = d.getString("deviceId").orEmpty().ifBlank { skey }
                             val dname = d.getString("displayName").orEmpty().ifBlank { "@$skey" }
-                            if (skey.isNotEmpty() && skey != myKey && !store.isBlocked(skey) &&
-                                store.getPeerByAnyId(skey)?.isAccepted != true
+                            val ts = d.getLong("timestamp") ?: 0L
+                            if (skey.isNotEmpty() && skey != myKey &&
+                                !store.isIncomingRequestSuppressed(skey, suid, did, d.id, ts)
                             ) {
                                 onSocialAlert("FRIEND_REQUEST", skey, dname, "Sent you a friend request")
                             }
                         }
                     }
+                }
+        }.getOrNull()
+
+        // Real-time Outgoing Sent Friend Requests
+        sentRequestsReg = runCatching {
+            myUserDoc.collection(SUBCOL_SENT_REQUESTS)
+                .addSnapshotListener { snap, err ->
+                    if (err != null || snap == null) return@addSnapshotListener
+                    val outgoing = snap.documents.mapNotNull { doc ->
+                        val tkey = normalizeKey(doc.getString("targetKey").orEmpty().ifBlank {
+                            doc.getString("username").orEmpty().ifBlank { doc.id }
+                        })
+                        if (tkey.isEmpty() || tkey == myKey) return@mapNotNull null
+                        if (store.getPeerByAnyId(tkey)?.isAccepted == true) {
+                            runCatching { doc.reference.delete() }
+                            return@mapNotNull null
+                        }
+                        val tuid = doc.getString("targetUid").orEmpty().ifBlank { doc.getString("userId").orEmpty() }
+                        val did = doc.getString("deviceId").orEmpty().ifBlank { tkey }
+                        val dname = doc.getString("displayName").orEmpty().ifBlank { "@$tkey" }
+                        val ts = doc.getLong("timestamp") ?: System.currentTimeMillis()
+                        FriendRequestEntry(
+                            id = tkey,
+                            peerId = did,
+                            userId = tuid,
+                            name = dname,
+                            username = tkey,
+                            timestamp = ts,
+                            isIncoming = false,
+                            route = RouteMode.ONLINE
+                        )
+                    }
+                    store.syncCloudOutgoingRequests(outgoing)
                 }
         }.getOrNull()
 
@@ -753,6 +896,101 @@ object FirebaseSyncManager {
         return processed
     }
 
+    private suspend fun resolveUserDocInfo(
+        db: FirebaseFirestore,
+        store: AppStore,
+        targetUsername: String,
+        targetUserId: String,
+        targetDeviceId: String
+    ): ResolvedUserDoc {
+        val cleanU = normalizeKey(targetUsername)
+        val cleanUid = targetUserId.trim()
+        val paddedUid = AppStore.normalizeUidQuery(cleanUid).ifBlank { cleanUid }
+        val cleanDid = targetDeviceId.trim()
+
+        suspend fun fetchSingleDoc(docId: String): com.google.firebase.firestore.DocumentSnapshot? {
+            if (docId.isBlank()) return null
+            return withTimeoutOrNull(2500L) {
+                suspendCancellableCoroutine<com.google.firebase.firestore.DocumentSnapshot?> { cont ->
+                    db.collection(COL_USERS).document(docId).get()
+                        .addOnSuccessListener { d -> if (cont.isActive) cont.resume(d) }
+                        .addOnFailureListener { if (cont.isActive) cont.resume(null) }
+                }
+            }
+        }
+
+        suspend fun queryFirst(q: com.google.firebase.firestore.Query): com.google.firebase.firestore.DocumentSnapshot? {
+            return withTimeoutOrNull(2500L) {
+                suspendCancellableCoroutine<com.google.firebase.firestore.DocumentSnapshot?> { cont ->
+                    q.limit(1).get()
+                        .addOnSuccessListener { s -> if (cont.isActive) cont.resume(s.documents.firstOrNull()) }
+                        .addOnFailureListener { if (cont.isActive) cont.resume(null) }
+                }
+            }
+        }
+
+        // 1. Direct lookup if keyed by @username
+        if (cleanU.isNotEmpty()) {
+            val d = fetchSingleDoc(cleanU)
+            if (d != null && d.exists()) {
+                return ResolvedUserDoc(
+                    docId = d.id,
+                    canonicalUsername = normalizeKey(d.getString("username").orEmpty().ifBlank { cleanU }),
+                    displayId = d.getString("displayId").orEmpty().ifBlank { d.getString("userId").orEmpty() },
+                    authUid = d.getString("authUid").orEmpty()
+                )
+            }
+            // 2. Fallback query by username field in case docId is a Firebase Auth UID
+            val qByU = queryFirst(db.collection(COL_USERS).whereEqualTo("username", cleanU))
+            if (qByU != null && qByU.exists()) {
+                return ResolvedUserDoc(
+                    docId = qByU.id,
+                    canonicalUsername = normalizeKey(qByU.getString("username").orEmpty().ifBlank { cleanU }),
+                    displayId = qByU.getString("displayId").orEmpty().ifBlank { qByU.getString("userId").orEmpty() },
+                    authUid = qByU.getString("authUid").orEmpty().ifBlank { if (qByU.id != cleanU) qByU.id else "" }
+                )
+            }
+        }
+
+        // 3. Query by 10-digit displayId / legacy userId
+        if (cleanUid.isNotEmpty()) {
+            val qDisp = if (paddedUid.isNotEmpty()) {
+                queryFirst(db.collection(COL_USERS).whereEqualTo("displayId", paddedUid))
+            } else null
+            val qUid = qDisp ?: queryFirst(db.collection(COL_USERS).whereEqualTo("userId", cleanUid))
+                ?: queryFirst(db.collection(COL_USERS).whereEqualTo("authUid", cleanUid))
+            if (qUid != null && qUid.exists()) {
+                return ResolvedUserDoc(
+                    docId = qUid.id,
+                    canonicalUsername = normalizeKey(qUid.getString("username").orEmpty().ifBlank { qUid.id }),
+                    displayId = qUid.getString("displayId").orEmpty().ifBlank { qUid.getString("userId").orEmpty() },
+                    authUid = qUid.getString("authUid").orEmpty()
+                )
+            }
+        }
+
+        // 4. Query by deviceId
+        if (cleanDid.isNotEmpty()) {
+            val qDid = queryFirst(db.collection(COL_USERS).whereEqualTo("deviceId", cleanDid))
+            if (qDid != null && qDid.exists()) {
+                return ResolvedUserDoc(
+                    docId = qDid.id,
+                    canonicalUsername = normalizeKey(qDid.getString("username").orEmpty().ifBlank { qDid.id }),
+                    displayId = qDid.getString("displayId").orEmpty().ifBlank { qDid.getString("userId").orEmpty() },
+                    authUid = qDid.getString("authUid").orEmpty()
+                )
+            }
+        }
+
+        val fallbackKey = resolveCanonicalUserKey(db, store, targetUsername, targetUserId, targetDeviceId)
+        return ResolvedUserDoc(
+            docId = fallbackKey,
+            canonicalUsername = cleanU.ifBlank { fallbackKey },
+            displayId = paddedUid.ifBlank { cleanUid },
+            authUid = ""
+        )
+    }
+
     suspend fun resolveCanonicalUserKey(
         db: FirebaseFirestore,
         store: AppStore,
@@ -867,40 +1105,63 @@ object FirebaseSyncManager {
         targetUserId: String,
         targetDeviceId: String
     ): Result<String> {
-        if (!initIfConfigured(context)) return Result.failure(IllegalStateException("Firebase not ready"))
-        ensureFirebaseSession(context)
+        if (!initIfConfigured(context)) return Result.failure(IllegalStateException("Firebase not initialized"))
+        if (!ensureFirebaseSession(context)) {
+            return Result.failure(
+                IllegalStateException("Auth failed: ${lastAuthError ?: "Firebase Auth session unavailable"}")
+            )
+        }
         val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull()
             ?: return Result.failure(IllegalStateException("Firestore unavailable"))
         val myKey = normalizeKey(store.username)
-        val targetKey = resolveCanonicalUserKey(db, store, targetUsername, targetUserId, targetDeviceId)
-        if (myKey.isEmpty() || targetKey.isEmpty() || targetKey == myKey) {
-            return Result.failure(IllegalStateException("Invalid recipient"))
+        val targetDoc = resolveUserDocInfo(db, store, targetUsername, targetUserId, targetDeviceId)
+        val targetKey = targetDoc.canonicalUsername.ifBlank { targetDoc.docId }
+        if (myKey.isEmpty() || targetDoc.docId.isEmpty() || targetKey == myKey) {
+            return Result.failure(IllegalStateException("Invalid recipient ($targetUsername)"))
         }
-        val privCheck = checkTargetRequestPrivacy(db, store, myKey, targetKey)
+        val privCheck = checkTargetRequestPrivacy(db, store, myKey, targetDoc.docId)
         if (privCheck.isFailure) return Result.failure(privCheck.exceptionOrNull()!!)
 
-        val payload = hashMapOf<String, Any>(
+        val now = System.currentTimeMillis()
+        val myAuthUid = runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull().orEmpty()
+        val incomingPayload = hashMapOf<String, Any>(
             "senderUid" to store.userId,
+            "senderAuthUid" to myAuthUid,
             "senderKey" to myKey,
             "deviceId" to store.deviceId,
             "displayName" to store.displayName,
             "username" to myKey,
-            "timestamp" to System.currentTimeMillis(),
+            "timestamp" to now,
             "status" to "pending"
         )
-        val ok = withTimeoutOrNull(6000L) {
-            suspendCancellableCoroutine<Boolean> { cont ->
-                db.collection(COL_USERS).document(targetKey)
-                    .collection(SUBCOL_FRIEND_REQUESTS).document(myKey)
-                    .set(payload, SetOptions.merge())
-                    .addOnSuccessListener { if (cont.isActive) cont.resume(true) }
-                    .addOnFailureListener { e ->
-                        Log.w(TAG, "sendFriendRequest failed: ${e.message}")
-                        if (cont.isActive) cont.resume(false)
-                    }
-            }
-        } ?: false
-        return if (ok) Result.success(targetKey) else Result.failure(IllegalStateException("Could not send request"))
+        val targetDisc = store.getDiscoverUsers().firstOrNull {
+            normalizeKey(it.username) == targetKey
+        }
+        val outgoingPayload = hashMapOf<String, Any>(
+            "targetUid" to targetDoc.displayId.ifBlank { targetUserId },
+            "targetKey" to targetKey,
+            "targetDocId" to targetDoc.docId,
+            "deviceId" to targetDeviceId.ifBlank { targetDisc?.deviceId.orEmpty() },
+            "displayName" to (targetDisc?.displayTitle() ?: "@$targetKey"),
+            "username" to targetKey,
+            "timestamp" to now,
+            "status" to "pending"
+        )
+        val batch = db.batch()
+        batch.set(
+            db.collection(COL_USERS).document(targetDoc.docId)
+                .collection(SUBCOL_FRIEND_REQUESTS).document(myKey),
+            incomingPayload,
+            SetOptions.merge()
+        )
+        batch.set(
+            db.collection(COL_USERS).document(myKey)
+                .collection(SUBCOL_SENT_REQUESTS).document(targetKey),
+            outgoingPayload,
+            SetOptions.merge()
+        )
+        val commitRes = awaitFirestoreWrite(batch.commit(), "Send friend request")
+        return commitRes.map { targetKey }
     }
 
     suspend fun sendFollowToFirestore(
@@ -910,13 +1171,18 @@ object FirebaseSyncManager {
         targetUserId: String,
         targetDeviceId: String
     ): Result<String> {
-        if (!initIfConfigured(context)) return Result.failure(IllegalStateException("Firebase not ready"))
-        ensureFirebaseSession(context)
+        if (!initIfConfigured(context)) return Result.failure(IllegalStateException("Firebase not initialized"))
+        if (!ensureFirebaseSession(context)) {
+            return Result.failure(
+                IllegalStateException("Auth failed: ${lastAuthError ?: "Firebase Auth session unavailable"}")
+            )
+        }
         val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull()
             ?: return Result.failure(IllegalStateException("Firestore unavailable"))
         val myKey = normalizeKey(store.username)
-        val targetKey = resolveCanonicalUserKey(db, store, targetUsername, targetUserId, targetDeviceId)
-        if (myKey.isEmpty() || targetKey.isEmpty() || targetKey == myKey) {
+        val targetDoc = resolveUserDocInfo(db, store, targetUsername, targetUserId, targetDeviceId)
+        val targetKey = targetDoc.canonicalUsername.ifBlank { targetDoc.docId }
+        if (myKey.isEmpty() || targetDoc.docId.isEmpty() || targetKey == myKey) {
             return Result.failure(IllegalStateException("Invalid recipient"))
         }
         val payload = hashMapOf<String, Any>(
@@ -929,7 +1195,7 @@ object FirebaseSyncManager {
         )
         val batch = db.batch()
         batch.set(
-            db.collection(COL_USERS).document(targetKey).collection(SUBCOL_FOLLOWERS).document(myKey),
+            db.collection(COL_USERS).document(targetDoc.docId).collection(SUBCOL_FOLLOWERS).document(myKey),
             payload,
             SetOptions.merge()
         )
@@ -938,23 +1204,14 @@ object FirebaseSyncManager {
             hashMapOf(
                 "targetKey" to targetKey,
                 "username" to targetKey,
-                "userId" to targetUserId,
+                "userId" to targetDoc.displayId.ifBlank { targetUserId },
                 "deviceId" to targetDeviceId,
                 "timestamp" to System.currentTimeMillis()
             ),
             SetOptions.merge()
         )
-        val ok = withTimeoutOrNull(6000L) {
-            suspendCancellableCoroutine<Boolean> { cont ->
-                batch.commit()
-                    .addOnSuccessListener { if (cont.isActive) cont.resume(true) }
-                    .addOnFailureListener { e ->
-                        Log.w(TAG, "sendFollow failed: ${e.message}")
-                        if (cont.isActive) cont.resume(false)
-                    }
-            }
-        } ?: false
-        return if (ok) Result.success(targetKey) else Result.failure(IllegalStateException("Follow failed"))
+        val commitRes = awaitFirestoreWrite(batch.commit(), "Follow user")
+        return commitRes.map { targetKey }
     }
 
     suspend fun removeFollowInFirestore(
@@ -1014,15 +1271,20 @@ object FirebaseSyncManager {
         if (!initIfConfigured(context)) return null
         ensureFirebaseSession(context)
         val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return null
-        val targetKey = resolveCanonicalUserKey(db, store, targetUsernameRaw, targetUserId, targetDeviceId)
-        if (targetKey.isEmpty()) return null
-        val userRef = db.collection(COL_USERS).document(targetKey)
+        val targetDoc = resolveUserDocInfo(db, store, targetUsernameRaw, targetUserId, targetDeviceId)
+        val targetKey = targetDoc.canonicalUsername.ifBlank { targetDoc.docId }
+        if (targetDoc.docId.isEmpty()) return null
+        val userRef = db.collection(COL_USERS).document(targetDoc.docId)
 
         val baseDoc = withTimeoutOrNull(4500L) {
             suspendCancellableCoroutine<com.google.firebase.firestore.DocumentSnapshot?> { cont ->
-                userRef.get()
+                userRef.get(Source.SERVER)
                     .addOnSuccessListener { d -> if (cont.isActive) cont.resume(d) }
-                    .addOnFailureListener { if (cont.isActive) cont.resume(null) }
+                    .addOnFailureListener {
+                        userRef.get()
+                            .addOnSuccessListener { cached -> if (cont.isActive) cont.resume(cached) }
+                            .addOnFailureListener { if (cont.isActive) cont.resume(null) }
+                    }
             }
         }
 
@@ -1081,6 +1343,9 @@ object FirebaseSyncManager {
                     requestPrivacy = privacy
                 )
             )
+            if (AppStore.isValidSequentialUid(uid)) {
+                store.applyCloudUidUpdates(mapOf(uname to uid))
+            }
         }
 
         val myFriends = store.getMyFriendKeys()
@@ -1201,6 +1466,7 @@ object FirebaseSyncManager {
     fun listenUserSocialCountsLive(
         context: Context,
         targetKeyRaw: String,
+        onUserIdChanged: ((String) -> Unit)? = null,
         onUpdated: (friendsCount: Int?, followersCount: Int?, followingCount: Int?, friendKeys: List<String>?, bio: String?, createdAt: Long?, lastSeen: Long?) -> Unit
     ): List<ListenerRegistration> {
         val targetKey = normalizeKey(targetKeyRaw)
@@ -1211,6 +1477,13 @@ object FirebaseSyncManager {
         runCatching {
             regs.add(userDoc.addSnapshotListener { doc, err ->
                 if (err != null || doc == null || !doc.exists()) return@addSnapshotListener
+                val liveUid = doc.getString("displayId").orEmpty()
+                    .ifBlank { doc.getString("userId").orEmpty() }
+                    .trim()
+                if (AppStore.isValidSequentialUid(liveUid)) {
+                    onUserIdChanged?.invoke(liveUid)
+                    AppStore.getInstance(context).applyCloudUidUpdates(mapOf(targetKey to liveUid))
+                }
                 onUpdated(null, null, null, null, doc.getString("bio"), doc.getLong("createdAt"), doc.getLong("lastSeen"))
             })
         }
@@ -1545,25 +1818,30 @@ object FirebaseSyncManager {
         store: AppStore,
         entry: FriendRequestEntry
     ): Result<Unit> {
-        if (!initIfConfigured(context)) return Result.failure(IllegalStateException("Firebase not ready"))
-        ensureFirebaseSession(context)
+        if (!initIfConfigured(context)) return Result.failure(IllegalStateException("Firebase not initialized"))
+        if (!ensureFirebaseSession(context)) {
+            return Result.failure(
+                IllegalStateException("Auth failed: ${lastAuthError ?: "Firebase Auth session unavailable"}")
+            )
+        }
         val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull()
             ?: return Result.failure(IllegalStateException("Firestore unavailable"))
         val myKey = normalizeKey(store.username)
-        val friendKey = resolveCanonicalUserKey(db, store, entry.username, entry.userId, entry.peerId)
-        if (myKey.isEmpty() || friendKey.isEmpty()) return Result.failure(IllegalStateException("Invalid user"))
+        val friendDoc = resolveUserDocInfo(db, store, entry.username.ifBlank { entry.id }, entry.userId, entry.peerId)
+        val friendKey = friendDoc.canonicalUsername.ifBlank { friendDoc.docId }
+        if (myKey.isEmpty() || friendKey.isEmpty() || friendDoc.docId.isEmpty()) {
+            return Result.failure(IllegalStateException("Invalid user key"))
+        }
 
+        val resolvedFriendUid = friendDoc.displayId.ifBlank { entry.userId }
         val now = System.currentTimeMillis()
         val myUserDoc = db.collection(COL_USERS).document(myKey)
-        val friendUserDoc = db.collection(COL_USERS).document(friendKey)
+        val friendUserDoc = db.collection(COL_USERS).document(friendDoc.docId)
         val batch = db.batch()
-        batch.delete(myUserDoc.collection(SUBCOL_FRIEND_REQUESTS).document(friendKey))
-        batch.delete(friendUserDoc.collection(SUBCOL_FRIEND_REQUESTS).document(myKey))
-        batch.delete(myUserDoc.collection(SUBCOL_MESSAGE_REQUESTS).document(friendKey))
         batch.set(
             myUserDoc.collection(SUBCOL_FRIENDS).document(friendKey),
             hashMapOf(
-                "uid" to entry.userId,
+                "uid" to resolvedFriendUid,
                 "friendKey" to friendKey,
                 "deviceId" to entry.peerId,
                 "displayName" to entry.name.ifBlank { "@$friendKey" },
@@ -1584,18 +1862,22 @@ object FirebaseSyncManager {
             ),
             SetOptions.merge()
         )
+        // Atomically delete ALL possible incoming/sent request doc IDs on both sides so it never resurfaces.
+        val incomingDeleteIds = listOf(friendKey, friendDoc.docId, entry.id, entry.userId, entry.peerId)
+            .map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        incomingDeleteIds.forEach { dId ->
+            batch.delete(myUserDoc.collection(SUBCOL_FRIEND_REQUESTS).document(dId))
+            batch.delete(myUserDoc.collection(SUBCOL_SENT_REQUESTS).document(dId))
+        }
+        val senderDeleteIds = listOf(myKey, store.userId, store.deviceId)
+            .map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        senderDeleteIds.forEach { sId ->
+            batch.delete(friendUserDoc.collection(SUBCOL_SENT_REQUESTS).document(sId))
+            batch.delete(friendUserDoc.collection(SUBCOL_FRIEND_REQUESTS).document(sId))
+        }
+        batch.delete(myUserDoc.collection(SUBCOL_MESSAGE_REQUESTS).document(friendKey))
 
-        val ok = withTimeoutOrNull(6000L) {
-            suspendCancellableCoroutine<Boolean> { cont ->
-                batch.commit()
-                    .addOnSuccessListener { if (cont.isActive) cont.resume(true) }
-                    .addOnFailureListener { e ->
-                        Log.w(TAG, "confirmFriendRequest failed: ${e.message}")
-                        if (cont.isActive) cont.resume(false)
-                    }
-            }
-        } ?: false
-        return if (ok) Result.success(Unit) else Result.failure(IllegalStateException("Could not confirm friend"))
+        return awaitFirestoreWrite(batch.commit(), "Confirm friend request")
     }
 
     suspend fun deleteFriendRequestInFirestore(
@@ -1605,24 +1887,35 @@ object FirebaseSyncManager {
         isOutgoing: Boolean
     ): Result<Unit> {
         if (!initIfConfigured(context)) return Result.success(Unit)
-        ensureFirebaseSession(context)
-        val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return Result.success(Unit)
-        val myKey = normalizeKey(store.username)
-        val otherKey = normalizeKey(senderKeyRaw)
-        if (myKey.isEmpty() || otherKey.isEmpty()) return Result.success(Unit)
-        val docRef = if (isOutgoing) {
-            db.collection(COL_USERS).document(otherKey).collection(SUBCOL_FRIEND_REQUESTS).document(myKey)
-        } else {
-            db.collection(COL_USERS).document(myKey).collection(SUBCOL_FRIEND_REQUESTS).document(otherKey)
+        if (!ensureFirebaseSession(context)) {
+            return Result.failure(
+                IllegalStateException("Auth failed: ${lastAuthError ?: "Firebase Auth session unavailable"}")
+            )
         }
-        val ok = withTimeoutOrNull(5000L) {
-            suspendCancellableCoroutine<Boolean> { cont ->
-                docRef.delete()
-                    .addOnSuccessListener { if (cont.isActive) cont.resume(true) }
-                    .addOnFailureListener { if (cont.isActive) cont.resume(false) }
+        val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull()
+            ?: return Result.failure(IllegalStateException("Firestore unavailable"))
+        val myKey = normalizeKey(store.username)
+        val otherDoc = resolveUserDocInfo(db, store, senderKeyRaw, "", senderKeyRaw)
+        val otherKey = otherDoc.canonicalUsername.ifBlank { normalizeKey(senderKeyRaw) }
+        if (myKey.isEmpty() || otherKey.isEmpty()) return Result.success(Unit)
+
+        val batch = db.batch()
+        val myUserDoc = db.collection(COL_USERS).document(myKey)
+        val otherUserDoc = db.collection(COL_USERS).document(otherDoc.docId.ifBlank { otherKey })
+        if (isOutgoing) {
+            batch.delete(otherUserDoc.collection(SUBCOL_FRIEND_REQUESTS).document(myKey))
+            batch.delete(myUserDoc.collection(SUBCOL_SENT_REQUESTS).document(otherKey))
+            if (otherDoc.docId.isNotBlank() && otherDoc.docId != otherKey) {
+                batch.delete(myUserDoc.collection(SUBCOL_SENT_REQUESTS).document(otherDoc.docId))
             }
-        } ?: false
-        return if (ok) Result.success(Unit) else Result.failure(IllegalStateException("Failed to delete request"))
+        } else {
+            val delIds = listOf(otherKey, otherDoc.docId, senderKeyRaw.trim()).filter { it.isNotBlank() }.distinct()
+            delIds.forEach { dId ->
+                batch.delete(myUserDoc.collection(SUBCOL_FRIEND_REQUESTS).document(dId))
+            }
+            batch.delete(otherUserDoc.collection(SUBCOL_SENT_REQUESTS).document(myKey))
+        }
+        return awaitFirestoreWrite(batch.commit(), if (isOutgoing) "Cancel request" else "Delete friend request")
     }
 
     suspend fun sendMessageRequestToFirestore(
@@ -1728,48 +2021,72 @@ object FirebaseSyncManager {
     }
 
     /**
-     * One-time Owner migration:
-     * - Locks Owner (@alaminislam3829) to `0000000001` (`displayIdNum = 1`).
-     * - Preserves existing non-colliding sequential UIDs (`>= 51`) and converts all legacy
-     *   6-digit / unmigrated accounts sorted ascending by `createdAt` into `0000000051`+.
-     * - Updates `system/counters.lastUserId` to at least the highest assigned ID (`>= 50`).
+     * One-time Owner migration (`system/counters.migrationV1Done`):
+     * - Locks Owner (@alaminislam3829) to `displayId = "0000000001"` (`displayIdNum = 1`).
+     * - Fetches live `users` collection from `Source.SERVER` (never silently marks done offline).
+     * - Separates users who already have valid 10-digit UIDs (`>= 51`) from unmigrated legacy accounts.
+     * - Sorts unmigrated accounts by `createdAt` ascending and assigns `0000000051+` sequentially.
+     * - Updates both Firestore (`userId`, `displayId`, `displayIdNum`, `system/counters`) and local caches.
      */
     suspend fun migrateExistingUsersToSequentialIds(
         context: Context,
         store: AppStore,
         onlyIfNeeded: Boolean = false
-    ): Result<Int> {
+    ): Result<UidMigrationSummary> {
         if (!store.isOwner) {
             return Result.failure(SecurityException("Only Owner can migrate existing UIDs"))
         }
         if (!initIfConfigured(context)) {
             return Result.failure(IllegalStateException("Firebase not initialized"))
         }
-        ensureFirebaseSession(context)
+        if (!ensureFirebaseSession(context)) {
+            return Result.failure(
+                IllegalStateException("Auth required: ${lastAuthError ?: "Firebase Auth session unavailable"}")
+            )
+        }
         val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull()
             ?: return Result.failure(IllegalStateException("Firestore unavailable"))
 
-        val usersSnap = withTimeoutOrNull(10_000L) {
-            suspendCancellableCoroutine<com.google.firebase.firestore.QuerySnapshot?> { cont ->
-                db.collection(COL_USERS).get()
-                    .addOnSuccessListener { s -> if (cont.isActive) cont.resume(s) }
-                    .addOnFailureListener { if (cont.isActive) cont.resume(null) }
-            }
-        } ?: return Result.failure(IllegalStateException("Failed to fetch users collection"))
-
         val counterRef = db.collection(COL_SYSTEM).document(DOC_COUNTERS)
-        val counterSnap = withTimeoutOrNull(5000L) {
+        val counterSnap = withTimeoutOrNull(7000L) {
             suspendCancellableCoroutine<com.google.firebase.firestore.DocumentSnapshot?> { cont ->
-                counterRef.get()
+                counterRef.get(Source.SERVER)
                     .addOnSuccessListener { s -> if (cont.isActive) cont.resume(s) }
-                    .addOnFailureListener { if (cont.isActive) cont.resume(null) }
+                    .addOnFailureListener {
+                        counterRef.get()
+                            .addOnSuccessListener { cached -> if (cont.isActive) cont.resume(cached) }
+                            .addOnFailureListener { if (cont.isActive) cont.resume(null) }
+                    }
             }
         }
+        val currentCounter = counterSnap?.getLong(FIELD_LAST_USER_ID) ?: AppStore.RESERVED_UID_MAX
+        val migrationAlreadyDone = counterSnap?.getBoolean(FIELD_MIGRATION_V1_DONE) == true
+        if (onlyIfNeeded && migrationAlreadyDone && counterSnap?.metadata?.isFromCache != true) {
+            return Result.success(
+                UidMigrationSummary(
+                    migratedCount = 0,
+                    highestCounterNum = maxOf(currentCounter, AppStore.RESERVED_UID_MAX),
+                    alreadyDoneFlag = true
+                )
+            )
+        }
+
+        val usersSnap = withTimeoutOrNull(14_000L) {
+            suspendCancellableCoroutine<com.google.firebase.firestore.QuerySnapshot?> { cont ->
+                db.collection(COL_USERS).get(Source.SERVER)
+                    .addOnSuccessListener { s -> if (cont.isActive) cont.resume(s) }
+                    .addOnFailureListener { e ->
+                        Log.w(TAG, "Server users fetch failed during migration: ${e.message}")
+                        if (cont.isActive) cont.resume(null)
+                    }
+            }
+        } ?: return Result.failure(IllegalStateException("Could not fetch live Firestore users (check internet/rules)"))
 
         val usedNums = mutableSetOf(1L)
         var maxAssignedNum = AppStore.RESERVED_UID_MAX
         val updates = mutableListOf<Pair<com.google.firebase.firestore.DocumentReference, Map<String, Any>>>()
         val legacyDocs = mutableListOf<Triple<String, Long, com.google.firebase.firestore.DocumentSnapshot>>()
+        val allUidMappings = mutableMapOf<String, String>()
 
         for (doc in usersSnap.documents) {
             val uname = normalizeKey(doc.getString("username").orEmpty().ifBlank { doc.id })
@@ -1777,6 +2094,7 @@ object FirebaseSyncManager {
                 val curUid = doc.getString("userId").orEmpty()
                 val curDisp = doc.getString("displayId").orEmpty()
                 val curNum = doc.getLong("displayIdNum") ?: 0L
+                allUidMappings[uname] = AppStore.OWNER_USER_ID
                 if (curUid != AppStore.OWNER_USER_ID || curDisp != AppStore.OWNER_USER_ID || curNum != 1L) {
                     updates.add(
                         doc.reference to hashMapOf(
@@ -1802,6 +2120,7 @@ object FirebaseSyncManager {
             if (isAlreadyValid) {
                 usedNums.add(parsedNum)
                 if (parsedNum > maxAssignedNum) maxAssignedNum = parsedNum
+                if (uname.isNotEmpty()) allUidMappings[uname] = candidate
                 if (curUid != candidate || curDisp != candidate || (doc.getLong("displayIdNum") ?: 0L) != parsedNum) {
                     updates.add(
                         doc.reference to hashMapOf(
@@ -1818,15 +2137,9 @@ object FirebaseSyncManager {
         }
 
         val sortedLegacy = legacyDocs.sortedWith(compareBy({ it.second }, { it.first }))
-        var nextNum = maxOf(
-            AppStore.RESERVED_UID_MAX,
-            maxAssignedNum,
-            counterSnap?.getLong(FIELD_LAST_USER_ID) ?: AppStore.RESERVED_UID_MAX
-        )
-        // If no sequential regular users existed yet beyond reserved base, start right at 51 (after 50).
-        if (maxAssignedNum <= AppStore.RESERVED_UID_MAX) {
-            nextNum = AppStore.RESERVED_UID_MAX
-        }
+        var nextNum = maxOf(AppStore.RESERVED_UID_MAX, maxAssignedNum)
+        var firstAssigned = ""
+        var lastAssigned = ""
 
         for ((uname, _, doc) in sortedLegacy) {
             nextNum += 1L
@@ -1835,6 +2148,9 @@ object FirebaseSyncManager {
             }
             usedNums.add(nextNum)
             val padded = AppStore.formatSequentialUid(nextNum)
+            if (firstAssigned.isEmpty()) firstAssigned = padded
+            lastAssigned = padded
+            if (uname.isNotEmpty()) allUidMappings[uname] = padded
             updates.add(
                 doc.reference to hashMapOf(
                     "userId" to padded,
@@ -1842,61 +2158,68 @@ object FirebaseSyncManager {
                     "displayIdNum" to nextNum
                 )
             )
-            // Keep local cache immediately in sync for the Owner UI.
             val did = doc.getString("deviceId").orEmpty().ifBlank { uname }
-            store.upsertDiscoverUser(
-                DiscoverUser(
-                    deviceId = did,
-                    username = uname,
-                    userId = padded,
-                    name = doc.getString("displayName").orEmpty().ifBlank { "@$uname" },
-                    bio = doc.getString("bio").orEmpty(),
-                    publicKey = doc.getString("publicKey").orEmpty(),
-                    lastSeen = doc.getLong("lastSeen") ?: 0L,
-                    createdAt = doc.getLong("createdAt") ?: 0L,
-                    requestPrivacy = doc.getString("requestPrivacy").orEmpty().ifBlank { RequestPrivacy.EVERYONE.code }
+            if (uname.isNotEmpty() && !uname.equals(store.username, true) && did != store.deviceId) {
+                store.upsertDiscoverUser(
+                    DiscoverUser(
+                        deviceId = did,
+                        username = uname,
+                        userId = padded,
+                        name = doc.getString("displayName").orEmpty().ifBlank { "@$uname" },
+                        bio = doc.getString("bio").orEmpty(),
+                        publicKey = doc.getString("publicKey").orEmpty(),
+                        lastSeen = doc.getLong("lastSeen") ?: 0L,
+                        createdAt = doc.getLong("createdAt") ?: 0L,
+                        requestPrivacy = doc.getString("requestPrivacy").orEmpty().ifBlank { RequestPrivacy.EVERYONE.code }
+                    )
                 )
-            )
-            store.getPeerByAnyId(uname)?.let { existingPeer ->
-                store.upsertPeer(existingPeer.copy(userId = padded))
             }
         }
 
-        val currentCounter = counterSnap?.getLong(FIELD_LAST_USER_ID) ?: 0L
         val targetCounter = maxOf(nextNum, maxAssignedNum, AppStore.RESERVED_UID_MAX)
-        if (onlyIfNeeded && updates.isEmpty() && currentCounter >= targetCounter) {
-            return Result.success(0)
-        }
-
-        if (updates.isNotEmpty() || currentCounter < targetCounter) {
-            updates.add(
-                counterRef to hashMapOf(
-                    FIELD_LAST_USER_ID to targetCounter,
-                    "reservedUntil" to AppStore.RESERVED_UID_MAX,
-                    "ownerUserId" to AppStore.OWNER_USER_ID,
-                    "updatedAt" to System.currentTimeMillis()
-                )
+        updates.add(
+            counterRef to hashMapOf(
+                FIELD_LAST_USER_ID to targetCounter,
+                FIELD_MIGRATION_V1_DONE to true,
+                "reservedUntil" to AppStore.RESERVED_UID_MAX,
+                "ownerUserId" to AppStore.OWNER_USER_ID,
+                "updatedAt" to System.currentTimeMillis()
             )
-        }
+        )
 
         var committed = 0
         for (chunk in updates.chunked(400)) {
             val b = db.batch()
             chunk.forEach { (ref, map) -> b.set(ref, map, SetOptions.merge()) }
-            val ok = withTimeoutOrNull(8000L) {
-                suspendCancellableCoroutine<Boolean> { cont ->
+            val commitOutcome = withTimeoutOrNull(10_000L) {
+                suspendCancellableCoroutine<Result<Unit>> { cont ->
                     b.commit()
-                        .addOnSuccessListener { if (cont.isActive) cont.resume(true) }
-                        .addOnFailureListener { if (cont.isActive) cont.resume(false) }
+                        .addOnSuccessListener { if (cont.isActive) cont.resume(Result.success(Unit)) }
+                        .addOnFailureListener { e ->
+                            if (cont.isActive) {
+                                cont.resume(Result.failure(IllegalStateException(formatFirestoreError(e, "Batch commit failed"))))
+                            }
+                        }
                 }
-            } ?: false
-            if (!ok) {
-                return Result.failure(IllegalStateException("Batch commit interrupted after $committed updates"))
+            } ?: Result.failure(IllegalStateException("Batch commit timed out after $committed updates"))
+            if (commitOutcome.isFailure) {
+                return Result.failure(commitOutcome.exceptionOrNull()!!)
             }
             committed += chunk.size
         }
 
-        return Result.success(sortedLegacy.size)
+        if (allUidMappings.isNotEmpty()) {
+            store.applyCloudUidUpdates(allUidMappings)
+        }
+        return Result.success(
+            UidMigrationSummary(
+                migratedCount = sortedLegacy.size,
+                firstAssignedUid = firstAssigned,
+                lastAssignedUid = lastAssigned,
+                highestCounterNum = targetCounter,
+                alreadyDoneFlag = sortedLegacy.isEmpty()
+            )
+        )
     }
 
     fun stopListeners() {
@@ -1906,6 +2229,7 @@ object FirebaseSyncManager {
         runCatching { mailboxUsernameReg?.remove() }
         runCatching { mailboxUidReg?.remove() }
         runCatching { friendRequestsReg?.remove() }
+        runCatching { sentRequestsReg?.remove() }
         runCatching { followersReg?.remove() }
         runCatching { followingReg?.remove() }
         runCatching { friendsReg?.remove() }
@@ -1916,6 +2240,7 @@ object FirebaseSyncManager {
         mailboxUsernameReg = null
         mailboxUidReg = null
         friendRequestsReg = null
+        sentRequestsReg = null
         followersReg = null
         followingReg = null
         friendsReg = null

@@ -69,6 +69,7 @@ class AdminDashboardActivity : AppCompatActivity() {
     private lateinit var tvMetricOpenReports: TextView
     private lateinit var tvMetricBannedCount: TextView
     private lateinit var etOverviewQuickTarget: EditText
+    private lateinit var btnOverviewMigrateUids: TextView
     private lateinit var containerOverviewLog: LinearLayout
 
     private lateinit var chipReportsOpen: TextView
@@ -91,11 +92,20 @@ class AdminDashboardActivity : AppCompatActivity() {
             if (store.isOwner) {
                 svc.syncMasterStaffRosterIfOwner()
                 lifecycleScope.launch {
-                    FirebaseSyncManager.migrateExistingUsersToSequentialIds(
+                    val migRes = FirebaseSyncManager.migrateExistingUsersToSequentialIds(
                         this@AdminDashboardActivity,
                         store,
                         onlyIfNeeded = true
                     )
+                    migRes.onSuccess { summary ->
+                        if (summary.migratedCount > 0) {
+                            Toast.makeText(
+                                this@AdminDashboardActivity,
+                                summary.summaryText(),
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
                     refreshAllPanels()
                 }
             }
@@ -131,7 +141,9 @@ class AdminDashboardActivity : AppCompatActivity() {
         tvMetricOpenReports = findViewById(R.id.tvMetricOpenReports)
         tvMetricBannedCount = findViewById(R.id.tvMetricBannedCount)
         etOverviewQuickTarget = findViewById(R.id.etOverviewQuickTarget)
+        btnOverviewMigrateUids = findViewById(R.id.btnOverviewMigrateUids)
         containerOverviewLog = findViewById(R.id.containerOverviewLog)
+        btnOverviewMigrateUids.setOnClickListener { triggerManualUidMigration() }
 
         chipReportsOpen = findViewById(R.id.chipReportsOpen)
         chipReportsAll = findViewById(R.id.chipReportsAll)
@@ -234,8 +246,35 @@ class AdminDashboardActivity : AppCompatActivity() {
                 StaffRole.USER -> Color.GRAY
             }
         )
-        // Strict Owner-only visibility for Manage Staff tab
+        // Strict Owner-only visibility for Manage Staff tab & manual UID migration button
         tabStaff.visibility = if (store.isOwner) View.VISIBLE else View.GONE
+        btnOverviewMigrateUids.visibility = if (store.isOwner) View.VISIBLE else View.GONE
+    }
+
+    private fun triggerManualUidMigration() {
+        if (!store.isOwner) return
+        lifecycleScope.launch {
+            Toast.makeText(this@AdminDashboardActivity, "Scanning Firestore users…", Toast.LENGTH_SHORT).show()
+            val res = FirebaseSyncManager.migrateExistingUsersToSequentialIds(
+                this@AdminDashboardActivity,
+                store,
+                onlyIfNeeded = false
+            )
+            res.onSuccess { summary ->
+                refreshAllPanels()
+                Toast.makeText(
+                    this@AdminDashboardActivity,
+                    summary.summaryText(),
+                    Toast.LENGTH_LONG
+                ).show()
+            }.onFailure { err ->
+                Toast.makeText(
+                    this@AdminDashboardActivity,
+                    "Migration failed: ${err.message}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
     }
 
     private fun selectTab(tab: DashTab) {
@@ -563,30 +602,8 @@ class AdminDashboardActivity : AppCompatActivity() {
         }
         containerStaffRoster.addView(ownerCard)
 
-        val migrateBtn = actionPill("🔄 Migrate Legacy Users to 10-Digit UIDs (51+)", "#103529", "#25D366") {
-            lifecycleScope.launch {
-                Toast.makeText(this@AdminDashboardActivity, "Scanning Firestore users…", Toast.LENGTH_SHORT).show()
-                val res = FirebaseSyncManager.migrateExistingUsersToSequentialIds(
-                    this@AdminDashboardActivity,
-                    store,
-                    onlyIfNeeded = false
-                )
-                res.onSuccess { count ->
-                    refreshAllPanels()
-                    val msg = if (count > 0) {
-                        "Migrated $count legacy user(s) to sequential 10-digit UIDs"
-                    } else {
-                        "All users already have valid sequential 10-digit UIDs"
-                    }
-                    Toast.makeText(this@AdminDashboardActivity, msg, Toast.LENGTH_LONG).show()
-                }.onFailure { err ->
-                    Toast.makeText(
-                        this@AdminDashboardActivity,
-                        "Migration failed: ${err.message}",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-            }
+        val migrateBtn = actionPill("Migrate All User IDs (10-Digit)", "#103529", "#25D366") {
+            triggerManualUidMigration()
         }
         containerStaffRoster.addView(migrateBtn)
 

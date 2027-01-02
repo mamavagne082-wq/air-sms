@@ -292,7 +292,16 @@ class UserProfileActivity : AppCompatActivity() {
 
     private fun attachLiveListeners(key: String) {
         liveRegs.forEach { runCatching { it.remove() } }
-        liveRegs = FirebaseSyncManager.listenUserSocialCountsLive(this, key) { fr, flw, flwing, fKeys, bio, createdAt, lastSeen ->
+        liveRegs = FirebaseSyncManager.listenUserSocialCountsLive(
+            context = this,
+            targetKeyRaw = key,
+            onUserIdChanged = { liveUid ->
+                if (AppStore.isValidSequentialUid(liveUid) && liveUid != targetUserId) {
+                    targetUserId = liveUid
+                    runOnUiThread { renderState() }
+                }
+            }
+        ) { fr, flw, flwing, fKeys, bio, createdAt, lastSeen ->
             var changed = false
             if (fr != null && fr != liveFriendsCount) {
                 liveFriendsCount = fr
@@ -399,6 +408,14 @@ class UserProfileActivity : AppCompatActivity() {
                 cm.setPrimaryClip(ClipData.newPlainText("User ID", idVal))
                 Toast.makeText(this, "Copied ID: $idVal", Toast.LENGTH_SHORT).show()
             }
+        }
+        tvHandleMeta.setOnLongClickListener {
+            if (handle.isNotBlank()) {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("Username", "@$handle"))
+                Toast.makeText(this, "Copied @$handle", Toast.LENGTH_SHORT).show()
+                true
+            } else false
         }
 
         tvBio.text = targetBio.ifBlank { "No bio added yet." }
@@ -692,7 +709,7 @@ class UserProfileActivity : AppCompatActivity() {
             if (res.isFailure) {
                 Toast.makeText(
                     this@UserProfileActivity,
-                    res.exceptionOrNull()?.message ?: "Could not send request",
+                    res.exceptionOrNull()?.message ?: "Friend request rejected by Firestore",
                     Toast.LENGTH_LONG
                 ).show()
             } else {
@@ -747,8 +764,16 @@ class UserProfileActivity : AppCompatActivity() {
                 avatarPath = targetAvatarPath
             )
         lifecycleScope.launch {
-            svc.acceptFriendRequest(inc)
-            Toast.makeText(this@UserProfileActivity, "Friend confirmed!", Toast.LENGTH_SHORT).show()
+            val res = svc.acceptFriendRequestResult(inc)
+            res.onSuccess {
+                Toast.makeText(this@UserProfileActivity, "Friend confirmed!", Toast.LENGTH_SHORT).show()
+            }.onFailure { err ->
+                Toast.makeText(
+                    this@UserProfileActivity,
+                    err.message ?: "Could not confirm friend",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
             renderState()
             loadRemoteProfileAndLiveListeners()
         }

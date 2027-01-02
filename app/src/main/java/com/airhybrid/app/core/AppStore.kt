@@ -1169,13 +1169,88 @@ class AppStore private constructor(context: Context) {
     @Synchronized
     fun upsertDiscoverUser(user: DiscoverUser) {
         if (user.deviceId == deviceId || user.username.equals(username, ignoreCase = true)) return
-        val list = getDiscoverUsers().filterNot { it.username.equals(user.username, ignoreCase = true) }.toMutableList()
-        list.add(0, user)
+        val existingList = getDiscoverUsers()
+        val prev = existingList.firstOrNull { it.username.equals(user.username, ignoreCase = true) }
+        val resolvedUid = preferSequentialUid(prev?.userId.orEmpty(), user.userId, user.lastSeen, prev?.lastSeen ?: 0L)
+        val mergedUser = user.copy(
+            userId = resolvedUid,
+            name = user.name.ifBlank { prev?.name.orEmpty() },
+            bio = user.bio.ifBlank { prev?.bio.orEmpty() },
+            publicKey = user.publicKey.ifBlank { prev?.publicKey.orEmpty() },
+            createdAt = if (prev != null && prev.createdAt > 0L && user.createdAt > 0L) {
+                minOf(prev.createdAt, user.createdAt)
+            } else maxOf(prev?.createdAt ?: 0L, user.createdAt)
+        )
+        val list = existingList.filterNot { it.username.equals(user.username, ignoreCase = true) }.toMutableList()
+        list.add(0, mergedUser)
         val trimmed = list.take(150)
         val arr = JSONArray()
         trimmed.forEach { arr.put(it.toPublicJson()) }
         prefs.edit().putString(KEY_DISCOVER_USERS, arr.toString()).apply()
         sharedDiscoverUsersFlow.value = trimmed
+    }
+
+    @Synchronized
+    fun applyCloudUidUpdates(uidByUsername: Map<String, String>) {
+        val cleanMap = uidByUsername
+            .mapKeys { resolveConversationKey(it.key) }
+            .filter { (k, v) -> k.isNotBlank() && isValidSequentialUid(v) }
+        if (cleanMap.isEmpty()) return
+
+        var discChanged = false
+        val discUpdated = getDiscoverUsers().map { d ->
+            val key = resolveConversationKey(d.username.ifBlank { d.deviceId })
+            val newUid = cleanMap[key]
+            if (newUid != null && newUid != d.userId && (!isValidSequentialUid(d.userId) || newUid == OWNER_USER_ID)) {
+                discChanged = true
+                d.copy(userId = newUid)
+            } else d
+        }
+        if (discChanged) {
+            val arr = JSONArray()
+            discUpdated.forEach { arr.put(it.toPublicJson()) }
+            prefs.edit().putString(KEY_DISCOVER_USERS, arr.toString()).apply()
+            sharedDiscoverUsersFlow.value = discUpdated
+        }
+
+        var peersChanged = false
+        val peersUpdated = readPeerArray(KEY_PEERS).map { p ->
+            val key = p.canonicalConversationKey()
+            val newUid = cleanMap[key]
+            if (newUid != null && newUid != p.userId && (!isValidSequentialUid(p.userId) || newUid == OWNER_USER_ID)) {
+                peersChanged = true
+                p.copy(userId = newUid)
+            } else p
+        }
+        if (peersChanged) savePeers(peersUpdated, emit = true)
+
+        var knownChanged = false
+        val knownUpdated = readPeerArray(KEY_KNOWN_PEERS).map { kp ->
+            val key = kp.canonicalConversationKey()
+            val newUid = cleanMap[key]
+            if (newUid != null && newUid != kp.userId && (!isValidSequentialUid(kp.userId) || newUid == OWNER_USER_ID)) {
+                knownChanged = true
+                kp.copy(userId = newUid)
+            } else kp
+        }
+        if (knownChanged) saveKnownPeers(knownUpdated)
+
+        fun upgradeReqList(prefKey: String) {
+            val cur = readRequestArray(prefKey)
+            var changed = false
+            val next = cur.map { r ->
+                val key = resolveConversationKey(r.username.ifBlank { r.id })
+                val newUid = cleanMap[key]
+                if (newUid != null && newUid != r.userId && !isValidSequentialUid(r.userId)) {
+                    changed = true
+                    r.copy(userId = newUid)
+                } else r
+            }
+            if (changed) saveRequestArray(prefKey, next)
+        }
+        upgradeReqList(KEY_INCOMING_REQUESTS)
+        upgradeReqList(KEY_OUTGOING_REQUESTS)
+        upgradeReqList(KEY_FOLLOWERS)
     }
 
     @Synchronized
@@ -1799,11 +1874,98 @@ class AppStore private constructor(context: Context) {
     }
 
     @Synchronized
+    fun recordDismissedRequestKeys(keys: List<String>, ts: Long = System.currentTimeMillis()) {
+        val cleanKeys = keys.map { it.trim().lowercase().removePrefix("@") }
+            .filter { it.isNotBlank() }
+        if (cleanKeys.isEmpty()) return
+        val obj = runCatching { JSONObject(prefs.getString(KEY_DISMISSED_REQUESTS, null) ?: "{}") }
+            .getOrDefault(JSONObject())
+        cleanKeys.forEach { k ->
+            val prev = obj.optLong(k, 0L)
+            if (ts > prev) obj.put(k, ts)
+        }
+        // Keep bounded to most recent 300 entries
+        if (obj.length() > 300) {
+            val sorted = buildList {
+                val it = obj.keys()
+                while (it.hasNext()) {
+                    val key = it.next()
+                    add(key to obj.optLong(key, 0L))
+                }
+            }.sortedByDescending { it.second }.take(300)
+            val trimmed = JSONObject()
+            sorted.forEach { (k, v) -> trimmed.put(k, v) }
+            prefs.edit().putString(KEY_DISMISSED_REQUESTS, trimmed.toString()).apply()
+        } else {
+            prefs.edit().putString(KEY_DISMISSED_REQUESTS, obj.toString()).apply()
+        }
+    }
+
+    @Synchronized
+    fun isIncomingRequestSuppressed(
+        senderKey: String,
+        senderUid: String = "",
+        deviceId: String = "",
+        docId: String = "",
+        requestTs: Long = 0L
+    ): Boolean {
+        val convKey = resolveConversationKey(senderKey.ifBlank { docId })
+        if (isBlocked(convKey) || isBlocked(senderKey)) return true
+        if (getPeerByAnyId(convKey)?.isAccepted == true ||
+            (senderUid.isNotBlank() && getPeerByAnyId(senderUid)?.isAccepted == true) ||
+            (deviceId.isNotBlank() && getPeerByAnyId(deviceId)?.isAccepted == true) ||
+            (docId.isNotBlank() && getPeerByAnyId(docId)?.isAccepted == true)
+        ) {
+            return true
+        }
+        val obj = runCatching { JSONObject(prefs.getString(KEY_DISMISSED_REQUESTS, null) ?: "{}") }
+            .getOrNull() ?: return false
+        val candidates = listOf(convKey, senderKey, senderUid, deviceId, docId)
+            .map { it.trim().lowercase().removePrefix("@") }
+            .filter { it.isNotBlank() }
+        val maxDismissedTs = candidates.maxOfOrNull { obj.optLong(it, 0L) } ?: 0L
+        if (maxDismissedTs <= 0L) return false
+        // Suppress if request arrived before or right around our local Confirm/Delete action.
+        return requestTs <= 0L || requestTs <= maxDismissedTs + 1500L
+    }
+
+    @Synchronized
     fun replaceIncomingRequests(list: List<FriendRequestEntry>) {
         val cleaned = list
-            .filterNot { isBlocked(it.id) || getPeerByAnyId(it.id)?.isAccepted == true }
+            .filterNot {
+                isIncomingRequestSuppressed(
+                    senderKey = it.username.ifBlank { it.id },
+                    senderUid = it.userId,
+                    deviceId = it.peerId,
+                    docId = it.id,
+                    requestTs = it.timestamp
+                )
+            }
             .distinctBy { resolveConversationKey(it.id) }
         saveRequestArray(KEY_INCOMING_REQUESTS, cleaned)
+    }
+
+    @Synchronized
+    fun syncCloudOutgoingRequests(cloudList: List<FriendRequestEntry>) {
+        val now = System.currentTimeMillis()
+        val byKey = linkedMapOf<String, FriendRequestEntry>()
+        cloudList.forEach { entry ->
+            val ck = resolveConversationKey(entry.username.ifBlank { entry.id })
+            if (ck.isNotBlank() && getPeerByAnyId(ck)?.isAccepted != true && !isBlocked(ck)) {
+                byKey[ck] = entry.copy(id = ck, isIncoming = false)
+            }
+        }
+        // Preserve freshly-sent optimistic requests for 15s while Firestore offline persistence / server catches up.
+        readRequestArray(KEY_OUTGOING_REQUESTS).forEach { local ->
+            val ck = resolveConversationKey(local.username.ifBlank { local.id })
+            if (ck.isNotBlank() && !byKey.containsKey(ck) &&
+                getPeerByAnyId(ck)?.isAccepted != true &&
+                (now - local.timestamp) < 15_000L
+            ) {
+                byKey[ck] = local
+            }
+        }
+        saveRequestArray(KEY_OUTGOING_REQUESTS, byKey.values.toList())
     }
 
     @Synchronized
@@ -1951,16 +2113,22 @@ class AppStore private constructor(context: Context) {
         cloudFriends.forEach { entry ->
             val convKey = resolveConversationKey(entry.username.ifBlank { entry.userId.ifBlank { entry.id } })
             if (isBlocked(convKey)) return@forEach
+            recordDismissedRequestKeys(
+                listOf(convKey, entry.id, entry.username, entry.userId, entry.peerId),
+                maxOf(entry.timestamp, System.currentTimeMillis())
+            )
             removeIncomingRequest(convKey)
             removeOutgoingRequest(convKey)
             removeMessageRequest(convKey)
             val existing = getPeerByAnyId(convKey) ?: getPeerByAnyId(entry.peerId)
-            if (existing == null || !existing.isAccepted) {
+            if (existing == null || !existing.isAccepted ||
+                (isValidSequentialUid(entry.userId) && !isValidSequentialUid(existing.userId))
+            ) {
                 val peer = Peer(
                     id = existing?.id?.takeIf { it.isNotBlank() } ?: entry.peerId,
                     name = entry.name.ifBlank { existing?.name ?: entry.username },
                     username = entry.username.ifBlank { existing?.username.orEmpty() },
-                    userId = entry.userId.ifBlank { existing?.userId.orEmpty() },
+                    userId = preferSequentialUid(existing?.userId.orEmpty(), entry.userId),
                     email = existing?.email.orEmpty(),
                     avatarPath = entry.avatarPath.ifBlank { existing?.avatarPath.orEmpty() },
                     publicKeyBase64 = existing?.publicKeyBase64.orEmpty(),
@@ -1990,10 +2158,13 @@ class AppStore private constructor(context: Context) {
     fun upsertIncomingRequest(entry: FriendRequestEntry): FriendRequestEntry {
         val convKey = resolveConversationKey(entry.username.ifBlank { entry.email.ifBlank { entry.userId.ifBlank { entry.peerId } } })
         val normalized = entry.copy(id = convKey, isIncoming = true)
+        if (isIncomingRequestSuppressed(convKey, entry.userId, entry.peerId, entry.id, entry.timestamp)) {
+            return normalized
+        }
         val existing = readRequestArray(KEY_INCOMING_REQUESTS).toMutableList()
         val idx = existing.indexOfFirst { it.id == convKey || it.peerId == entry.peerId }
         if (idx >= 0) existing[idx] = normalized.copy(
-            userId = normalized.userId.ifBlank { existing[idx].userId },
+            userId = preferSequentialUid(existing[idx].userId, normalized.userId),
             avatarPath = normalized.avatarPath.ifBlank { existing[idx].avatarPath }
         ) else existing.add(0, normalized)
         saveRequestArray(KEY_INCOMING_REQUESTS, existing)
@@ -2003,8 +2174,18 @@ class AppStore private constructor(context: Context) {
     @Synchronized
     fun removeIncomingRequest(idOrKey: String) {
         val convKey = resolveConversationKey(idOrKey)
-        val remaining = readRequestArray(KEY_INCOMING_REQUESTS).filterNot {
-            it.id == convKey || it.id == idOrKey || it.peerId == idOrKey
+        val existing = readRequestArray(KEY_INCOMING_REQUESTS)
+        val removed = existing.filter {
+            it.id == convKey || it.id == idOrKey || it.peerId == idOrKey ||
+                it.username.equals(convKey, true) || (it.userId.isNotBlank() && it.userId == idOrKey)
+        }
+        val dismissTs = maxOf(System.currentTimeMillis(), removed.maxOfOrNull { it.timestamp } ?: 0L)
+        val extraKeys = removed.flatMap { listOf(it.id, it.username, it.userId, it.peerId) } +
+            listOf(convKey, idOrKey)
+        recordDismissedRequestKeys(extraKeys, dismissTs)
+        val remaining = existing.filterNot {
+            it.id == convKey || it.id == idOrKey || it.peerId == idOrKey ||
+                it.username.equals(convKey, true) || (it.userId.isNotBlank() && it.userId == idOrKey)
         }
         saveRequestArray(KEY_INCOMING_REQUESTS, remaining)
     }
@@ -2031,6 +2212,10 @@ class AppStore private constructor(context: Context) {
 
     @Synchronized
     fun acceptIncomingRequest(entry: FriendRequestEntry): Peer {
+        recordDismissedRequestKeys(
+            listOf(entry.id, entry.username, entry.userId, entry.peerId),
+            maxOf(System.currentTimeMillis(), entry.timestamp)
+        )
         removeIncomingRequest(entry.id)
         removeOutgoingRequest(entry.id)
         removeMessageRequest(entry.id)
@@ -2039,7 +2224,7 @@ class AppStore private constructor(context: Context) {
             id = existing?.id?.takeIf { it.isNotBlank() } ?: entry.peerId,
             name = entry.name.ifBlank { existing?.name ?: entry.username },
             username = entry.username.ifBlank { existing?.username.orEmpty() },
-            userId = entry.userId.ifBlank { existing?.userId.orEmpty() },
+            userId = preferSequentialUid(existing?.userId.orEmpty(), entry.userId),
             email = entry.email.ifBlank { existing?.email.orEmpty() },
             avatarPath = entry.avatarPath.ifBlank { existing?.avatarPath.orEmpty() },
             publicKeyBase64 = existing?.publicKeyBase64.orEmpty(),
@@ -2226,7 +2411,7 @@ class AppStore private constructor(context: Context) {
             unreadCount = maxOf(base.unreadCount, update.unreadCount),
             email = base.email.ifBlank { update.email },
             username = base.username.ifBlank { update.username },
-            userId = base.userId.ifBlank { update.userId },
+            userId = preferSequentialUid(base.userId, update.userId, update.lastSeen, base.lastSeen),
             lastMessagePreview = if (update.lastMessageTime >= base.lastMessageTime && update.lastMessagePreview.isNotBlank())
                 update.lastMessagePreview else base.lastMessagePreview.ifBlank { update.lastMessagePreview },
             lastMessageTime = maxOf(base.lastMessageTime, update.lastMessageTime),
@@ -2815,6 +3000,7 @@ class AppStore private constructor(context: Context) {
 
         private const val KEY_INCOMING_REQUESTS = "incoming_friend_requests"
         private const val KEY_OUTGOING_REQUESTS = "outgoing_friend_requests"
+        private const val KEY_DISMISSED_REQUESTS = "dismissed_friend_requests_map"
         private const val KEY_FOLLOWERS = "social_followers"
         private const val KEY_FOLLOWING_KEYS = "social_following_keys"
         private const val KEY_MESSAGE_REQUESTS = "social_message_requests"
@@ -2898,6 +3084,24 @@ class AppStore private constructor(context: Context) {
             if (s.length != 10 || !s.all { it.isDigit() }) return false
             val num = s.toLongOrNull() ?: return false
             return s == OWNER_USER_ID || num >= FIRST_REGULAR_UID
+        }
+
+        fun preferSequentialUid(
+            current: String,
+            incoming: String,
+            incomingTimestamp: Long = 0L,
+            baseTimestamp: Long = 0L
+        ): String {
+            val cur = current.trim()
+            val inc = incoming.trim()
+            if (inc == OWNER_USER_ID || cur == OWNER_USER_ID) return OWNER_USER_ID
+            if (isValidSequentialUid(inc)) {
+                return if (isValidSequentialUid(cur) && incomingTimestamp in 1 until baseTimestamp) {
+                    cur
+                } else inc
+            }
+            if (isValidSequentialUid(cur)) return cur
+            return inc.ifBlank { cur }
         }
 
         fun normalizeUidQuery(raw: String): String {

@@ -1739,10 +1739,23 @@ class RelayService : Service() {
     }
 
     suspend fun acceptFriendRequest(entry: FriendRequestEntry): Peer {
+        return acceptFriendRequestResult(entry).getOrElse {
+            store.acceptIncomingRequest(entry)
+        }
+    }
+
+    suspend fun acceptFriendRequestResult(entry: FriendRequestEntry): Result<Peer> {
+        store.recordDismissedRequestKeys(
+            listOf(entry.id, entry.username, entry.userId, entry.peerId),
+            maxOf(System.currentTimeMillis(), entry.timestamp)
+        )
         val acceptedPeer = store.acceptIncomingRequest(entry)
         cancelRequestNotification(entry.id)
         if (networkMonitor.hasInternet() && FirebaseSyncManager.initIfConfigured(this)) {
-            FirebaseSyncManager.confirmFriendRequestBidirectional(this, store, entry)
+            val fsRes = FirebaseSyncManager.confirmFriendRequestBidirectional(this, store, entry)
+            if (fsRes.isFailure) {
+                return Result.failure(fsRes.exceptionOrNull() ?: IllegalStateException("Could not confirm friend"))
+            }
         }
         val payload = org.json.JSONObject().apply {
             put("action", "FRIEND_ACCEPT")
@@ -1755,14 +1768,26 @@ class RelayService : Service() {
         routingEngine.sendControlPacketAllTransports(acceptedPeer.id, PacketType.FRIEND_ACCEPT, payload, targets)
         syncMyAvatarToPeerAsync(acceptedPeer.id)
         _peerUpdates.tryEmit(acceptedPeer)
-        return acceptedPeer
+        return Result.success(acceptedPeer)
     }
 
-    suspend fun rejectFriendRequest(entry: FriendRequestEntry) {
+    suspend fun rejectFriendRequest(entry: FriendRequestEntry): Result<Unit> {
+        store.recordDismissedRequestKeys(
+            listOf(entry.id, entry.username, entry.userId, entry.peerId),
+            maxOf(System.currentTimeMillis(), entry.timestamp)
+        )
         store.removeIncomingRequest(entry.id)
         cancelRequestNotification(entry.id)
         if (networkMonitor.hasInternet() && FirebaseSyncManager.initIfConfigured(this)) {
-            FirebaseSyncManager.deleteFriendRequestInFirestore(this, store, entry.id, isOutgoing = false)
+            val fsRes = FirebaseSyncManager.deleteFriendRequestInFirestore(
+                this,
+                store,
+                entry.username.ifBlank { entry.id },
+                isOutgoing = false
+            )
+            if (fsRes.isFailure) {
+                return Result.failure(fsRes.exceptionOrNull() ?: IllegalStateException("Could not delete request"))
+            }
         }
         val payload = org.json.JSONObject().apply {
             put("action", "FRIEND_REJECT")
@@ -1774,12 +1799,21 @@ class RelayService : Service() {
             entry.peerId.takeIf { it.isNotBlank() }
         ).distinct()
         routingEngine.sendControlPacketAllTransports(entry.peerId, PacketType.FRIEND_REJECT, payload, targets)
+        return Result.success(Unit)
     }
 
-    suspend fun cancelOutgoingRequest(entry: FriendRequestEntry) {
+    suspend fun cancelOutgoingRequest(entry: FriendRequestEntry): Result<Unit> {
         store.removeOutgoingRequest(entry.id)
         if (networkMonitor.hasInternet() && FirebaseSyncManager.initIfConfigured(this)) {
-            FirebaseSyncManager.deleteFriendRequestInFirestore(this, store, entry.id, isOutgoing = true)
+            val fsRes = FirebaseSyncManager.deleteFriendRequestInFirestore(
+                this,
+                store,
+                entry.username.ifBlank { entry.id },
+                isOutgoing = true
+            )
+            if (fsRes.isFailure) {
+                return Result.failure(fsRes.exceptionOrNull() ?: IllegalStateException("Could not cancel request"))
+            }
         }
         val payload = org.json.JSONObject().apply {
             put("action", "FRIEND_REJECT")
@@ -1791,6 +1825,7 @@ class RelayService : Service() {
             entry.peerId.takeIf { it.isNotBlank() }
         ).distinct()
         routingEngine.sendControlPacketAllTransports(entry.peerId, PacketType.FRIEND_REJECT, payload, targets)
+        return Result.success(Unit)
     }
 
     suspend fun acceptMessageRequest(entry: com.airhybrid.app.core.MessageRequestEntry): Peer {

@@ -2272,9 +2272,23 @@ class MainActivity : AppCompatActivity() {
                         .setPositiveButton("Send Request") { _, _ ->
                             val svc = relayService
                             if (svc != null) {
-                                lifecycleScope.launch { svc.sendFriendRequest(peer) }
-                                Toast.makeText(this, "Friend request sent to ${peer.displayTitle()}", Toast.LENGTH_SHORT).show()
-                                selectTab(HomeTab.REQUESTS)
+                                lifecycleScope.launch {
+                                    val res = svc.sendFriendRequest(peer)
+                                    if (res.isFailure) {
+                                        Toast.makeText(
+                                            this@MainActivity,
+                                            res.exceptionOrNull()?.message ?: "Request failed",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    } else {
+                                        Toast.makeText(
+                                            this@MainActivity,
+                                            "Friend request sent to ${peer.displayTitle()}",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                        selectTab(HomeTab.REQUESTS)
+                                    }
+                                }
                             }
                         }
                         .setNeutralButton("Add directly") { _, _ ->
@@ -2362,15 +2376,31 @@ class MainActivity : AppCompatActivity() {
             onAccept = { entry ->
                 val svc = relayService ?: return@FriendRequestAdapter
                 lifecycleScope.launch {
-                    val peer = svc.acceptFriendRequest(entry)
-                    Toast.makeText(this@MainActivity, "You and ${peer.displayTitle()} are now friends!", Toast.LENGTH_SHORT).show()
+                    val res = svc.acceptFriendRequestResult(entry)
+                    res.onSuccess { peer ->
+                        Toast.makeText(this@MainActivity, "You and ${peer.displayTitle()} are now friends!", Toast.LENGTH_SHORT).show()
+                    }.onFailure { err ->
+                        Toast.makeText(
+                            this@MainActivity,
+                            err.message ?: "Could not confirm friend request",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                 }
             },
             onRejectOrCancel = { entry ->
                 val svc = relayService ?: return@FriendRequestAdapter
                 lifecycleScope.launch {
-                    svc.rejectFriendRequest(entry)
-                    Toast.makeText(this@MainActivity, "Request deleted", Toast.LENGTH_SHORT).show()
+                    val res = svc.rejectFriendRequest(entry)
+                    res.onSuccess {
+                        Toast.makeText(this@MainActivity, "Request deleted", Toast.LENGTH_SHORT).show()
+                    }.onFailure { err ->
+                        Toast.makeText(
+                            this@MainActivity,
+                            err.message ?: "Could not delete request",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                 }
             },
             staffRoleForEntry = { entry -> store.badgeRoleFor(entry.userId, entry.username, entry.peerId) }
@@ -2495,8 +2525,16 @@ class MainActivity : AppCompatActivity() {
             onRejectOrCancel = { entry ->
                 val svc = relayService ?: return@FriendRequestAdapter
                 lifecycleScope.launch {
-                    svc.cancelOutgoingRequest(entry)
-                    Toast.makeText(this@MainActivity, "Request cancelled", Toast.LENGTH_SHORT).show()
+                    val res = svc.cancelOutgoingRequest(entry)
+                    res.onSuccess {
+                        Toast.makeText(this@MainActivity, "Request cancelled", Toast.LENGTH_SHORT).show()
+                    }.onFailure { err ->
+                        Toast.makeText(
+                            this@MainActivity,
+                            err.message ?: "Could not cancel request",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                 }
             },
             staffRoleForEntry = { entry -> store.badgeRoleFor(entry.userId, entry.username, entry.peerId) }
@@ -2694,9 +2732,13 @@ class MainActivity : AppCompatActivity() {
             val incReq = store.getIncomingRequests().firstOrNull { it.id == convKey }
             if (incReq != null) {
                 lifecycleScope.launch {
-                    val accepted = svc.acceptFriendRequest(incReq)
-                    Toast.makeText(this@MainActivity, "Confirmed friend ${accepted.displayTitle()}", Toast.LENGTH_SHORT).show()
-                    openChat(accepted)
+                    val res = svc.acceptFriendRequestResult(incReq)
+                    res.onSuccess { accepted ->
+                        Toast.makeText(this@MainActivity, "Confirmed friend ${accepted.displayTitle()}", Toast.LENGTH_SHORT).show()
+                        openChat(accepted)
+                    }.onFailure { err ->
+                        Toast.makeText(this@MainActivity, err.message ?: "Could not confirm friend", Toast.LENGTH_LONG).show()
+                    }
                 }
                 return@setOnClickListener
             }
@@ -3338,11 +3380,19 @@ class MainActivity : AppCompatActivity() {
             lifecycleScope.launch {
                 FirebaseSyncManager.ensureSequentialUserIdAllocated(this@MainActivity, store)
                 if (store.isOwner) {
-                    FirebaseSyncManager.migrateExistingUsersToSequentialIds(
+                    val migRes = FirebaseSyncManager.migrateExistingUsersToSequentialIds(
                         this@MainActivity,
                         store,
                         onlyIfNeeded = true
                     )
+                    migRes.onSuccess { summary ->
+                        if (summary.migratedCount > 0) {
+                            Toast.makeText(this@MainActivity, summary.summaryText(), Toast.LENGTH_LONG).show()
+                            refreshPeersList()
+                            refreshFriendsSection()
+                            refreshDiscoverDirectory(store.getDiscoverUsers())
+                        }
+                    }
                 }
                 refreshOwnProfileRoleUi()
             }
@@ -4938,14 +4988,63 @@ class MainActivity : AppCompatActivity() {
         viewContactInfoDot.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, dotColor))
 
         bindPeerNameWithBadge(tvContactInfoName, peer)
-        // Strict Telegram-style privacy: show ONLY @username (and bio/User ID) — NEVER Gmail or phone!
-        val handleParts = buildList {
-            if (peer.username.isNotBlank()) add("@${peer.username}")
-            if (peer.userId.isNotBlank()) add("ID: ${peer.userId}")
-            if (isEmpty()) add("ID: ${peer.id.take(8)}")
+        fun bindContactHandleText(p: Peer) {
+            // Strict Telegram-style privacy: show ONLY @username (and bio/User ID) — NEVER Gmail or phone!
+            val handleParts = buildList {
+                if (p.username.isNotBlank()) add("@${p.username}")
+                if (p.userId.isNotBlank()) add("ID: ${p.userId}")
+                if (isEmpty()) add("ID: ${p.id.take(8)}")
+            }
+            val bioLine = p.bio.takeIf { it.isNotBlank() }?.let { "\n$it" }.orEmpty()
+            tvContactInfoHandle.text = handleParts.joinToString(" • ") + bioLine
         }
-        val bioLine = peer.bio.takeIf { it.isNotBlank() }?.let { "\n$it" }.orEmpty()
-        tvContactInfoHandle.text = handleParts.joinToString(" • ") + bioLine
+        bindContactHandleText(peer)
+        tvContactInfoHandle.setOnClickListener {
+            val latest = currentPeer?.let { store.getPeer(it.id) ?: it } ?: peer
+            val idVal = latest.userId.ifBlank { latest.username }
+            if (idVal.isNotBlank()) {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("AM Air sms ID", idVal))
+                Toast.makeText(this, "Copied ID: $idVal", Toast.LENGTH_SHORT).show()
+            }
+        }
+        tvContactInfoHandle.setOnLongClickListener {
+            val latest = currentPeer?.let { store.getPeer(it.id) ?: it } ?: peer
+            val handleVal = latest.username.takeIf { it.isNotBlank() }?.let { "@$it" }.orEmpty()
+            if (handleVal.isNotBlank()) {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("Username", handleVal))
+                Toast.makeText(this, "Copied $handleVal", Toast.LENGTH_SHORT).show()
+                true
+            } else false
+        }
+        // Always sync live displayId / bio from Firestore when opening Contact info
+        if (!peer.isGroup && peer.canonicalConversationKey() != AppStore.SAVED_MESSAGES_KEY) {
+            val targetConvKey = peer.canonicalConversationKey()
+            lifecycleScope.launch {
+                val snap = FirebaseSyncManager.fetchUserSocialProfile(
+                    context = this@MainActivity,
+                    store = store,
+                    targetUsernameRaw = peer.username.ifBlank { targetConvKey },
+                    targetUserId = peer.userId,
+                    targetDeviceId = peer.id
+                ) ?: return@launch
+                val refreshed = store.getPeerByAnyId(targetConvKey) ?: peer
+                val upgraded = refreshed.copy(
+                    userId = AppStore.preferSequentialUid(refreshed.userId, snap.userId),
+                    bio = snap.bio.ifBlank { refreshed.bio },
+                    name = snap.name.ifBlank { refreshed.name }
+                )
+                if (upgraded.isAccepted) store.upsertPeer(upgraded) else store.upsertKnownPeerOnly(upgraded)
+                if (layoutContactInfoScreen.visibility == View.VISIBLE &&
+                    currentPeer?.canonicalConversationKey() == targetConvKey
+                ) {
+                    currentPeer = upgraded
+                    bindPeerNameWithBadge(tvContactInfoName, upgraded)
+                    bindContactHandleText(upgraded)
+                }
+            }
+        }
         tvContactInfoRoute.text = when (peer.route) {
             RouteMode.ONLINE -> "🟢 Online (Internet)"
             RouteMode.LAN -> "🔵 Local Router / LAN"
