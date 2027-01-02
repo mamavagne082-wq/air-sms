@@ -4,5 +4,5 @@
   "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.3.0/app-arm64-v8a-release.apk",
   "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.3.0/app-armeabi-v7a-release.apk",
   "changelog": "Instant Real-Time Social Sync & Photo Optimization (v4.3.0): Zero-delay Optimistic UI + direct Firestore subcollections (friend_requests, followers, friends, message_requests) with real-time addSnapshotListener + FCM wakeup, redesigned Requests tab (All | Requests | Followers | Friends | Messages filters, Confirm/Delete, Follow Back, Accept/Delete/Block, Friends quick actions & exclusion from Suggestions), Privacy setting (Who can send me requests: Everyone/Followers only/No one), and instant 1080px WebP/JPEG optimistic photo & voice sending.",
-  "apkSizeBytes": 15475395
+  "apkSizeBytes": 15509939
 }
