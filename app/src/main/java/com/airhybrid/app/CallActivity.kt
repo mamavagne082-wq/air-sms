@@ -138,6 +138,7 @@ class CallActivity : AppCompatActivity() {
     private var activeCandidatePairLabel = ""
     private var firestoreCallRegs: List<ListenerRegistration> = emptyList()
     private val localOfferCreated = AtomicBoolean(false)
+    private val remoteOfferAppliedSeq = java.util.concurrent.atomic.AtomicLong(0L)
     private var peerAvatarPath = ""
     private var isSwappedLocalMain = false
     private var isMuted = false

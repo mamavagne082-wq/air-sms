@@ -143,7 +143,6 @@ object FirebaseSyncManager {
         if (uname.isEmpty()) return
         syncScope.launch {
             ensureFirebaseSession(context)
-            backfillMySocialGraphToCloud(context, store)
             val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return@launch
             val doc = hashMapOf<String, Any>(
                 "username" to uname,
@@ -173,7 +172,6 @@ object FirebaseSyncManager {
         if (!initIfConfigured(context) || masterJson.isBlank()) return
         syncScope.launch {
             ensureFirebaseSession(context)
-            backfillMySocialGraphToCloud(context, store)
             val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return@launch
             val payload = hashMapOf<String, Any>(
                 "masterJson" to masterJson,
@@ -191,7 +189,6 @@ object FirebaseSyncManager {
         if (!initIfConfigured(context) || verifiedJson.isBlank()) return
         syncScope.launch {
             ensureFirebaseSession(context)
-            backfillMySocialGraphToCloud(context, store)
             val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return@launch
             val payload = hashMapOf<String, Any>(
                 "verifiedJson" to verifiedJson,
@@ -221,7 +218,6 @@ object FirebaseSyncManager {
 
         syncScope.launch {
             ensureFirebaseSession(context)
-            backfillMySocialGraphToCloud(context, store)
             val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return@launch
             val data = hashMapOf<String, Any>(
                 "messageId" to packet.messageId,
@@ -980,7 +976,6 @@ object FirebaseSyncManager {
         if (myKey.isEmpty()) return
         syncScope.launch {
             ensureFirebaseSession(context)
-            backfillMySocialGraphToCloud(context, store)
             val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return@launch
             val myUserDoc = db.collection(COL_USERS).document(myKey)
             val peers = store.getPeers().filter { !it.isGroup && it.canonicalConversationKey() != AppStore.SAVED_MESSAGES_KEY }
@@ -1108,7 +1103,6 @@ object FirebaseSyncManager {
         if (myKey.isEmpty()) return
         syncScope.launch {
             ensureFirebaseSession(context)
-            backfillMySocialGraphToCloud(context, store)
             val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return@launch
             val docRef = db.collection(COL_USERS).document(myKey)
                 .collection(SUBCOL_PRIVATE_NOTES).document(targetKey)
@@ -1140,7 +1134,6 @@ object FirebaseSyncManager {
         if (callId.isBlank() || offerSdp.isBlank() || !initIfConfigured(context)) return
         syncScope.launch {
             ensureFirebaseSession(context)
-            backfillMySocialGraphToCloud(context, store)
             val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return@launch
             val data = hashMapOf<String, Any>(
                 "callId" to callId,
@@ -1168,7 +1161,6 @@ object FirebaseSyncManager {
         if (callId.isBlank() || answerSdp.isBlank() || !initIfConfigured(context)) return
         syncScope.launch {
             ensureFirebaseSession(context)
-            backfillMySocialGraphToCloud(context, store)
             val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return@launch
             val data = hashMapOf<String, Any>(
                 "callId" to callId,
@@ -1188,7 +1180,6 @@ object FirebaseSyncManager {
         if (callId.isBlank() || !initIfConfigured(context)) return
         syncScope.launch {
             ensureFirebaseSession(context)
-            backfillMySocialGraphToCloud(context, store)
             val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return@launch
             db.collection(COL_CALLS).document(callId)
                 .set(
@@ -1210,7 +1201,6 @@ object FirebaseSyncManager {
         val sub = if (isCaller) SUBCOL_CALLER_CANDS else SUBCOL_CALLEE_CANDS
         syncScope.launch {
             ensureFirebaseSession(context)
-            backfillMySocialGraphToCloud(context, store)
             val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return@launch
             val docId = java.util.UUID.randomUUID().toString()
             db.collection(COL_CALLS).document(callId).collection(sub).document(docId)
@@ -1287,7 +1277,6 @@ object FirebaseSyncManager {
         if (callId.isBlank() || !initIfConfigured(context)) return
         syncScope.launch {
             ensureFirebaseSession(context)
-            backfillMySocialGraphToCloud(context, store)
             val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return@launch
             val callDoc = db.collection(COL_CALLS).document(callId)
             runCatching {
