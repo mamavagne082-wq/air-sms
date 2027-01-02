@@ -26,8 +26,8 @@ android {
         applicationId = "com.airhybrid.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 440
-        versionName = "4.4.0"
+        versionCode = 450
+        versionName = "4.5.0"
 
         buildConfigField("String", "CLOUDFLARE_TURN_KEY_ID", "\"${readTurnConfig("CLOUDFLARE_TURN_KEY_ID")}\"")
         buildConfigField("String", "CLOUDFLARE_TURN_API_TOKEN", "\"${readTurnConfig("CLOUDFLARE_TURN_API_TOKEN")}\"")

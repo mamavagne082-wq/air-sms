@@ -605,6 +605,9 @@ class MainActivity : AppCompatActivity() {
 
         updateStatusDots(RouteMode.ONLINE)
         handleOpenChatIntent(intent)
+        if (intent?.data == null && store.isSignedIn && store.pendingInviteCode.isNotBlank()) {
+            resolveAndOpenPendingInvite(store.pendingInviteCode)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -614,6 +617,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleOpenChatIntent(intent: Intent?) {
+        val dataUri = intent?.data
+        if (dataUri != null && dataUri.scheme.equals("amairsms", true) && dataUri.host.equals("join", true)) {
+            intent.data = null
+            val rawLink = dataUri.toString()
+            if (!store.isSignedIn) {
+                store.pendingInviteCode = rawLink
+                Toast.makeText(this, "Sign in to join invited AM Air community", Toast.LENGTH_LONG).show()
+                return
+            }
+            resolveAndOpenPendingInvite(rawLink)
+            return
+        }
         val openTab = intent?.getStringExtra(EXTRA_OPEN_TAB)?.takeIf { it.isNotBlank() }
         if (openTab != null) {
             intent.removeExtra(EXTRA_OPEN_TAB)
@@ -631,6 +646,31 @@ class MainActivity : AppCompatActivity() {
             openChat(peer)
         } else {
             openChat(Peer(id = rawId, name = rawId.take(16), isAccepted = true))
+        }
+    }
+
+    private fun resolveAndOpenPendingInvite(rawLink: String) {
+        if (rawLink.isBlank() || !store.isSignedIn) return
+        lifecycleScope.launch {
+            val res = CommunityHubRepository.joinByInviteOrDeepLink(this@MainActivity, store, rawLink)
+            store.pendingInviteCode = ""
+            if (res == null) {
+                Toast.makeText(this@MainActivity, "Invite link expired or restricted", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val (hub, chId, isVoiceLink) = res
+            showHomeScreen()
+            selectTab(HomeTab.COMMUNITY)
+            if (isVoiceLink && chId.isNotBlank()) {
+                VoiceRoomActivity.start(this@MainActivity, hub.id, chId, chId)
+            } else if (hub.type == CommunityHubType.SERVER) {
+                selectDiscordServer(hub.id)
+                if (chId.isNotBlank()) {
+                    CommunityActivity.start(this@MainActivity, hub.id, chId, autoJoinVoice = false)
+                }
+            } else {
+                CommunityActivity.start(this@MainActivity, hub.id, chId, autoJoinVoice = false)
+            }
         }
     }
 
@@ -1036,26 +1076,39 @@ class MainActivity : AppCompatActivity() {
             CommunityHubRepository.defaultChannelsForSeed(server.id)
         }
 
-        ChannelCategory.entries.forEach { cat ->
-            val rawCatChannels = channelsList.filter { it.category == cat }
+        val customCats = server.customCategories
+
+        fun renderCatGroup(
+            headerTitle: String,
+            catEnum: ChannelCategory,
+            customTitle: String?,
+            rawCatChannels: List<CommunityChannel>,
+            defaultKind: ChannelKind
+        ) {
             val filteredChannels = if (query.isEmpty()) rawCatChannels else {
                 rawCatChannels.filter { it.name.contains(query, ignoreCase = true) }
             }
-            if (filteredChannels.isEmpty() && query.isNotEmpty()) return@forEach
-            if (filteredChannels.isEmpty() && myHubRole.rank < StaffRole.ADMIN.rank) return@forEach
+            if (filteredChannels.isEmpty() && query.isNotEmpty()) return
+            if (filteredChannels.isEmpty() && myHubRole.rank < StaffRole.ADMIN.rank) return
 
-            val expanded = if (query.isNotEmpty()) true else (discordCategoryExpanded[cat] != false)
+            val expanded = if (query.isNotEmpty()) true else (discordCategoryExpanded[catEnum] != false)
             val catRow = android.widget.LinearLayout(this).apply {
                 orientation = android.widget.LinearLayout.HORIZONTAL
                 gravity = android.view.Gravity.CENTER_VERTICAL
                 setPadding((8 * density).toInt(), (14 * density).toInt(), (8 * density).toInt(), (6 * density).toInt())
                 setOnClickListener {
-                    discordCategoryExpanded[cat] = !expanded
+                    discordCategoryExpanded[catEnum] = !expanded
                     renderDiscordServerChannelTree(server)
+                }
+                setOnLongClickListener {
+                    if (myHubRole.rank >= StaffRole.ADMIN.rank) {
+                        showDiscordCategoryQuickDialog(server, catEnum, customTitle, headerTitle)
+                    }
+                    true
                 }
             }
             catRow.addView(TextView(this).apply {
-                text = "${cat.headerTitle}  ${if (expanded) "⌄" else "›"}"
+                text = "$headerTitle  ${if (expanded) "⌄" else "›"}"
                 setTextColor(android.graphics.Color.parseColor("#949BA4"))
                 textSize = 11.5f
                 setTypeface(null, android.graphics.Typeface.BOLD)
@@ -1072,7 +1125,7 @@ class MainActivity : AppCompatActivity() {
                     textSize = 15f
                     setTypeface(null, android.graphics.Typeface.BOLD)
                     setPadding((10 * density).toInt(), 0, (4 * density).toInt(), 0)
-                    setOnClickListener { showQuickCreateChannelInServer(server) }
+                    setOnClickListener { showQuickCreateChannelInServer(server, catEnum, customTitle.orEmpty(), defaultKind) }
                 })
             }
             containerDiscordChannelTree.addView(catRow)
@@ -1104,12 +1157,21 @@ class MainActivity : AppCompatActivity() {
                                 .putLong("ch_${server.id}_${ch.id}", System.currentTimeMillis())
                                 .apply()
                             renderDiscordRightPanel()
-                            CommunityActivity.start(
-                                context = this@MainActivity,
-                                communityId = server.id,
-                                channelId = ch.id,
-                                autoJoinVoice = ch.kind == ChannelKind.VOICE
-                            )
+                            if (ch.kind == ChannelKind.VOICE) {
+                                VoiceRoomActivity.start(
+                                    context = this@MainActivity,
+                                    communityId = server.id,
+                                    channelId = ch.id,
+                                    channelName = ch.name
+                                )
+                            } else {
+                                CommunityActivity.start(
+                                    context = this@MainActivity,
+                                    communityId = server.id,
+                                    channelId = ch.id,
+                                    autoJoinVoice = false
+                                )
+                            }
                         }
                         setOnLongClickListener {
                             if (myHubRole.rank >= StaffRole.ADMIN.rank) {
@@ -1188,11 +1250,11 @@ class MainActivity : AppCompatActivity() {
                                 gravity = android.view.Gravity.CENTER_VERTICAL
                                 setPadding((30 * density).toInt(), (5 * density).toInt(), (10 * density).toInt(), (5 * density).toInt())
                                 setOnClickListener {
-                                    CommunityActivity.start(
+                                    VoiceRoomActivity.start(
                                         context = this@MainActivity,
                                         communityId = server.id,
                                         channelId = ch.id,
-                                        autoJoinVoice = true
+                                        channelName = ch.name
                                     )
                                 }
                             }
@@ -1227,6 +1289,20 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
+        }
+
+        ChannelCategory.entries.forEach { cat ->
+            val defaultKind = when (cat) {
+                ChannelCategory.ENTRANCE -> ChannelKind.ANNOUNCEMENT
+                ChannelCategory.VOICE -> ChannelKind.VOICE
+                else -> ChannelKind.TEXT
+            }
+            val listForCat = channelsList.filter { it.categoryTitle.isBlank() && it.category == cat }
+            renderCatGroup(server.resolveCategoryLabel(cat), cat, null, listForCat, defaultKind)
+        }
+        customCats.forEach { cTitle ->
+            val listForCat = channelsList.filter { it.categoryTitle.equals(cTitle, true) }
+            renderCatGroup(cTitle, ChannelCategory.CHAT, cTitle, listForCat, ChannelKind.TEXT)
         }
     }
 
@@ -1443,6 +1519,19 @@ class MainActivity : AppCompatActivity() {
             addBtn("＋ Create Channel (Text / Announcement / Voice)", "#FFFFFF", "#23A55A") {
                 showQuickCreateChannelInServer(server)
             }
+            addBtn("📁 Create Category") {
+                showQuickCreateCategoryInServer(server)
+            }
+            addBtn("✏ Edit Server Name & Icon") {
+                showEditDiscordServerDialog(server)
+            }
+        }
+        addBtn("📤 Share Server Invite & Referral Link", "#FFFFFF", "#5865F2") {
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, server.buildShareInviteText())
+            }
+            startActivity(Intent.createChooser(send, "Share AM Air sms Invite"))
         }
         addBtn("⚙ Open Server Settings & Moderation") {
             CommunityActivity.start(this, server.id)
@@ -1450,20 +1539,130 @@ class MainActivity : AppCompatActivity() {
         addBtn("＋ Create New Server / Channel / Group") {
             showCreateCommunityBottomSheet()
         }
+        val canDelete = (myRole == StaffRole.OWNER || store.isOwner) &&
+            (server.id != CommunityHubItem.GLOBAL_SERVER_ID || store.isOwner)
+        if (canDelete) {
+            addBtn("🗑 Delete ${server.name} Permanently", "#F87171", "#3B1A1E") {
+                AlertDialog.Builder(this)
+                    .setTitle("Delete ${server.name}?")
+                    .setMessage("This will permanently delete this server and its channels.")
+                    .setPositiveButton("Delete") { _, _ ->
+                        CommunityHubRepository.deleteCommunityHub(this, store, server.id)
+                        Toast.makeText(this, "Deleted ${server.name}", Toast.LENGTH_SHORT).show()
+                    }
+                    .setNegativeButton(R.string.cancel, null)
+                    .show()
+            }
+        }
         sheet.setContentView(root)
         sheet.show()
     }
 
-    private fun showQuickCreateChannelInServer(server: CommunityHubItem) {
+    private fun showQuickCreateCategoryInServer(server: CommunityHubItem) {
         val input = EditText(this).apply {
-            hint = "Channel name (e.g. memes, voice-lounge)"
+            hint = "Category name (e.g. 🔥 VIP CHAT)"
+            setPadding(44, 24, 44, 12)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Create Category in ${server.name}")
+            .setView(input)
+            .setPositiveButton("Create") { _, _ ->
+                val name = input.text?.toString()?.trim().orEmpty()
+                if (name.isNotEmpty()) {
+                    CommunityHubRepository.createCategory(this, server.id, name)
+                    Toast.makeText(this, "Created category $name", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun showEditDiscordServerDialog(server: CommunityHubItem) {
+        val etName = EditText(this).apply { hint = "Server Name"; setText(server.name); setPadding(40, 20, 40, 12) }
+        val etIcon = EditText(this).apply { hint = "Icon emoji"; setText(server.iconEmoji); setPadding(40, 12, 40, 12) }
+        val etDesc = EditText(this).apply { hint = "Description"; setText(server.description); setPadding(40, 12, 40, 12) }
+        val wrap = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            addView(etName); addView(etIcon); addView(etDesc)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Edit Server Details")
+            .setView(wrap)
+            .setPositiveButton("Save") { _, _ ->
+                val n = etName.text?.toString()?.trim().orEmpty()
+                if (n.isNotEmpty()) {
+                    CommunityHubRepository.updateHubDetails(
+                        this,
+                        server.id,
+                        n,
+                        etIcon.text?.toString().orEmpty(),
+                        etDesc.text?.toString().orEmpty()
+                    )
+                    Toast.makeText(this, "Server updated", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun showDiscordCategoryQuickDialog(
+        server: CommunityHubItem,
+        cat: ChannelCategory,
+        customTitle: String?,
+        currentLabel: String
+    ) {
+        val opts = if (customTitle != null) {
+            arrayOf("Rename Category", "+ Add Channel Here", "Delete Category")
+        } else {
+            arrayOf("Rename Category", "+ Add Channel Here")
+        }
+        AlertDialog.Builder(this)
+            .setTitle(currentLabel)
+            .setItems(opts) { _, which ->
+                when (which) {
+                    0 -> {
+                        val inp = EditText(this).apply { setText(currentLabel); setPadding(44, 24, 44, 12) }
+                        AlertDialog.Builder(this)
+                            .setTitle("Rename Category")
+                            .setView(inp)
+                            .setPositiveButton("Save") { _, _ ->
+                                val n = inp.text?.toString()?.trim().orEmpty()
+                                if (n.isNotEmpty()) {
+                                    CommunityHubRepository.renameCategory(this, server.id, cat, customTitle, n)
+                                }
+                            }
+                            .setNegativeButton(R.string.cancel, null)
+                            .show()
+                    }
+                    1 -> showQuickCreateChannelInServer(server, cat, customTitle.orEmpty(), ChannelKind.TEXT)
+                    2 -> if (customTitle != null) {
+                        CommunityHubRepository.deleteCategory(this, server.id, customTitle)
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun showQuickCreateChannelInServer(
+        server: CommunityHubItem,
+        category: ChannelCategory? = null,
+        categoryTitle: String = "",
+        defaultKind: ChannelKind = ChannelKind.TEXT
+    ) {
+        val input = EditText(this).apply {
+            hint = "Channel name (e.g. memes, Public-Vc)"
             setPadding(44, 24, 44, 12)
         }
         val kinds = arrayOf("💬 Text Channel (#)", "📢 Announcement Channel (Read-Only)", "🔊 Voice Room (Cloudflare TURN)")
-        var chosenKind = ChannelKind.TEXT
+        var chosenKind = defaultKind
+        val defaultIdx = when (defaultKind) {
+            ChannelKind.ANNOUNCEMENT -> 1
+            ChannelKind.VOICE -> 2
+            else -> 0
+        }
         AlertDialog.Builder(this)
             .setTitle("Create Channel in ${server.name}")
-            .setSingleChoiceItems(kinds, 0) { _, idx ->
+            .setSingleChoiceItems(kinds, defaultIdx) { _, idx ->
                 chosenKind = when (idx) {
                     1 -> ChannelKind.ANNOUNCEMENT
                     2 -> ChannelKind.VOICE
@@ -1474,7 +1673,7 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Create") { _, _ ->
                 val name = input.text?.toString()?.trim().orEmpty()
                 if (name.isNotEmpty()) {
-                    CommunityHubRepository.createChannel(this, server.id, name, chosenKind)
+                    CommunityHubRepository.createChannel(this, server.id, name, chosenKind, category, categoryTitle)
                     Toast.makeText(this, "Created ${chosenKind.prefix} $name", Toast.LENGTH_SHORT).show()
                 }
             }
@@ -1486,10 +1685,24 @@ class MainActivity : AppCompatActivity() {
         val lockTxt = if (ch.locked) "Unlock Channel" else "Lock / Mute Channel"
         AlertDialog.Builder(this)
             .setTitle(ch.displayTitle())
-            .setItems(arrayOf(lockTxt, "Delete Channel")) { _, which ->
+            .setItems(arrayOf("Rename Channel", lockTxt, "Delete Channel")) { _, which ->
                 when (which) {
-                    0 -> CommunityHubRepository.setChannelLocked(this, server.id, ch.id, !ch.locked)
-                    1 -> CommunityHubRepository.deleteChannel(this, server.id, ch.id)
+                    0 -> {
+                        val inp = EditText(this).apply { setText(ch.name); setPadding(44, 24, 44, 12) }
+                        AlertDialog.Builder(this)
+                            .setTitle("Rename Channel")
+                            .setView(inp)
+                            .setPositiveButton("Save") { _, _ ->
+                                val n = inp.text?.toString()?.trim().orEmpty()
+                                if (n.isNotEmpty()) {
+                                    CommunityHubRepository.renameChannel(this, server.id, ch.id, n)
+                                }
+                            }
+                            .setNegativeButton(R.string.cancel, null)
+                            .show()
+                    }
+                    1 -> CommunityHubRepository.setChannelLocked(this, server.id, ch.id, !ch.locked)
+                    2 -> CommunityHubRepository.deleteChannel(this, server.id, ch.id)
                 }
             }
             .setNegativeButton(R.string.cancel, null)
@@ -1718,24 +1931,28 @@ class MainActivity : AppCompatActivity() {
 
     private fun showJoinByInviteCodeDialog() {
         val input = EditText(this).apply {
-            hint = "Enter Invite Link or Code (e.g. AMGLOBAL)"
+            hint = "Enter Invite Link (amairsms://join/...) or Code"
             setPadding(44, 24, 44, 12)
         }
         AlertDialog.Builder(this)
-            .setTitle("Join Server or Group")
+            .setTitle("Join Server, Channel or Group")
             .setView(input)
             .setPositiveButton("Join") { _, _ ->
-                val raw = input.text?.toString()?.trim().orEmpty().substringAfterLast("/")
+                val raw = input.text?.toString()?.trim().orEmpty()
                 lifecycleScope.launch {
-                    val hub = CommunityHubRepository.joinByInviteCode(this@MainActivity, store, raw)
-                    if (hub != null) {
-                        if (hub.type == CommunityHubType.SERVER) {
+                    val res = CommunityHubRepository.joinByInviteOrDeepLink(this@MainActivity, store, raw)
+                    if (res != null) {
+                        val (hub, chId, isVoiceLink) = res
+                        if (isVoiceLink && chId.isNotBlank()) {
+                            VoiceRoomActivity.start(this@MainActivity, hub.id, chId, chId)
+                        } else if (hub.type == CommunityHubType.SERVER) {
                             selectDiscordServer(hub.id)
+                            if (chId.isNotBlank()) CommunityActivity.start(this@MainActivity, hub.id, chId)
                         } else {
-                            CommunityActivity.start(this@MainActivity, hub.id)
+                            CommunityActivity.start(this@MainActivity, hub.id, chId)
                         }
                     } else {
-                        Toast.makeText(this@MainActivity, "Invite code not found or restricted", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this@MainActivity, "Invite link or code not found", Toast.LENGTH_SHORT).show()
                     }
                 }
             }
@@ -2348,9 +2565,11 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.rowDiscordServerHeader).setOnClickListener { showDiscordServerSettingsSheet() }
         findViewById<View>(R.id.btnDiscordServerInvite).setOnClickListener {
             val srv = allHubItems.firstOrNull { it.id == discordSelectedServerId } ?: return@setOnClickListener
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("AM Air Invite", srv.inviteCode))
-            Toast.makeText(this, "Copied Invite Code: ${srv.inviteCode}", Toast.LENGTH_LONG).show()
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, srv.buildShareInviteText())
+            }
+            startActivity(Intent.createChooser(send, "Share Server Invite"))
         }
         findViewById<View>(R.id.btnDiscordServerAdd).setOnClickListener { showCreateCommunityBottomSheet() }
         findViewById<View>(R.id.btnDiscordMsgCreate).setOnClickListener { showCreateCommunityBottomSheet() }
@@ -2824,6 +3043,10 @@ class MainActivity : AppCompatActivity() {
         checkForAppUpdateSilently()
         if (offerBackupSetup && !store.backupPromptShown) {
             store.backupPromptShown = true
+        }
+        val pendingInvite = store.pendingInviteCode
+        if (pendingInvite.isNotBlank()) {
+            resolveAndOpenPendingInvite(pendingInvite)
         }
     }
 

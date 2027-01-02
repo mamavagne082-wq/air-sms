@@ -467,15 +467,112 @@ object CommunityHubRepository {
             .update("locked", locked)
     }
 
-    fun createChannel(context: Context, communityId: String, name: String, kind: ChannelKind) {
+    fun updateHubDetails(
+        context: Context,
+        communityId: String,
+        newName: String,
+        newIconEmoji: String,
+        newDescription: String
+    ) {
+        val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return
+        val updates = hashMapOf<String, Any>(
+            "name" to newName.trim().take(48),
+            "description" to newDescription.trim().take(160)
+        )
+        if (newIconEmoji.trim().isNotEmpty()) {
+            updates["iconEmoji"] = newIconEmoji.trim().take(8)
+        }
+        db.collection(COL_COMMUNITIES).document(communityId).update(updates)
+    }
+
+    fun deleteCommunityHub(context: Context, store: AppStore, communityId: String): Boolean {
+        val hub = _communities.value.firstOrNull { it.id == communityId }
+        if (hub != null && hub.roleFor(store.username, store.userId, store) != StaffRole.OWNER && !store.isOwner) {
+            return false
+        }
+        if (communityId == CommunityHubItem.GLOBAL_SERVER_ID && !store.isOwner) return false
+
+        val next = _communities.value.filterNot { it.id == communityId }
+        _communities.value = next
+        cacheHubs(context, next)
+
+        val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull()
+        db?.collection(COL_COMMUNITIES)?.document(communityId)?.delete()
+        return true
+    }
+
+    fun createCategory(context: Context, communityId: String, categoryTitle: String) {
+        val clean = categoryTitle.trim().take(32)
+        if (clean.isEmpty()) return
+        val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return
+        db.collection(COL_COMMUNITIES).document(communityId)
+            .update("customCategories", FieldValue.arrayUnion(clean))
+    }
+
+    fun renameCategory(
+        context: Context,
+        communityId: String,
+        cat: ChannelCategory,
+        customTitle: String?,
+        newTitle: String
+    ) {
+        val clean = newTitle.trim().take(32)
+        if (clean.isEmpty()) return
+        val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return
+        val hubRef = db.collection(COL_COMMUNITIES).document(communityId)
+        if (customTitle.isNullOrBlank()) {
+            hubRef.update("categoryTitles.${cat.name}", clean)
+        } else {
+            hubRef.update("customCategories", FieldValue.arrayRemove(customTitle))
+            hubRef.update("customCategories", FieldValue.arrayUnion(clean))
+            _channels.value.filter { it.categoryTitle.equals(customTitle, true) }.forEach { ch ->
+                hubRef.collection(SUBCOL_CHANNELS).document(ch.id).update("categoryTitle", clean)
+            }
+        }
+    }
+
+    fun deleteCategory(
+        context: Context,
+        communityId: String,
+        customTitle: String
+    ) {
+        val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return
+        val hubRef = db.collection(COL_COMMUNITIES).document(communityId)
+        hubRef.update("customCategories", FieldValue.arrayRemove(customTitle))
+        _channels.value.filter { it.categoryTitle.equals(customTitle, true) }.forEach { ch ->
+            hubRef.collection(SUBCOL_CHANNELS).document(ch.id)
+                .update(mapOf("categoryTitle" to "", "category" to ChannelCategory.CHAT.name))
+        }
+    }
+
+    fun createChannel(
+        context: Context,
+        communityId: String,
+        name: String,
+        kind: ChannelKind,
+        category: ChannelCategory? = null,
+        categoryTitle: String = ""
+    ) {
         val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return
         val clean = name.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "_").take(24)
         val chId = "${clean.ifBlank { "room" }}_${System.currentTimeMillis() % 10000}"
+        val resolvedCat = category ?: when (kind) {
+            ChannelKind.ANNOUNCEMENT -> ChannelCategory.ENTRANCE
+            ChannelKind.VOICE -> ChannelCategory.VOICE
+            ChannelKind.TEXT -> ChannelCategory.CHAT
+        }
         val ch = CommunityChannel(
             id = chId,
             communityId = communityId,
             name = name.trim(),
             kind = kind,
+            category = resolvedCat,
+            categoryTitle = categoryTitle.trim(),
+            iconEmoji = when (kind) {
+                ChannelKind.VOICE -> "🔊"
+                ChannelKind.ANNOUNCEMENT -> "📢"
+                ChannelKind.TEXT -> ""
+            },
             order = 50
         )
         db.collection(COL_COMMUNITIES).document(communityId)
@@ -483,11 +580,82 @@ object CommunityHubRepository {
             .set(ch.toMap())
     }
 
+    fun renameChannel(context: Context, communityId: String, channelId: String, newName: String) {
+        val clean = newName.trim().take(36)
+        if (clean.isEmpty()) return
+        val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return
+        db.collection(COL_COMMUNITIES).document(communityId)
+            .collection(SUBCOL_CHANNELS).document(channelId)
+            .update("name", clean)
+    }
+
     fun deleteChannel(context: Context, communityId: String, channelId: String) {
         val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return
         db.collection(COL_COMMUNITIES).document(communityId)
             .collection(SUBCOL_CHANNELS).document(channelId)
             .delete()
+    }
+
+    suspend fun joinByInviteOrDeepLink(
+        context: Context,
+        store: AppStore,
+        rawInput: String
+    ): Triple<CommunityHubItem, String, Boolean>? {
+        val raw = rawInput.trim()
+        if (raw.isEmpty() || !FirebaseSyncManager.initIfConfigured(context)) return null
+        FirebaseSyncManager.ensureFirebaseSession(context)
+        val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return null
+
+        var targetHubId = ""
+        var targetChId = ""
+        var isVoiceLink = false
+        var codeCandidate = raw
+
+        if (raw.startsWith("amairsms://", ignoreCase = true)) {
+            val uri = runCatching { android.net.Uri.parse(raw) }.getOrNull()
+            val segs = uri?.pathSegments.orEmpty()
+            // amairsms://join/{type}/{communityId}/{channelId?}
+            if (segs.size >= 2) {
+                val linkType = segs[0].lowercase()
+                targetHubId = segs[1]
+                if (segs.size >= 3) targetChId = segs[2]
+                isVoiceLink = linkType == "voice"
+            } else if (segs.size == 1) {
+                codeCandidate = segs[0]
+            }
+        } else if (raw.contains("/")) {
+            codeCandidate = raw.substringAfterLast("/")
+        }
+
+        val hubDoc = if (targetHubId.isNotEmpty()) {
+            db.collection(COL_COMMUNITIES).document(targetHubId).get().awaitTask()
+        } else {
+            val byId = db.collection(COL_COMMUNITIES).document(codeCandidate).get().awaitTask()
+            if (byId != null && byId.exists()) {
+                byId
+            } else {
+                val snap = db.collection(COL_COMMUNITIES)
+                    .whereEqualTo("inviteCode", codeCandidate.trim().uppercase())
+                    .limit(1)
+                    .get()
+                    .awaitTask()
+                snap?.documents?.firstOrNull()
+            }
+        } ?: return null
+
+        val hub = hubDoc.data?.let { CommunityHubItem.fromMap(it) } ?: return null
+        if (hub.isBanned(store.username, store.userId, store)) return null
+        val myU = CommunityHubItem.cleanHandle(store.username)
+        val already = hub.members.any { it.equals(myU, true) }
+        if (!already && myU.isNotEmpty()) {
+            hubDoc.reference.update(
+                mapOf(
+                    "members" to FieldValue.arrayUnion(myU),
+                    "subscriberCount" to (hub.members.size + 1)
+                )
+            ).awaitTask()
+        }
+        return Triple(hub, targetChId, isVoiceLink)
     }
 
     fun addOrInviteMember(context: Context, communityId: String, rawHandle: String) {

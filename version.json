@@ -1,8 +1,8 @@
 {
-  "versionCode": 440,
-  "versionName": "4.4.0",
-  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.4.0/app-arm64-v8a-release.apk",
-  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.4.0/app-armeabi-v7a-release.apk",
-  "changelog": "Facebook Lite + Instagram Hybrid Friends Tab & Full UserProfileActivity (v4.4.0): Clean Friends header with live Firestore search (Name, @username, User ID), Suggestions | Your friends | Followers | All members filter chips, instant Follow -> Follow Back = mutual Friends, compact Friend requests (count) + See All (Confirm/Delete), clean Your friends rows ({count} friends | {activeCount} active, circular DP + green active dot, Message icon + 3-dot sheet), UserProfileActivity with real-time Friends/Followers/Following counts, Privacy controls, and instant 1080px WebP photo sending.",
+  "versionCode": 450,
+  "versionName": "4.5.0",
+  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.5.0/app-arm64-v8a-release.apk",
+  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.5.0/app-armeabi-v7a-release.apk",
+  "changelog": "Full-Screen Discord Voice Rooms, Creator Ownership & Smart Deep-Link Invites (v4.5.0): Dedicated dark VoiceRoomActivity with immediate RECORD_AUDIO permission request, WebRTC + Cloudflare TURN Opus audio, green speaking rings, invite banner & bottom dock; full Creator controls (create/rename/delete Categories, Text/Announcement/Voice Channels, Edit/Delete Servers, Kick/Ban/Mute/Force-Mute & Role promotion); and amairsms://join/{type}/{id} deep-link intent filter with post-login pending_invite_code auto-join & GitHub APK download referral fallback.",
   "apkSizeBytes": 15532819
 }

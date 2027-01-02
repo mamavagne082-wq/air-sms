@@ -53,6 +53,7 @@ data class CommunityChannel(
     val name: String,
     val kind: ChannelKind = ChannelKind.TEXT,
     val category: ChannelCategory = ChannelCategory.fromCode(null, kind, id),
+    val categoryTitle: String = "",
     val iconEmoji: String = "",
     val locked: Boolean = false,
     val unreadCount: Int = 0,
@@ -65,12 +66,16 @@ data class CommunityChannel(
         ChannelKind.VOICE -> "${iconEmoji.ifBlank { "🔊" }} $name"
     }
 
+    fun effectiveCategoryKey(): String =
+        categoryTitle.trim().takeIf { it.isNotEmpty() }?.let { "custom:${it.lowercase()}" } ?: category.name
+
     fun toMap(): Map<String, Any> = hashMapOf(
         "id" to id,
         "communityId" to communityId,
         "name" to name,
         "kind" to kind.name,
         "category" to category.name,
+        "categoryTitle" to categoryTitle,
         "iconEmoji" to iconEmoji,
         "locked" to locked,
         "unreadCount" to unreadCount,
@@ -84,6 +89,7 @@ data class CommunityChannel(
         put("name", name)
         put("kind", kind.name)
         put("category", category.name)
+        if (categoryTitle.isNotEmpty()) put("categoryTitle", categoryTitle)
         put("iconEmoji", iconEmoji)
         put("locked", locked)
         put("unreadCount", unreadCount)
@@ -105,6 +111,7 @@ data class CommunityChannel(
                 name = name,
                 kind = kind,
                 category = cat,
+                categoryTitle = (map["categoryTitle"] as? String).orEmpty(),
                 iconEmoji = (map["iconEmoji"] as? String).orEmpty(),
                 locked = map["locked"] as? Boolean ?: false,
                 unreadCount = (map["unreadCount"] as? Number)?.toInt() ?: 0,
@@ -125,6 +132,7 @@ data class CommunityChannel(
                 name = name,
                 kind = kind,
                 category = cat,
+                categoryTitle = o.optString("categoryTitle"),
                 iconEmoji = o.optString("iconEmoji"),
                 locked = o.optBoolean("locked", false),
                 unreadCount = o.optInt("unreadCount", 0),
@@ -155,10 +163,27 @@ data class CommunityHubItem(
     val subscriberCount: Int = 1,
     val isLocked: Boolean = false,
     val slowModeSec: Int = 0,
+    val customCategories: List<String> = emptyList(),
+    val categoryTitles: Map<String, String> = emptyMap(),
     val createdAtMs: Long = System.currentTimeMillis(),
     val lastActivityMs: Long = System.currentTimeMillis(),
     val lastMessagePreview: String = ""
 ) {
+    fun deepLinkUrl(channelId: String = "", isVoice: Boolean = false): String = when {
+        isVoice && channelId.isNotBlank() -> "amairsms://join/voice/$id/$channelId"
+        channelId.isNotBlank() -> "amairsms://join/${type.name.lowercase()}/$id/$channelId"
+        else -> "amairsms://join/${type.name.lowercase()}/$id"
+    }
+
+    fun buildShareInviteText(channelId: String = "", isVoice: Boolean = false): String = buildString {
+        append("Join ${iconEmoji.ifBlank { "💬" }} \"$name\" (${type.badgeLabel}) on AM Air sms!\n\n")
+        append("🔗 Direct Open Link: ${deepLinkUrl(channelId, isVoice)}\n")
+        if (inviteCode.isNotBlank()) append("🔑 Invite Code: $inviteCode\n")
+        append("📥 Download / Update App: $SHARE_DOWNLOAD_URL")
+    }
+
+    fun resolveCategoryLabel(cat: ChannelCategory): String =
+        categoryTitles[cat.name]?.takeIf { it.isNotBlank() } ?: cat.headerTitle
     fun roleFor(username: String, userId: String, store: AppStore): StaffRole {
         if (store.isOwnerAccountPublic(userId, username)) return StaffRole.OWNER
         val cleanU = cleanHandle(username)
@@ -235,6 +260,8 @@ data class CommunityHubItem(
         "subscriberCount" to subscriberCount.coerceAtLeast(members.size.coerceAtLeast(1)),
         "isLocked" to isLocked,
         "slowModeSec" to slowModeSec,
+        "customCategories" to customCategories.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
+        "categoryTitles" to categoryTitles,
         "createdAtMs" to createdAtMs,
         "lastActivityMs" to lastActivityMs,
         "lastMessagePreview" to lastMessagePreview
@@ -260,6 +287,8 @@ data class CommunityHubItem(
         put("subscriberCount", subscriberCount)
         put("isLocked", isLocked)
         put("slowModeSec", slowModeSec)
+        put("customCategories", JSONArray(customCategories))
+        put("categoryTitles", JSONObject(categoryTitles))
         put("createdAtMs", createdAtMs)
         put("lastActivityMs", lastActivityMs)
         put("lastMessagePreview", lastMessagePreview)
@@ -267,6 +296,7 @@ data class CommunityHubItem(
 
     companion object {
         const val GLOBAL_SERVER_ID = "am_air_global_rooms"
+        const val SHARE_DOWNLOAD_URL = "https://github.com/mamavagne082-wq/air-sms/releases/latest"
 
         fun cleanHandle(raw: String?): String =
             raw.orEmpty().trim().lowercase().removePrefix("@")
@@ -275,6 +305,17 @@ data class CommunityHubItem(
             val id = (map["id"] as? String)?.trim().orEmpty()
             val name = (map["name"] as? String)?.trim().orEmpty()
             if (id.isEmpty() || name.isEmpty()) return null
+            val rawCatTitles = map["categoryTitles"] as? Map<*, *>
+            val catTitles = buildMap<String, String> {
+                rawCatTitles?.forEach { (k, v) ->
+                    val ks = k as? String ?: return@forEach
+                    val vs = (v as? String)?.trim().orEmpty()
+                    if (vs.isNotEmpty()) put(ks, vs)
+                }
+            }
+            val rawCustom = (map["customCategories"] as? List<*>)
+                ?.mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotEmpty) }
+                .orEmpty()
             return CommunityHubItem(
                 id = id,
                 name = name,
@@ -295,6 +336,8 @@ data class CommunityHubItem(
                 subscriberCount = (map["subscriberCount"] as? Number)?.toInt() ?: 1,
                 isLocked = map["isLocked"] as? Boolean ?: false,
                 slowModeSec = (map["slowModeSec"] as? Number)?.toInt() ?: 0,
+                customCategories = rawCustom,
+                categoryTitles = catTitles,
                 createdAtMs = (map["createdAtMs"] as? Number)?.toLong() ?: System.currentTimeMillis(),
                 lastActivityMs = (map["lastActivityMs"] as? Number)?.toLong() ?: System.currentTimeMillis(),
                 lastMessagePreview = (map["lastMessagePreview"] as? String).orEmpty()
@@ -305,6 +348,21 @@ data class CommunityHubItem(
             val id = o.optString("id").trim()
             val name = o.optString("name").trim()
             if (id.isEmpty() || name.isEmpty()) return null
+            val catTitles = buildMap<String, String> {
+                o.optJSONObject("categoryTitles")?.let { obj ->
+                    obj.keys().forEach { k ->
+                        val v = obj.optString(k).trim()
+                        if (v.isNotEmpty()) put(k, v)
+                    }
+                }
+            }
+            val customCats = buildList {
+                o.optJSONArray("customCategories")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        arr.optString(i).trim().takeIf { it.isNotEmpty() }?.let(::add)
+                    }
+                }
+            }
             CommunityHubItem(
                 id = id,
                 name = name,
@@ -325,6 +383,8 @@ data class CommunityHubItem(
                 subscriberCount = o.optInt("subscriberCount", 1),
                 isLocked = o.optBoolean("isLocked", false),
                 slowModeSec = o.optInt("slowModeSec", 0),
+                customCategories = customCats,
+                categoryTitles = catTitles,
                 createdAtMs = o.optLong("createdAtMs", System.currentTimeMillis()),
                 lastActivityMs = o.optLong("lastActivityMs", System.currentTimeMillis()),
                 lastMessagePreview = o.optString("lastMessagePreview")

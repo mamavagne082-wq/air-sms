@@ -1,0 +1,287 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#111214"
+    android:orientation="vertical">
+
+    <!-- Discord Full-Screen Voice Room Top Bar -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="60dp"
+        android:background="#1E1F22"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="12dp">
+
+        <ImageButton
+            android:id="@+id/btnVoiceRoomBack"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Back"
+            android:padding="8dp"
+            android:src="@drawable/ic_back"
+            app:tint="@color/white" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/tvVoiceRoomChannelName"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="🔊 | General Voice"
+                android:textColor="@color/white"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvVoiceRoomStatus"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="Connecting via Cloudflare TURN…"
+                android:textColor="#23A55A"
+                android:textSize="11.5sp" />
+        </LinearLayout>
+
+        <ImageButton
+            android:id="@+id/btnVoiceTopSpeaker"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:background="@drawable/bg_chip_inactive"
+            android:backgroundTint="#2B2D31"
+            android:contentDescription="Speaker"
+            android:padding="8dp"
+            android:src="@drawable/ic_volume"
+            app:tint="@color/white" />
+
+        <ImageButton
+            android:id="@+id/btnVoiceTopInvite"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/bg_chip_inactive"
+            android:backgroundTint="#2B2D31"
+            android:contentDescription="Add people"
+            android:padding="8dp"
+            android:src="@drawable/ic_person_add"
+            app:tint="@color/white" />
+
+        <ImageButton
+            android:id="@+id/btnVoiceTopChat"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/bg_chip_inactive"
+            android:backgroundTint="#2B2D31"
+            android:contentDescription="In-Call Chat"
+            android:padding="8dp"
+            android:src="@drawable/ic_bubble"
+            app:tint="@color/white" />
+    </LinearLayout>
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="#26282C" />
+
+    <!-- Scrollable Voice Stage Grid + Invite Banner -->
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:fillViewport="true">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingHorizontal="16dp"
+            android:paddingTop="18dp"
+            android:paddingBottom="24dp">
+
+            <!-- Server Context Pill -->
+            <TextView
+                android:id="@+id/tvVoiceRoomServerLabel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_horizontal"
+                android:background="@drawable/bg_chip_inactive"
+                android:backgroundTint="#2B2D31"
+                android:paddingHorizontal="14dp"
+                android:paddingVertical="5dp"
+                android:text="AM Air Global Rooms • 0 in voice"
+                android:textColor="#B5BAC1"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <!-- Participant Avatar Grid (Cards with Green Speaking Ring) -->
+            <LinearLayout
+                android:id="@+id/containerVoiceStageGrid"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:orientation="vertical" />
+
+            <!-- Middle Discord-style Invite Banner -->
+            <LinearLayout
+                android:id="@+id/cardVoiceInviteBanner"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="18dp"
+                android:background="@drawable/bg_input_bar"
+                android:backgroundTint="#1E1F22"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="16dp"
+                android:paddingVertical="16dp">
+
+                <ImageView
+                    android:layout_width="42dp"
+                    android:layout_height="42dp"
+                    android:background="@drawable/bg_avatar_circle"
+                    android:backgroundTint="#5865F2"
+                    android:contentDescription="@null"
+                    android:padding="10dp"
+                    android:src="@drawable/ic_person_add"
+                    app:tint="@color/white" />
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="14dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Add people to Voice Chat"
+                        android:textColor="@color/white"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="Let the group know you are here! Tap to invite or share link."
+                        android:textColor="#949BA4"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="32dp"
+                    android:background="@drawable/bg_chip_active"
+                    android:backgroundTint="#5865F2"
+                    android:gravity="center"
+                    android:paddingHorizontal="12dp"
+                    android:text="Invite"
+                    android:textColor="@color/white"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+        </LinearLayout>
+    </ScrollView>
+
+    <!-- Discord Bottom Rounded Floating Control Dock -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center"
+        android:paddingHorizontal="16dp"
+        android:paddingTop="8dp"
+        android:paddingBottom="22dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="72dp"
+            android:background="@drawable/bg_input_bar"
+            android:backgroundTint="#1E1F22"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:paddingHorizontal="12dp">
+
+            <!-- 1. Camera Toggle -->
+            <ImageButton
+                android:id="@+id/btnDockCamera"
+                android:layout_width="0dp"
+                android:layout_height="50dp"
+                android:layout_marginHorizontal="4dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_chip_active"
+                android:backgroundTint="#2B2D31"
+                android:contentDescription="Camera"
+                android:padding="12dp"
+                android:src="@drawable/ic_videocam_off"
+                app:tint="@color/white" />
+
+            <!-- 2. Mic Mute / Unmute -->
+            <ImageButton
+                android:id="@+id/btnDockMic"
+                android:layout_width="0dp"
+                android:layout_height="50dp"
+                android:layout_marginHorizontal="4dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_chip_active"
+                android:backgroundTint="#2B2D31"
+                android:contentDescription="Microphone"
+                android:padding="12dp"
+                android:src="@drawable/ic_mic"
+                app:tint="@color/white" />
+
+            <!-- 3. Screen Share / Stage Mode -->
+            <ImageButton
+                android:id="@+id/btnDockScreen"
+                android:layout_width="0dp"
+                android:layout_height="50dp"
+                android:layout_marginHorizontal="4dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_chip_active"
+                android:backgroundTint="#2B2D31"
+                android:contentDescription="Screen share"
+                android:padding="12dp"
+                android:src="@drawable/ic_screen_share"
+                app:tint="@color/white" />
+
+            <!-- 4. Speaker / Earpiece -->
+            <ImageButton
+                android:id="@+id/btnDockSpeaker"
+                android:layout_width="0dp"
+                android:layout_height="50dp"
+                android:layout_marginHorizontal="4dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_chip_active"
+                android:backgroundTint="#23A55A"
+                android:contentDescription="Speaker"
+                android:padding="12dp"
+                android:src="@drawable/ic_volume"
+                app:tint="@color/white" />
+
+            <!-- 5. Red Hangup / Leave -->
+            <ImageButton
+                android:id="@+id/btnDockHangup"
+                android:layout_width="0dp"
+                android:layout_height="50dp"
+                android:layout_marginHorizontal="4dp"
+                android:layout_weight="1.1"
+                android:background="@drawable/bg_chip_active"
+                android:backgroundTint="#DA373C"
+                android:contentDescription="Leave voice"
+                android:padding="12dp"
+                android:src="@drawable/ic_call_end"
+                app:tint="@color/white" />
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

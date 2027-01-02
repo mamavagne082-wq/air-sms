@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.util.Log
@@ -38,14 +39,11 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Low-latency WebRTC Audio Room / Stage Engine powered by Cloudflare Realtime TURN
+ * Low-latency WebRTC Audio Stage Engine powered by Cloudflare Realtime TURN
  * (`CloudflareTurnProvider`) + Firestore signaling under
  * `communities/{cid}/channels/{chid}/voice_participants` & `voice_signals`.
- *
- * Uses deterministic offer ownership (`myUsername < peerUsername`) so N participants form
- * clean full-duplex Opus 48kHz audio meshes without glare or extra native binaries.
  */
-class CommunityVoiceEngine(private val context: Context) {
+class CommunityVoiceEngine private constructor(context: Context) {
 
     private val appContext = context.applicationContext
     private val store = AppStore.getInstance(appContext)
@@ -67,6 +65,12 @@ class CommunityVoiceEngine(private val context: Context) {
     private val _isSpeakerOn = MutableStateFlow(true)
     val isSpeakerOn: StateFlow<Boolean> = _isSpeakerOn.asStateFlow()
 
+    private val _isCameraOn = MutableStateFlow(false)
+    val isCameraOn: StateFlow<Boolean> = _isCameraOn.asStateFlow()
+
+    private val _isScreenShareOn = MutableStateFlow(false)
+    val isScreenShareOn: StateFlow<Boolean> = _isScreenShareOn.asStateFlow()
+
     private val _statusText = MutableStateFlow("Idle")
     val statusText: StateFlow<String> = _statusText.asStateFlow()
 
@@ -77,7 +81,9 @@ class CommunityVoiceEngine(private val context: Context) {
     private var adm: JavaAudioDeviceModule? = null
     private var audioSource: AudioSource? = null
     private var localAudioTrack: AudioTrack? = null
+    private val remoteAudioTracks = ConcurrentHashMap<String, AudioTrack>()
     private var iceServers: List<PeerConnection.IceServer> = emptyList()
+    private var audioFocusRequest: AudioFocusRequest? = null
 
     private val peerConnections = ConcurrentHashMap<String, PeerConnection>()
     private val remoteDescSet = ConcurrentHashMap<String, Boolean>()
@@ -112,6 +118,8 @@ class CommunityVoiceEngine(private val context: Context) {
         _isMuted.value = false
         _isForceMuted.value = false
         _isSpeakerOn.value = true
+        _isCameraOn.value = false
+        _isScreenShareOn.value = false
         _joinedRoom.value = communityId to channelId
         _statusText.value = "Connecting via Cloudflare TURN…"
 
@@ -121,8 +129,11 @@ class CommunityVoiceEngine(private val context: Context) {
             if (!activeFlag.get()) return@launch
 
             executor.execute {
-                initAudioFactoryLocked()
+                val initOk = initAudioFactoryLocked()
                 runCatching { applyAudioRoutingLocked() }
+                if (!initOk) {
+                    _statusText.value = "Audio engine unavailable"
+                }
             }
 
             val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return@launch
@@ -141,7 +152,7 @@ class CommunityVoiceEngine(private val context: Context) {
                 .document(myU)
                 .set(selfDoc.toMap(), SetOptions.merge())
 
-            _statusText.value = "Connected • Live Audio"
+            _statusText.value = "Voice Connected • Live Audio"
 
             participantsReg = chRef.collection(CommunityHubRepository.SUBCOL_VOICE_PARTICIPANTS)
                 .addSnapshotListener { snap, err ->
@@ -209,11 +220,21 @@ class CommunityVoiceEngine(private val context: Context) {
         executor.execute { applyAudioRoutingLocked() }
     }
 
+    fun setCameraEnabled(enabled: Boolean) {
+        _isCameraOn.value = enabled
+    }
+
+    fun setScreenShareEnabled(enabled: Boolean) {
+        _isScreenShareOn.value = enabled
+    }
+
     fun leaveRoom() {
         val room = _joinedRoom.value
         activeFlag.set(false)
         _joinedRoom.value = null
         _participants.value = emptyList()
+        _isCameraOn.value = false
+        _isScreenShareOn.value = false
         _statusText.value = "Idle"
 
         runCatching { participantsReg?.remove() }
@@ -235,6 +256,7 @@ class CommunityVoiceEngine(private val context: Context) {
 
         executor.execute {
             peerConnections.keys.toList().forEach { closePeerConnection(it) }
+            remoteAudioTracks.clear()
             runCatching { localAudioTrack?.dispose() }
             localAudioTrack = null
             runCatching { audioSource?.dispose() }
@@ -243,11 +265,7 @@ class CommunityVoiceEngine(private val context: Context) {
             factory = null
             runCatching { adm?.release() }
             adm = null
-            runCatching {
-                val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-                am?.isSpeakerphoneOn = false
-                am?.mode = prevAudioMode
-            }
+            abandonAudioFocusLocked()
         }
     }
 
@@ -257,52 +275,153 @@ class CommunityVoiceEngine(private val context: Context) {
             runCatching {
                 localAudioTrack?.setEnabled(active)
                 localAudioTrack?.setVolume(if (active) 1.0 else 0.0)
+                val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                am?.isMicrophoneMute = !active
             }
         }
     }
 
-    private fun initAudioFactoryLocked() {
-        if (factory != null) return
-        PeerConnectionFactory.initialize(
-            PeerConnectionFactory.InitializationOptions.builder(appContext).createInitializationOptions()
-        )
-        val audioAttrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-            .build()
-        val module = JavaAudioDeviceModule.builder(appContext)
-            .setSampleRate(48_000)
-            .setUseHardwareAcousticEchoCanceler(true)
-            .setUseHardwareNoiseSuppressor(true)
-            .setAudioAttributes(audioAttrs)
-            .setUseLowLatency(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-            .createAudioDeviceModule()
-        adm = module
+    private fun initAudioFactoryLocked(): Boolean {
+        if (factory != null) return true
+        return runCatching {
+            PeerConnectionFactory.initialize(
+                PeerConnectionFactory.InitializationOptions.builder(appContext).createInitializationOptions()
+            )
+            val audioAttrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
 
-        val pcf = PeerConnectionFactory.builder()
-            .setAudioDeviceModule(module)
-            .createPeerConnectionFactory()
-        factory = pcf
+            val module = runCatching {
+                JavaAudioDeviceModule.builder(appContext)
+                    .setSampleRate(48_000)
+                    .setUseHardwareAcousticEchoCanceler(true)
+                    .setUseHardwareNoiseSuppressor(true)
+                    .setAudioAttributes(audioAttrs)
+                    .setUseLowLatency(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                    .createAudioDeviceModule()
+            }.getOrElse {
+                Log.w(TAG, "Hardware ADM fallback to safe software ADM: ${it.message}")
+                JavaAudioDeviceModule.builder(appContext)
+                    .setUseHardwareAcousticEchoCanceler(false)
+                    .setUseHardwareNoiseSuppressor(false)
+                    .setUseLowLatency(false)
+                    .createAudioDeviceModule()
+            }
+            adm = module
 
-        val constraints = MediaConstraints().apply {
-            mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
-            mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
-            mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
-        }
-        val src = pcf.createAudioSource(constraints)
-        audioSource = src
-        localAudioTrack = pcf.createAudioTrack("AMAirStageA0", src).apply {
-            setEnabled(!_isMuted.value && !_isForceMuted.value)
-            setVolume(1.0)
-        }
+            val pcf = PeerConnectionFactory.builder()
+                .setAudioDeviceModule(module)
+                .createPeerConnectionFactory()
+            factory = pcf
+
+            val constraints = MediaConstraints().apply {
+                mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
+                mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
+                mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
+            }
+            val src = pcf.createAudioSource(constraints)
+            audioSource = src
+            localAudioTrack = pcf.createAudioTrack("AMAirStageA0", src).apply {
+                setEnabled(!_isMuted.value && !_isForceMuted.value)
+                setVolume(1.0)
+            }
+            true
+        }.onFailure { e ->
+            Log.e(TAG, "initAudioFactoryLocked failed", e)
+        }.getOrDefault(false)
     }
 
     @Suppress("DEPRECATION")
     private fun applyAudioRoutingLocked() {
         val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-        prevAudioMode = am.mode
-        am.mode = AudioManager.MODE_IN_COMMUNICATION
-        am.isSpeakerphoneOn = _isSpeakerOn.value
+        runCatching {
+            if (prevAudioMode == AudioManager.MODE_NORMAL && am.mode != AudioManager.MODE_IN_COMMUNICATION) {
+                prevAudioMode = am.mode
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && audioFocusRequest == null) {
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setAcceptsDelayedFocusGain(false)
+                    .setOnAudioFocusChangeListener {}
+                    .build()
+                    .also { audioFocusRequest = it }
+                am.requestAudioFocus(req)
+            } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                am.requestAudioFocus(null, AudioManager.STREAM_VOICE_CALL, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+            }
+            am.mode = AudioManager.MODE_IN_COMMUNICATION
+            am.isMicrophoneMute = _isMuted.value || _isForceMuted.value
+            am.isSpeakerphoneOn = _isSpeakerOn.value
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun abandonAudioFocusLocked() {
+        val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+            } else {
+                am.abandonAudioFocus(null)
+            }
+            audioFocusRequest = null
+            am.isMicrophoneMute = false
+            am.isSpeakerphoneOn = false
+            am.mode = prevAudioMode
+        }
+    }
+
+    private fun activateAllAudioPaths(pc: PeerConnection, remoteUser: String) {
+        runCatching {
+            pc.setAudioPlayout(true)
+            pc.setAudioRecording(true)
+            localAudioTrack?.setEnabled(!_isMuted.value && !_isForceMuted.value)
+            localAudioTrack?.setVolume(if (!_isMuted.value && !_isForceMuted.value) 1.0 else 0.0)
+            remoteAudioTracks[remoteUser]?.apply {
+                setEnabled(true)
+                setVolume(1.0)
+            }
+        }
+    }
+
+    private fun tuneOpusSdp(sdp: String): String {
+        val lines = sdp.split("\r\n").toMutableList()
+        var opusPt: String? = null
+        var inAudio = false
+        for (line in lines) {
+            if (line.startsWith("m=")) {
+                inAudio = line.startsWith("m=audio")
+                continue
+            }
+            if (inAudio && line.startsWith("a=rtpmap:") && line.contains("opus/48000", ignoreCase = true)) {
+                opusPt = line.removePrefix("a=rtpmap:").substringBefore(" ").trim()
+                break
+            }
+        }
+        val pt = opusPt ?: return sdp
+        val targetFmtpPrefix = "a=fmtp:$pt "
+        val desiredParams = "minptime=10;ptime=10;maxptime=20;useinbandfec=1;usedtx=0;stereo=0;maxaveragebitrate=32000"
+        var replaced = false
+        var rtpmapIndex = -1
+        for (i in lines.indices) {
+            val l = lines[i]
+            if (l.startsWith("a=rtpmap:$pt ")) rtpmapIndex = i
+            if (l.startsWith(targetFmtpPrefix)) {
+                lines[i] = "$targetFmtpPrefix$desiredParams"
+                replaced = true
+                break
+            }
+        }
+        if (!replaced && rtpmapIndex >= 0) {
+            lines.add(rtpmapIndex + 1, "$targetFmtpPrefix$desiredParams")
+        }
+        return lines.joinToString("\r\n")
     }
 
     private fun createPeerConnectionLocked(
@@ -316,11 +435,27 @@ class CommunityVoiceEngine(private val context: Context) {
             iceTransportsType = PeerConnection.IceTransportsType.ALL
             bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
             rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
+            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+            audioJitterBufferMaxPackets = 25
+            audioJitterBufferFastAccelerate = true
+            enableDscp = true
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
         }
         val pc = pcf.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
             override fun onSignalingChange(s: PeerConnection.SignalingState?) {}
-            override fun onIceConnectionChange(s: PeerConnection.IceConnectionState?) {}
+            override fun onIceConnectionChange(s: PeerConnection.IceConnectionState?) {
+                when (s) {
+                    PeerConnection.IceConnectionState.CONNECTED,
+                    PeerConnection.IceConnectionState.COMPLETED -> {
+                        executor.execute {
+                            applyAudioRoutingLocked()
+                            peerConnections[remoteUser]?.let { activateAllAudioPaths(it, remoteUser) }
+                        }
+                        _statusText.value = "Voice Connected • Clear Audio"
+                    }
+                    else -> Unit
+                }
+            }
             override fun onIceConnectionReceivingChange(r: Boolean) {}
             override fun onIceGatheringChange(s: PeerConnection.IceGatheringState?) {}
             override fun onIceCandidate(cand: IceCandidate?) {
@@ -334,18 +469,25 @@ class CommunityVoiceEngine(private val context: Context) {
             }
             override fun onIceCandidatesRemoved(cands: Array<out IceCandidate>?) {}
             override fun onAddStream(stream: MediaStream?) {
-                stream?.audioTracks?.firstOrNull()?.apply { setEnabled(true); setVolume(1.0) }
+                val t = stream?.audioTracks?.firstOrNull() ?: return
+                t.setEnabled(true)
+                t.setVolume(1.0)
+                remoteAudioTracks[remoteUser] = t
             }
             override fun onRemoveStream(stream: MediaStream?) {}
             override fun onDataChannel(dc: DataChannel?) {}
             override fun onRenegotiationNeeded() {}
             override fun onAddTrack(receiver: RtpReceiver?, streams: Array<out MediaStream>?) {
-                val t = receiver?.track() as? AudioTrack
-                t?.apply { setEnabled(true); setVolume(1.0) }
+                val t = receiver?.track() as? AudioTrack ?: return
+                t.setEnabled(true)
+                t.setVolume(1.0)
+                remoteAudioTracks[remoteUser] = t
             }
             override fun onTrack(transceiver: RtpTransceiver?) {
-                val t = transceiver?.receiver?.track() as? AudioTrack
-                t?.apply { setEnabled(true); setVolume(1.0) }
+                val t = transceiver?.receiver?.track() as? AudioTrack ?: return
+                t.setEnabled(true)
+                t.setVolume(1.0)
+                remoteAudioTracks[remoteUser] = t
             }
         }) ?: return null
 
@@ -364,15 +506,16 @@ class CommunityVoiceEngine(private val context: Context) {
         pc.createOffer(object : SdpObserver {
             override fun onCreateSuccess(desc: SessionDescription?) {
                 if (desc == null || !activeFlag.get()) return
+                val tuned = SessionDescription(desc.type, tuneOpusSdp(desc.description))
                 executor.execute {
                     pc.setLocalDescription(object : SdpObserver {
                         override fun onSetSuccess() {
-                            sendSignal(communityId, channelId, remoteUser, "OFFER", desc.description)
+                            sendSignal(communityId, channelId, remoteUser, "OFFER", tuned.description)
                         }
                         override fun onSetFailure(p0: String?) {}
                         override fun onCreateSuccess(p0: SessionDescription?) {}
                         override fun onCreateFailure(p0: String?) {}
-                    }, desc)
+                    }, tuned)
                 }
             }
             override fun onCreateFailure(p0: String?) {}
@@ -392,7 +535,7 @@ class CommunityVoiceEngine(private val context: Context) {
         when (kind) {
             "OFFER" -> {
                 val pc = peerConnections[from] ?: createPeerConnectionLocked(communityId, channelId, from) ?: return
-                val desc = SessionDescription(SessionDescription.Type.OFFER, payload)
+                val desc = SessionDescription(SessionDescription.Type.OFFER, tuneOpusSdp(payload))
                 pc.setRemoteDescription(object : SdpObserver {
                     override fun onSetSuccess() {
                         remoteDescSet[from] = true
@@ -403,15 +546,17 @@ class CommunityVoiceEngine(private val context: Context) {
                         pc.createAnswer(object : SdpObserver {
                             override fun onCreateSuccess(ans: SessionDescription?) {
                                 if (ans == null || !activeFlag.get()) return
+                                val tuned = SessionDescription(ans.type, tuneOpusSdp(ans.description))
                                 executor.execute {
                                     pc.setLocalDescription(object : SdpObserver {
                                         override fun onSetSuccess() {
-                                            sendSignal(communityId, channelId, from, "ANSWER", ans.description)
+                                            sendSignal(communityId, channelId, from, "ANSWER", tuned.description)
+                                            activateAllAudioPaths(pc, from)
                                         }
                                         override fun onSetFailure(p0: String?) {}
                                         override fun onCreateSuccess(p0: SessionDescription?) {}
                                         override fun onCreateFailure(p0: String?) {}
-                                    }, ans)
+                                    }, tuned)
                                 }
                             }
                             override fun onCreateFailure(p0: String?) {}
@@ -426,11 +571,12 @@ class CommunityVoiceEngine(private val context: Context) {
             }
             "ANSWER" -> {
                 val pc = peerConnections[from] ?: return
-                val desc = SessionDescription(SessionDescription.Type.ANSWER, payload)
+                val desc = SessionDescription(SessionDescription.Type.ANSWER, tuneOpusSdp(payload))
                 pc.setRemoteDescription(object : SdpObserver {
                     override fun onSetSuccess() {
                         remoteDescSet[from] = true
                         drainIceLocked(from, pc)
+                        activateAllAudioPaths(pc, from)
                     }
                     override fun onSetFailure(p0: String?) {}
                     override fun onCreateSuccess(p0: SessionDescription?) {}
@@ -458,6 +604,7 @@ class CommunityVoiceEngine(private val context: Context) {
     private fun closePeerConnection(remoteUser: String) {
         remoteDescSet.remove(remoteUser)
         pendingIce.remove(remoteUser)
+        remoteAudioTracks.remove(remoteUser)
         peerConnections.remove(remoteUser)?.let { runCatching { it.close(); it.dispose() } }
     }
 
@@ -489,5 +636,14 @@ class CommunityVoiceEngine(private val context: Context) {
 
     companion object {
         private const val TAG = "CommunityVoiceEngine"
+
+        @Volatile
+        private var instance: CommunityVoiceEngine? = null
+
+        fun getInstance(context: Context): CommunityVoiceEngine {
+            return instance ?: synchronized(this) {
+                instance ?: CommunityVoiceEngine(context.applicationContext).also { instance = it }
+            }
+        }
     }
 }

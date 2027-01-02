@@ -60,6 +60,12 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="amairsms" android:host="join" />
+            </intent-filter>
         </activity>
 
         <activity
@@ -117,6 +123,13 @@
             android:name=".UserProfileActivity"
             android:exported="false"
             android:theme="@style/Theme.AirHybrid.Midnight" />
+
+        <activity
+            android:name=".VoiceRoomActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.AirHybrid.Obsidian" />
 
         <service
             android:name=".service.RelayService"

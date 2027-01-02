@@ -145,7 +145,7 @@ class CommunityActivity : AppCompatActivity() {
         setContentView(R.layout.activity_community)
         store = AppStore.getInstance(this)
         mediaEngine = MediaEngine(this)
-        voiceEngine = CommunityVoiceEngine(this)
+        voiceEngine = CommunityVoiceEngine.getInstance(this)
 
         communityId = intent.getStringExtra(EXTRA_COMMUNITY_ID)
             ?.takeIf { it.isNotBlank() }
@@ -162,7 +162,6 @@ class CommunityActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        voiceEngine.leaveRoom()
         mediaEngine.release()
         CommunityHubRepository.stopRoomListeners()
         super.onDestroy()
@@ -211,8 +210,7 @@ class CommunityActivity : AppCompatActivity() {
         findViewById<View>(R.id.btnCommVoiceRoom).setOnClickListener {
             val voiceCh = channels.firstOrNull { it.kind == ChannelKind.VOICE }
             if (voiceCh != null) {
-                selectChannel(voiceCh)
-                layoutVoiceStage.visibility = View.VISIBLE
+                VoiceRoomActivity.start(this, communityId, voiceCh.id, voiceCh.name)
             } else if (myHubRole().rank >= StaffRole.ADMIN.rank) {
                 showCreateChannelDialog(ChannelKind.VOICE)
             } else {
@@ -281,10 +279,10 @@ class CommunityActivity : AppCompatActivity() {
                         ?: chList.firstOrNull { it.kind == ChannelKind.TEXT }
                         ?: chList.first()
                     if (activeChannel?.id != matched.id) {
-                        val shouldJoinVoice = matched.kind == ChannelKind.VOICE &&
+                        val shouldLaunchVoice = matched.kind == ChannelKind.VOICE &&
                             (autoJoinVoice || requestedChannelId == matched.id)
                         autoJoinVoice = false
-                        selectChannel(matched, joinVoiceIfRoom = shouldJoinVoice)
+                        selectChannel(matched, joinVoiceIfRoom = shouldLaunchVoice)
                     } else {
                         activeChannel = matched
                         updateComposerPermissions()
@@ -354,7 +352,13 @@ class CommunityActivity : AppCompatActivity() {
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { marginEnd = 10 }
-                setOnClickListener { selectChannel(ch) }
+                setOnClickListener {
+                    if (ch.kind == ChannelKind.VOICE) {
+                        VoiceRoomActivity.start(this@CommunityActivity, communityId, ch.id, ch.name)
+                    } else {
+                        selectChannel(ch)
+                    }
+                }
             }
             containerChannelStrip.addView(pill)
         }
@@ -365,42 +369,51 @@ class CommunityActivity : AppCompatActivity() {
             findViewById<View>(R.id.scrollCommChannelStrip).visibility = View.VISIBLE
         }
 
-        // Expandable Discord Categories Drawer
+        // Expandable Discord Categories Drawer (built-in + custom categories with full Creator control)
         containerCategoryDrawer.removeAllViews()
-        ChannelCategory.entries.forEach { cat ->
-            val listForCat = channels.filter { it.category == cat }
-            if (listForCat.isEmpty() && myHubRole().rank < StaffRole.ADMIN.rank) return@forEach
-            val expanded = categoryExpandedState[cat] != false
+        val myRole = myHubRole()
+        val customCats = hub?.customCategories.orEmpty()
+
+        fun renderCategoryBlock(
+            title: String,
+            catEnum: ChannelCategory,
+            customTitle: String?,
+            listForCat: List<CommunityChannel>,
+            defaultKind: ChannelKind
+        ) {
+            val stateKey = customTitle?.let { ChannelCategory.CHAT } ?: catEnum
+            val expanded = categoryExpandedState[stateKey] != false
             val catHeader = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(8, 12, 8, 8)
             }
             val titleTv = TextView(this).apply {
-                text = "${cat.headerTitle}  ${if (expanded) "⌄" else "›"}"
+                text = "$title  ${if (expanded) "⌄" else "›"}"
                 setTextColor(Color.parseColor("#949BA4"))
                 textSize = 11.5f
                 setTypeface(null, android.graphics.Typeface.BOLD)
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 setOnClickListener {
-                    categoryExpandedState[cat] = !expanded
+                    categoryExpandedState[stateKey] = !expanded
                     renderChannelControls()
+                }
+                setOnLongClickListener {
+                    if (myRole.rank >= StaffRole.ADMIN.rank && hub != null) {
+                        showCategoryModerationDialog(hub, catEnum, customTitle, title)
+                    }
+                    true
                 }
             }
             catHeader.addView(titleTv)
-            if (myHubRole().rank >= StaffRole.ADMIN.rank) {
-                val defaultKind = when (cat) {
-                    ChannelCategory.ENTRANCE -> ChannelKind.ANNOUNCEMENT
-                    ChannelCategory.VOICE -> ChannelKind.VOICE
-                    else -> ChannelKind.TEXT
-                }
+            if (myRole.rank >= StaffRole.ADMIN.rank) {
                 val addBtn = TextView(this).apply {
                     text = "+ Add"
                     setTextColor(Color.parseColor("#23A55A"))
                     textSize = 11f
                     setTypeface(null, android.graphics.Typeface.BOLD)
                     setPadding(16, 4, 8, 4)
-                    setOnClickListener { showCreateChannelDialog(defaultKind) }
+                    setOnClickListener { showCreateChannelDialog(defaultKind, catEnum, customTitle.orEmpty()) }
                 }
                 catHeader.addView(addBtn)
             }
@@ -416,11 +429,15 @@ class CommunityActivity : AppCompatActivity() {
                         setPadding(16, 14, 16, 14)
                         textSize = 13.5f
                         setOnClickListener {
-                            selectChannel(ch)
                             panelCategoryDrawer.visibility = View.GONE
+                            if (ch.kind == ChannelKind.VOICE) {
+                                VoiceRoomActivity.start(this@CommunityActivity, communityId, ch.id, ch.name)
+                            } else {
+                                selectChannel(ch)
+                            }
                         }
                         setOnLongClickListener {
-                            if (myHubRole().rank >= StaffRole.ADMIN.rank) {
+                            if (myRole.rank >= StaffRole.ADMIN.rank) {
                                 showChannelModerationMenu(ch)
                             }
                             true
@@ -430,9 +447,29 @@ class CommunityActivity : AppCompatActivity() {
                 }
             }
         }
+
+        ChannelCategory.entries.forEach { cat ->
+            val listForCat = channels.filter { it.categoryTitle.isBlank() && it.category == cat }
+            if (listForCat.isEmpty() && myRole.rank < StaffRole.ADMIN.rank) return@forEach
+            val defaultKind = when (cat) {
+                ChannelCategory.ENTRANCE -> ChannelKind.ANNOUNCEMENT
+                ChannelCategory.VOICE -> ChannelKind.VOICE
+                else -> ChannelKind.TEXT
+            }
+            val label = hub?.resolveCategoryLabel(cat) ?: cat.headerTitle
+            renderCategoryBlock(label, cat, null, listForCat, defaultKind)
+        }
+        customCats.forEach { cTitle ->
+            val listForCat = channels.filter { it.categoryTitle.equals(cTitle, true) }
+            renderCategoryBlock(cTitle, ChannelCategory.CHAT, cTitle, listForCat, ChannelKind.TEXT)
+        }
     }
 
     private fun selectChannel(ch: CommunityChannel, joinVoiceIfRoom: Boolean = ch.kind == ChannelKind.VOICE) {
+        if (ch.kind == ChannelKind.VOICE && joinVoiceIfRoom) {
+            VoiceRoomActivity.start(this, communityId, ch.id, ch.name)
+            return
+        }
         activeChannel = ch
         requestedChannelId = ch.id
         renderChannelControls()
@@ -442,7 +479,6 @@ class CommunityActivity : AppCompatActivity() {
         if (ch.kind == ChannelKind.VOICE) {
             layoutVoiceStage.visibility = View.VISIBLE
             tvVoiceStageTitle.text = "🔊 ${ch.name} • Cloudflare TURN"
-            if (joinVoiceIfRoom) requestMicAndJoinVoice(ch)
         } else {
             if (voiceEngine.joinedRoom.value == null) {
                 layoutVoiceStage.visibility = View.GONE
@@ -970,18 +1006,20 @@ class CommunityActivity : AppCompatActivity() {
 
     private fun showRoomOverflowMenu(anchor: View) {
         val popup = PopupMenu(this, anchor)
-        popup.menu.add(0, 1, 0, "Settings & Moderation")
-        popup.menu.add(0, 2, 1, "Copy Invite Code")
+        popup.menu.add(0, 1, 0, "Settings & Manage")
+        popup.menu.add(0, 2, 1, "Share Invite & Download Link")
         popup.menu.add(0, 3, 2, "View Members (${currentHub?.members?.size ?: 0})")
         if (myHubRole().rank >= StaffRole.ADMIN.rank && currentHub?.type == CommunityHubType.SERVER) {
             popup.menu.add(0, 4, 3, "+ Create Channel")
+            popup.menu.add(0, 5, 4, "+ Create Category")
         }
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 1 -> { showSettingsAndModerationSheet(); true }
-                2 -> { copyInviteCode(); true }
+                2 -> { shareInviteLink(); true }
                 3 -> { showMembersDialog(); true }
                 4 -> { showCreateChannelDialog(ChannelKind.TEXT); true }
+                5 -> { showCreateCategoryDialog(); true }
                 else -> false
             }
         }
@@ -990,9 +1028,20 @@ class CommunityActivity : AppCompatActivity() {
 
     private fun copyInviteCode() {
         val hub = currentHub ?: return
+        val deepLink = hub.deepLinkUrl(activeChannel?.id.orEmpty(), activeChannel?.kind == ChannelKind.VOICE)
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("AM Air Invite", hub.inviteCode))
-        Toast.makeText(this, "Copied Invite Code: ${hub.inviteCode}", Toast.LENGTH_LONG).show()
+        cm.setPrimaryClip(ClipData.newPlainText("AM Air Invite", "$deepLink\nCode: ${hub.inviteCode}"))
+        Toast.makeText(this, "Copied Invite Link & Code: ${hub.inviteCode}", Toast.LENGTH_LONG).show()
+    }
+
+    private fun shareInviteLink() {
+        val hub = currentHub ?: return
+        val shareText = hub.buildShareInviteText(activeChannel?.id.orEmpty(), activeChannel?.kind == ChannelKind.VOICE)
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, shareText)
+        }
+        startActivity(Intent.createChooser(send, "Share AM Air sms Invite"))
     }
 
     private fun showMembersDialog() {
@@ -1073,13 +1122,17 @@ class CommunityActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun showCreateChannelDialog(defaultKind: ChannelKind) {
+    private fun showCreateChannelDialog(
+        defaultKind: ChannelKind,
+        category: ChannelCategory? = null,
+        categoryTitle: String = ""
+    ) {
         val hub = currentHub ?: return
         val input = EditText(this).apply {
-            hint = "Channel name (e.g. memes, tech-voice)"
+            hint = "Channel name (e.g. memes, Public-Vc)"
             setPadding(44, 24, 44, 12)
         }
-        val kinds = arrayOf("💬 Text Channel", "📢 Announcement Channel", "🔊 Voice Room")
+        val kinds = arrayOf("💬 Text Channel (#)", "📢 Announcement Channel", "🔊 Voice Channel")
         var selectedKind = defaultKind
         val checkedIdx = when (defaultKind) {
             ChannelKind.TEXT -> 0
@@ -1099,7 +1152,7 @@ class CommunityActivity : AppCompatActivity() {
             .setPositiveButton("Create") { _, _ ->
                 val name = input.text?.toString()?.trim().orEmpty()
                 if (name.isNotEmpty()) {
-                    CommunityHubRepository.createChannel(this, hub.id, name, selectedKind)
+                    CommunityHubRepository.createChannel(this, hub.id, name, selectedKind, category, categoryTitle)
                     Toast.makeText(this, "Created ${selectedKind.prefix}$name", Toast.LENGTH_SHORT).show()
                 }
             }
@@ -1107,16 +1160,116 @@ class CommunityActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun showCreateCategoryDialog() {
+        val hub = currentHub ?: return
+        val input = EditText(this).apply {
+            hint = "Category name (e.g. 💎 VIP LOUNGE)"
+            setPadding(44, 24, 44, 12)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Create Category")
+            .setView(input)
+            .setPositiveButton("Create") { _, _ ->
+                val name = input.text?.toString()?.trim().orEmpty()
+                if (name.isNotEmpty()) {
+                    CommunityHubRepository.createCategory(this, hub.id, name)
+                    Toast.makeText(this, "Created category $name", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun showCategoryModerationDialog(
+        hub: CommunityHubItem,
+        catEnum: ChannelCategory,
+        customTitle: String?,
+        currentLabel: String
+    ) {
+        val opts = if (customTitle != null) {
+            arrayOf("Rename Category", "+ Add Channel Here", "Delete Category")
+        } else {
+            arrayOf("Rename Category", "+ Add Channel Here")
+        }
+        AlertDialog.Builder(this)
+            .setTitle(currentLabel)
+            .setItems(opts) { _, which ->
+                when (which) {
+                    0 -> {
+                        val inp = EditText(this).apply { setText(currentLabel); setPadding(44, 24, 44, 12) }
+                        AlertDialog.Builder(this)
+                            .setTitle("Rename Category")
+                            .setView(inp)
+                            .setPositiveButton("Save") { _, _ ->
+                                val n = inp.text?.toString()?.trim().orEmpty()
+                                if (n.isNotEmpty()) {
+                                    CommunityHubRepository.renameCategory(this, hub.id, catEnum, customTitle, n)
+                                }
+                            }
+                            .setNegativeButton(R.string.cancel, null)
+                            .show()
+                    }
+                    1 -> showCreateChannelDialog(ChannelKind.TEXT, catEnum, customTitle.orEmpty())
+                    2 -> if (customTitle != null) {
+                        CommunityHubRepository.deleteCategory(this, hub.id, customTitle)
+                    }
+                }
+            }
+            .show()
+    }
+
     private fun showChannelModerationMenu(ch: CommunityChannel) {
         val lockText = if (ch.locked) "Unlock Channel" else "Lock Channel (Read-Only)"
         AlertDialog.Builder(this)
             .setTitle(ch.displayTitle())
-            .setItems(arrayOf(lockText, "Delete Channel")) { _, i ->
+            .setItems(arrayOf("Rename Channel", lockText, "Delete Channel")) { _, i ->
                 when (i) {
-                    0 -> CommunityHubRepository.setChannelLocked(this, communityId, ch.id, !ch.locked)
-                    1 -> CommunityHubRepository.deleteChannel(this, communityId, ch.id)
+                    0 -> {
+                        val inp = EditText(this).apply { setText(ch.name); setPadding(44, 24, 44, 12) }
+                        AlertDialog.Builder(this)
+                            .setTitle("Rename Channel")
+                            .setView(inp)
+                            .setPositiveButton("Save") { _, _ ->
+                                val n = inp.text?.toString()?.trim().orEmpty()
+                                if (n.isNotEmpty()) {
+                                    CommunityHubRepository.renameChannel(this, communityId, ch.id, n)
+                                }
+                            }
+                            .setNegativeButton(R.string.cancel, null)
+                            .show()
+                    }
+                    1 -> CommunityHubRepository.setChannelLocked(this, communityId, ch.id, !ch.locked)
+                    2 -> CommunityHubRepository.deleteChannel(this, communityId, ch.id)
                 }
             }
+            .show()
+    }
+
+    private fun showEditHubDetailsDialog(hub: CommunityHubItem) {
+        val etName = EditText(this).apply { hint = "Name"; setText(hub.name); setPadding(40, 20, 40, 12) }
+        val etIcon = EditText(this).apply { hint = "Icon emoji"; setText(hub.iconEmoji); setPadding(40, 12, 40, 12) }
+        val etDesc = EditText(this).apply { hint = "Description"; setText(hub.description); setPadding(40, 12, 40, 12) }
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(etName); addView(etIcon); addView(etDesc)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Edit ${hub.type.badgeLabel}")
+            .setView(wrap)
+            .setPositiveButton("Save") { _, _ ->
+                val n = etName.text?.toString()?.trim().orEmpty()
+                if (n.isNotEmpty()) {
+                    CommunityHubRepository.updateHubDetails(
+                        this,
+                        hub.id,
+                        n,
+                        etIcon.text?.toString().orEmpty(),
+                        etDesc.text?.toString().orEmpty()
+                    )
+                    Toast.makeText(this, "Updated ${hub.type.badgeLabel}", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
             .show()
     }
 
@@ -1147,11 +1300,11 @@ class CommunityActivity : AppCompatActivity() {
         root.addView(header)
 
         val inviteRow = TextView(this).apply {
-            text = "🔗 Invite Code: ${hub.inviteCode} (Tap to copy)"
+            text = "🔗 Share Invite Link & Referral Code (${hub.inviteCode})"
             setTextColor(Color.parseColor("#60A5FA"))
             textSize = 13f
             setPadding(0, (12 * density).toInt(), 0, (12 * density).toInt())
-            setOnClickListener { copyInviteCode() }
+            setOnClickListener { shareInviteLink() }
         }
         root.addView(inviteRow)
 
@@ -1199,10 +1352,14 @@ class CommunityActivity : AppCompatActivity() {
             root.addView(tv)
         }
 
-        addSheetButton("👥 Manage / View Members (${hub.members.size})") { showMembersDialog() }
-        if (myRole.rank >= StaffRole.ADMIN.rank && hub.type == CommunityHubType.SERVER) {
+        addSheetButton("👥 Manage / Add / Moderate Members (${hub.members.size})") { showMembersDialog() }
+        if (myRole.rank >= StaffRole.ADMIN.rank) {
+            addSheetButton("✏ Edit ${hub.type.badgeLabel} Name & Icon") { showEditHubDetailsDialog(hub) }
             addSheetButton("➕ Create Channel (Text / Announcement / Voice)", "#25D366") {
                 showCreateChannelDialog(ChannelKind.TEXT)
+            }
+            if (hub.type == CommunityHubType.SERVER) {
+                addSheetButton("📁 Create Category") { showCreateCategoryDialog() }
             }
         }
         if (store.isOwner) {
@@ -1219,6 +1376,22 @@ class CommunityActivity : AppCompatActivity() {
                     .setItems(arr) { _, i ->
                         CommunityHubRepository.banOrUnbanMember(this, hub.id, arr[i], false)
                     }
+                    .show()
+            }
+        }
+        val canDeleteHub = (myRole == StaffRole.OWNER || store.isOwner) &&
+            (hub.id != CommunityHubItem.GLOBAL_SERVER_ID || store.isOwner)
+        if (canDeleteHub) {
+            addSheetButton("🗑 Delete ${hub.type.badgeLabel} Permanently", "#EF4444") {
+                AlertDialog.Builder(this)
+                    .setTitle("Delete ${hub.name}?")
+                    .setMessage("This will permanently delete this ${hub.type.badgeLabel.lowercase()} for all members.")
+                    .setPositiveButton("Delete") { _, _ ->
+                        CommunityHubRepository.deleteCommunityHub(this, store, hub.id)
+                        Toast.makeText(this, "Deleted ${hub.name}", Toast.LENGTH_SHORT).show()
+                        finish()
+                    }
+                    .setNegativeButton(R.string.cancel, null)
                     .show()
             }
         }

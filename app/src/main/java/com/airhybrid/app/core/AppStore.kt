@@ -152,6 +152,12 @@ class AppStore private constructor(context: Context) {
             prefs.edit().putString(KEY_REQUEST_PRIVACY, value.code).apply()
         }
 
+    var pendingInviteCode: String
+        get() = prefs.getString(KEY_PENDING_INVITE_CODE, "").orEmpty()
+        set(value) {
+            prefs.edit().putString(KEY_PENDING_INVITE_CODE, value.trim()).apply()
+        }
+
     fun setAppLockPin(pin4: String) {
         val hash = CryptoManager.sha256("pin:$pin4".toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
@@ -2740,6 +2746,7 @@ class AppStore private constructor(context: Context) {
         private const val KEY_FOLLOWING_KEYS = "social_following_keys"
         private const val KEY_MESSAGE_REQUESTS = "social_message_requests"
         private const val KEY_REQUEST_PRIVACY = "request_privacy_mode"
+        private const val KEY_PENDING_INVITE_CODE = "pending_invite_code"
         private const val KEY_EMOJI_STATUS = "emoji_status"
         private const val KEY_ACCENT_HEX = "accent_bubble_hex"
         private const val KEY_WALLPAPER_ID = "chat_wallpaper_id"

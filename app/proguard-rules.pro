@@ -54,6 +54,7 @@
 -keep public class com.airhybrid.app.AdminDashboardActivity { *; }
 -keep public class com.airhybrid.app.ChatBackupActivity { *; }
 -keep public class com.airhybrid.app.UserProfileActivity { *; }
+-keep public class com.airhybrid.app.VoiceRoomActivity { *; }
 -keep public class com.airhybrid.app.service.RelayService { *; }
 -keep public class com.airhybrid.app.service.BootReceiver { *; }
 
