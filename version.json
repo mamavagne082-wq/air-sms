@@ -4,5 +4,5 @@
   "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.10.0/app-arm64-v8a-release.apk",
   "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.10.0/app-armeabi-v7a-release.apk",
   "changelog": "Instant Cross-Network Calling & ICE Fix (v4.10.0): Fixed Wi-Fi <-> Mobile Data and Mobile Data <-> Mobile Data calls getting stuck on ICE: Starting by awaiting Firebase Auth before Firestore signaling listeners, adding Source.SERVER Offer/Answer/ICE recovery polling, separating STUN and port 443/80 TLS/TCP TURN servers in CloudflareTurnProvider, wiring live onIceGatheringChange states, raw-SDP fallback on SDP munging failure, and singleTop onNewIntent handling; added immediate CALL_INVITE + direct Firestore incoming-call listener + airhybrid_calls_v2 high-priority full-screen wakeup channel so incoming calls ring instantly in <1s without disappearing.",
-  "apkSizeBytes": 15642227
+  "apkSizeBytes": 15658607
 }
