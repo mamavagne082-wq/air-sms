@@ -43,6 +43,7 @@ import com.airhybrid.app.core.PacketType
 import com.airhybrid.app.core.Peer
 import com.airhybrid.app.core.RouteMode
 import com.airhybrid.app.core.StaffRole
+import com.airhybrid.app.core.StrangerMatchEngine
 import com.airhybrid.app.core.VerifiedGrant
 import com.airhybrid.app.core.VerifiedPlan
 import com.airhybrid.app.transports.LanTransport
@@ -96,6 +97,8 @@ class RelayService : Service() {
     lateinit var dtnBuffer: DtnRelayBuffer
         private set
     lateinit var routingEngine: AutoRoutingEngine
+        private set
+    lateinit var strangerEngine: StrangerMatchEngine
         private set
 
     // Ephemeral blind-relay RAM cache only; wiped immediately once forwarded or expired.
@@ -270,6 +273,12 @@ class RelayService : Service() {
             onPresenceReceived = { token, isOnline, ts ->
                 updatePeerPresence(token, isOnline, ts)
             },
+            onStrangerQueueMessage = { json ->
+                if (::strangerEngine.isInitialized) strangerEngine.onQueueMessage(json)
+            },
+            onStrangerSessionMessage = { sid, json ->
+                if (::strangerEngine.isInitialized) strangerEngine.onSessionMessage(sid, json)
+            },
             onAdminRolePacket = { json ->
                 handleIncomingAdminRolePacket(json)
             },
@@ -367,6 +376,7 @@ class RelayService : Service() {
         }
 
         createNotificationChannels()
+        strangerEngine = StrangerMatchEngine(serviceScope, store, onlineTransport)
         if (store.stickyBackgroundEnabled) {
             startForegroundSafely()
         } else {
@@ -393,7 +403,10 @@ class RelayService : Service() {
                 setActiveCall(null)
                 val target = convKey.ifBlank { peerId }
                 if (target.isNotEmpty()) {
-                    if (callId.isNotEmpty()) endedCallIds[callId] = System.currentTimeMillis()
+                    if (callId.isNotEmpty()) {
+                        endedCallIds[callId] = System.currentTimeMillis()
+                        FirebaseSyncManager.cleanupFirestoreCall(applicationContext, callId)
+                    }
                     _callEvents.tryEmit(CallEvent.Ended(store.resolveConversationKey(target), callId, "CALL_REJECT"))
                     serviceScope.launch {
                         sendCallControlAllTransports(target, "CALL_REJECT", isVideo, callId)
@@ -905,6 +918,9 @@ class RelayService : Service() {
         if (!store.canActOn(verifiedActorRole, targetRole, enf.action)) return
 
         store.applyVerifiedEnforcement(enf)
+        if (store.isAccountRestricted() && ::strangerEngine.isInitialized) {
+            strangerEngine.stopChat(sendLeave = true)
+        }
     }
 
     private fun handleIncomingAdminReportPacket(jsonText: String) {

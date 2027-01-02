@@ -357,6 +357,15 @@ class CommunityVoiceEngine private constructor(context: Context) {
             }
             am.mode = AudioManager.MODE_IN_COMMUNICATION
             am.isMicrophoneMute = _isMuted.value || _isForceMuted.value
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val desiredType = if (_isSpeakerOn.value) {
+                    android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                } else {
+                    android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                }
+                val dev = am.availableCommunicationDevices.firstOrNull { it.type == desiredType }
+                if (dev != null) am.setCommunicationDevice(dev)
+            }
             am.isSpeakerphoneOn = _isSpeakerOn.value
         }
     }
@@ -372,6 +381,9 @@ class CommunityVoiceEngine private constructor(context: Context) {
             }
             audioFocusRequest = null
             am.isMicrophoneMute = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                am.clearCommunicationDevice()
+            }
             am.isSpeakerphoneOn = false
             am.mode = prevAudioMode
         }

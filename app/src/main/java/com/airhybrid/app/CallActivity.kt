@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
@@ -30,12 +31,14 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.airhybrid.app.core.AppStore
 import com.airhybrid.app.core.CloudflareTurnProvider
+import com.airhybrid.app.core.FirebaseSyncManager
 import com.airhybrid.app.core.ImageCacheHelper
 import com.airhybrid.app.core.RouteMode
 import com.airhybrid.app.core.StaffRole
 import com.airhybrid.app.media.MediaEngine
 import com.airhybrid.app.service.RelayService
 import com.airhybrid.app.ui.VerifiedBadgeHelper
+import com.google.firebase.firestore.ListenerRegistration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -127,6 +130,14 @@ class CallActivity : AppCompatActivity() {
     private var lastRecoveryAtMs = 0L
     private val cellularMode = AtomicBoolean(false)
     private var routeBadgeLabel = "Online"
+    @Volatile
+    private var turnStatusLabel = CloudflareTurnProvider.lastDiagnostic
+    @Volatile
+    private var iceDiagLabel = "ICE: Initializing"
+    @Volatile
+    private var activeCandidatePairLabel = ""
+    private var firestoreCallRegs: List<ListenerRegistration> = emptyList()
+    private val localOfferCreated = AtomicBoolean(false)
     private var peerAvatarPath = ""
     private var isSwappedLocalMain = false
     private var isMuted = false
@@ -154,6 +165,11 @@ class CallActivity : AppCompatActivity() {
     private var remoteDescriptionSet = false
     @Volatile
     private var localOfferJsonCached: String? = null
+    @Volatile
+    private var pendingRemoteOfferSdp: String? = null
+    @Volatile
+    private var pendingRemoteAnswerSdp: String? = null
+    private val seenRemoteIceKeys = java.util.Collections.synchronizedSet(HashSet<String>())
     private val pendingRemoteIceCandidates = mutableListOf<IceCandidate>()
     private val pendingOfferLock = Any()
 
@@ -260,6 +276,7 @@ class CallActivity : AppCompatActivity() {
             )
 
             lastRemoteActivityMs = System.currentTimeMillis()
+            startFirestoreCallSignaling(svc)
             startCallPingHeartbeat(svc)
             observeNetworkChanges(svc, targetWireId)
             observeCallEventsAndSignals(svc)
@@ -326,9 +343,10 @@ class CallActivity : AppCompatActivity() {
                             remoteRingingAcked = true
                             offerRetryJob?.cancel()
                             routeBadgeLabel = routeLabelFor(event.route)
+                            iceDiagLabel = if (callConnected) iceDiagLabel else "ICE: Connecting"
+                            if (!callConnected) setCallStatusText("Connecting…")
                             updateRouteDiagnostic()
                             activateWebRtcAudioPath()
-                            markCallConnected()
                         }
                         is RelayService.CallEvent.Ping -> {
                             if (!matchesThisCall(svc, event.convKey, event.callId)) return@collect
@@ -370,14 +388,23 @@ class CallActivity : AppCompatActivity() {
                         }
                     }
                 }
-                if (sdpText.isNotEmpty() && webrtcStarted.get()) {
-                    applyRemoteOfferAndSendAnswer(svc, sdpText)
+                if (sdpText.isNotEmpty() && isIncoming) {
+                    if (webrtcStarted.get() && peerConnection != null) {
+                        applyRemoteOfferAndSendAnswer(svc, sdpText)
+                    } else {
+                        pendingRemoteOfferSdp = sdpText
+                    }
                 }
             }
             "CALL_ANSWER", "CALL_ACCEPT", "accept" -> {
                 val sdpText = obj.optString("sdp")
-                if (sdpText.isNotEmpty()) {
-                    activateWebRtcAudioPath()
+                if (!isIncoming) {
+                    remoteRingingAcked = true
+                    offerRetryJob?.cancel()
+                    if (!callConnected) setCallStatusText("Connecting…")
+                }
+                activateWebRtcAudioPath()
+                if (sdpText.isNotEmpty() && !isIncoming) {
                     applyRemoteAnswer(sdpText)
                 } else if (!isIncoming && !callConnected) {
                     // Notification "Answer" action arrived before receiver parsed offer SDP; re-emit offer once
@@ -402,6 +429,64 @@ class CallActivity : AppCompatActivity() {
         }
     }
 
+    private fun startFirestoreCallSignaling(svc: RelayService) {
+        if (firestoreCallRegs.isNotEmpty() || isEnding.get()) return
+        firestoreCallRegs = FirebaseSyncManager.listenFirestoreCallSession(
+            context = this,
+            callId = callId,
+            isCaller = !isIncoming,
+            onRemoteSdp = { type, sdp, seq, video ->
+                if (isEnding.get()) return@listenFirestoreCallSession
+                lastRemoteActivityMs = System.currentTimeMillis()
+                if (type == "OFFER" && isIncoming) {
+                    if (remoteOfferAppliedSeq.getAndSet(seq) == seq) return@listenFirestoreCallSession
+                    if (video && !isVideoEnabled) {
+                        runOnUiThread {
+                            if (!isEnding.get() && hasAnswered) {
+                                enableVideoMidCallIfPermitted(sendOfferAfter = false)
+                            }
+                        }
+                    }
+                    if (webrtcStarted.get() && peerConnection != null) {
+                        applyRemoteOfferAndSendAnswer(svc, sdp)
+                    } else {
+                        pendingRemoteOfferSdp = sdp
+                    }
+                } else if (type == "ANSWER" && !isIncoming) {
+                    remoteRingingAcked = true
+                    offerRetryJob?.cancel()
+                    runOnUiThread {
+                        if (!callConnected) setCallStatusText("Connecting…")
+                        activateWebRtcAudioPath()
+                    }
+                    applyRemoteAnswer(sdp)
+                }
+            },
+            onRemoteStatus = { status ->
+                if (isEnding.get()) return@listenFirestoreCallSession
+                when (status.lowercase()) {
+                    "accepted" -> if (!isIncoming) {
+                        remoteRingingAcked = true
+                        offerRetryJob?.cancel()
+                        runOnUiThread {
+                            if (!callConnected) setCallStatusText("Connecting…")
+                            activateWebRtcAudioPath()
+                            updateRouteDiagnostic()
+                        }
+                    }
+                    "ended", "rejected" -> {
+                        endCall(sendRemoteSignal = false, toast = "Call ended")
+                    }
+                }
+            },
+            onRemoteCandidate = { sdpMid, sdpMLineIndex, candidate ->
+                if (!isEnding.get()) {
+                    addOrQueueRemoteIceCandidate(IceCandidate(sdpMid, sdpMLineIndex, candidate))
+                }
+            }
+        )
+    }
+
     private fun startWebRtcSessionIfReady(svc: RelayService) {
         if (isEnding.get()) return
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
@@ -411,16 +496,22 @@ class CallActivity : AppCompatActivity() {
         }
         if (!webrtcStarted.compareAndSet(false, true)) return
 
+        turnStatusLabel = "TURN: Fetching…"
+        iceDiagLabel = "ICE: Starting"
+        runOnUiThread { updateRouteDiagnostic() }
+
         lifecycleScope.launch(Dispatchers.IO) {
             if (svc.networkMonitor.hasInternet() && !svc.onlineTransport.isConnected()) {
                 svc.onlineTransport.awaitConnected(1800L)
             }
-            val iceServers = CloudflareTurnProvider.getIceServers()
+            val turnRes = CloudflareTurnProvider.getIceServersWithDiagnostics()
+            turnStatusLabel = turnRes.diagnosticLabel
+            runOnUiThread { updateRouteDiagnostic() }
             if (isEnding.get()) return@launch
 
             webrtcExecutor.execute {
                 if (isEnding.get()) return@execute
-                initializePeerConnectionInternal(svc, iceServers)
+                initializePeerConnectionInternal(svc, turnRes.iceServers)
             }
         }
     }
@@ -450,13 +541,44 @@ class CallActivity : AppCompatActivity() {
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
 
-        val adm = JavaAudioDeviceModule.builder(this)
-            .setSampleRate(48_000)
-            .setUseHardwareAcousticEchoCanceler(true)
-            .setUseHardwareNoiseSuppressor(true)
-            .setAudioAttributes(audioAttrs)
-            .setUseLowLatency(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-            .createAudioDeviceModule()
+        val adm = runCatching {
+            JavaAudioDeviceModule.builder(this)
+                .setSampleRate(48_000)
+                .setUseHardwareAcousticEchoCanceler(true)
+                .setUseHardwareNoiseSuppressor(true)
+                .setAudioAttributes(audioAttrs)
+                .setUseLowLatency(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                .setAudioRecordErrorCallback(object : JavaAudioDeviceModule.AudioRecordErrorCallback {
+                    override fun onWebRtcAudioRecordInitError(errorMessage: String?) {
+                        Log.w(TAG, "AudioRecord init err: $errorMessage")
+                    }
+                    override fun onWebRtcAudioRecordStartError(errorCode: JavaAudioDeviceModule.AudioRecordStartErrorCode?, errorMessage: String?) {
+                        Log.w(TAG, "AudioRecord start err: $errorMessage")
+                    }
+                    override fun onWebRtcAudioRecordError(errorMessage: String?) {
+                        Log.w(TAG, "AudioRecord err: $errorMessage")
+                    }
+                })
+                .setAudioTrackErrorCallback(object : JavaAudioDeviceModule.AudioTrackErrorCallback {
+                    override fun onWebRtcAudioTrackInitError(errorMessage: String?) {
+                        Log.w(TAG, "AudioTrack init err: $errorMessage")
+                    }
+                    override fun onWebRtcAudioTrackStartError(errorCode: JavaAudioDeviceModule.AudioTrackStartErrorCode?, errorMessage: String?) {
+                        Log.w(TAG, "AudioTrack start err: $errorMessage")
+                    }
+                    override fun onWebRtcAudioTrackError(errorMessage: String?) {
+                        Log.w(TAG, "AudioTrack err: $errorMessage")
+                    }
+                })
+                .createAudioDeviceModule()
+        }.getOrElse {
+            Log.w(TAG, "Hardware ADM fallback to software ADM: ${it.message}")
+            JavaAudioDeviceModule.builder(this)
+                .setUseHardwareAcousticEchoCanceler(false)
+                .setUseHardwareNoiseSuppressor(false)
+                .setUseLowLatency(false)
+                .createAudioDeviceModule()
+        }
         audioDeviceModule = adm
 
         val encoderFactory = DefaultVideoEncoderFactory(
@@ -490,20 +612,48 @@ class CallActivity : AppCompatActivity() {
 
             override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
                 when (state) {
+                    PeerConnection.IceConnectionState.CHECKING -> {
+                        iceDiagLabel = "ICE: Checking"
+                        runOnUiThread { updateRouteDiagnostic() }
+                    }
                     PeerConnection.IceConnectionState.CONNECTED,
                     PeerConnection.IceConnectionState.COMPLETED -> {
                         iceDisconnectedJob?.cancel()
                         iceDisconnectedJob = null
                         lastRemoteActivityMs = System.currentTimeMillis()
+                        iceDiagLabel = "ICE: Connected"
+                        runCatching {
+                            peerConnection?.getStats { report ->
+                                val stats = report.statsMap
+                                val activePair = stats.values.firstOrNull { s ->
+                                    s.type == "candidate-pair" &&
+                                        (s.members["nominated"] == true || s.members["state"] == "succeeded")
+                                }
+                                if (activePair != null) {
+                                    val remoteId = activePair.members["remoteCandidateId"] as? String
+                                    val localId = activePair.members["localCandidateId"] as? String
+                                    val candType = (stats[remoteId]?.members?.get("candidateType")
+                                        ?: stats[localId]?.members?.get("candidateType"))?.toString().orEmpty()
+                                    if (candType.isNotEmpty()) {
+                                        activeCandidatePairLabel = "ICE: $candType"
+                                        iceDiagLabel = "ICE: Connected ($candType)"
+                                        runOnUiThread { updateRouteDiagnostic() }
+                                    }
+                                }
+                            }
+                        }
                         runOnUiThread {
+                            updateRouteDiagnostic()
                             activateWebRtcAudioPath()
                             markCallConnected()
                         }
                     }
                     PeerConnection.IceConnectionState.DISCONNECTED -> {
+                        iceDiagLabel = "ICE: Reconnecting"
+                        runOnUiThread { updateRouteDiagnostic() }
                         iceDisconnectedJob?.cancel()
                         iceDisconnectedJob = lifecycleScope.launch {
-                            delay(3_200L)
+                            delay(4_500L)
                             if (!isEnding.get() &&
                                 peerConnection?.iceConnectionState() == PeerConnection.IceConnectionState.DISCONNECTED
                             ) {
@@ -512,6 +662,8 @@ class CallActivity : AppCompatActivity() {
                         }
                     }
                     PeerConnection.IceConnectionState.FAILED -> {
+                        iceDiagLabel = "ICE: Failed (Restarting)"
+                        runOnUiThread { updateRouteDiagnostic() }
                         iceDisconnectedJob?.cancel()
                         iceDisconnectedJob = null
                         if (!isEnding.get()) {
@@ -540,6 +692,14 @@ class CallActivity : AppCompatActivity() {
                 cleanupScope.launch {
                     svc.sendCallSignalAllTransports(convKey, payload)
                 }
+                FirebaseSyncManager.publishFirestoreIceCandidate(
+                    context = this@CallActivity,
+                    callId = callId,
+                    isCaller = !isIncoming,
+                    sdpMid = candidate.sdpMid.orEmpty(),
+                    sdpMLineIndex = candidate.sdpMLineIndex,
+                    candidate = candidate.sdp
+                )
             }
 
             override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) {}
@@ -581,10 +741,10 @@ class CallActivity : AppCompatActivity() {
         }
         peerConnection = pc
 
-        // Keep WebRTC ADM muted while caller plays outgoing ringback tone
+        // Enable audio playout immediately; keep recording enabled once answered (or for incoming)
         if (!isIncoming && !audioActivated.get()) {
             runCatching {
-                pc.setAudioPlayout(false)
+                pc.setAudioPlayout(true)
                 pc.setAudioRecording(false)
             }
         } else {
@@ -622,14 +782,21 @@ class CallActivity : AppCompatActivity() {
                 val obj = runCatching { JSONObject(candJson) }.getOrNull() ?: return@forEach
                 val candStr = obj.optString("candidate")
                 if (candStr.isNotEmpty()) {
-                    pendingRemoteIceCandidates.add(
-                        IceCandidate(obj.optString("sdpMid"), obj.optInt("sdpMLineIndex", 0), candStr)
-                    )
+                    val mid = obj.optString("sdpMid")
+                    val idx = obj.optInt("sdpMLineIndex", 0)
+                    val dedupKey = "$mid|$idx|$candStr"
+                    if (seenRemoteIceKeys.add(dedupKey)) {
+                        synchronized(pendingOfferLock) {
+                            pendingRemoteIceCandidates.add(IceCandidate(mid, idx, candStr))
+                        }
+                    }
                 }
             }
-            val offerSdp = bufferedOfferJson?.let {
-                runCatching { JSONObject(it).optString("sdp") }.getOrNull().orEmpty()
-            }.orEmpty()
+            val offerSdp = pendingRemoteOfferSdp?.takeIf { it.isNotBlank() }
+                ?: bufferedOfferJson?.let {
+                    runCatching { JSONObject(it).optString("sdp") }.getOrNull().orEmpty()
+                }.orEmpty()
+            pendingRemoteOfferSdp = null
             if (offerSdp.isNotEmpty()) {
                 setRemoteOfferAndAnswerLocked(svc, pc, offerSdp)
             }
@@ -735,6 +902,7 @@ class CallActivity : AppCompatActivity() {
                     pc.setLocalDescription(object : SdpObserver {
                         override fun onSetSuccess() {
                             if (isEnding.get()) return
+                            localOfferCreated.set(true)
                             val json = JSONObject().apply {
                                 put("action", "CALL_OFFER")
                                 put("callId", callId)
@@ -748,6 +916,20 @@ class CallActivity : AppCompatActivity() {
                             Log.d(TAG, "SENDING_OFFER callId=$callId conv=$convKey iceRestart=$iceRestart")
                             cleanupScope.launch {
                                 svc.sendCallSignalAllTransports(convKey, json)
+                            }
+                            FirebaseSyncManager.publishFirestoreCallOffer(
+                                context = this@CallActivity,
+                                callId = callId,
+                                callerKey = svc.store.username,
+                                calleeKey = convKey,
+                                isVideo = isVideoEnabled,
+                                offerSdp = tuned.description,
+                                iceRestart = iceRestart
+                            )
+                            val earlyAns = pendingRemoteAnswerSdp
+                            if (!earlyAns.isNullOrBlank()) {
+                                pendingRemoteAnswerSdp = null
+                                applyRemoteAnswer(earlyAns)
                             }
                         }
 
@@ -783,51 +965,63 @@ class CallActivity : AppCompatActivity() {
         val tunedOffer = SessionDescription(SessionDescription.Type.OFFER, tuneOpusSdp(rawOfferSdp))
         pc.setRemoteDescription(object : SdpObserver {
             override fun onSetSuccess() {
-                remoteDescriptionSet = true
-                drainQueuedRemoteCandidatesLocked(pc)
-                val ansConstraints = MediaConstraints().apply {
-                    mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
-                    mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", if (isVideoEnabled) "true" else "false"))
-                }
-                pc.createAnswer(object : SdpObserver {
-                    override fun onCreateSuccess(ans: SessionDescription?) {
-                        if (ans == null || isEnding.get()) return
-                        val tunedAns = SessionDescription(ans.type, tuneOpusSdp(ans.description))
-                        webrtcExecutor.execute {
-                            if (isEnding.get()) return@execute
-                            pc.setLocalDescription(object : SdpObserver {
-                                override fun onSetSuccess() {
-                                    if (isEnding.get()) return
-                                    val ansJson = JSONObject().apply {
-                                        put("action", "CALL_ANSWER")
-                                        put("callId", callId)
-                                        put("convKey", convKey)
-                                        put("video", isVideoEnabled)
-                                        put("sdp", tunedAns.description)
-                                        put("ts", System.currentTimeMillis())
-                                    }.toString()
-                                    cleanupScope.launch {
-                                        svc.sendCallSignalAllTransports(convKey, ansJson)
+                webrtcExecutor.execute {
+                    if (isEnding.get()) return@execute
+                    synchronized(pendingOfferLock) {
+                        remoteDescriptionSet = true
+                        drainQueuedRemoteCandidatesLocked(pc)
+                    }
+                    val ansConstraints = MediaConstraints().apply {
+                        mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
+                        mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", if (isVideoEnabled) "true" else "false"))
+                    }
+                    pc.createAnswer(object : SdpObserver {
+                        override fun onCreateSuccess(ans: SessionDescription?) {
+                            if (ans == null || isEnding.get()) return
+                            val tunedAns = SessionDescription(ans.type, tuneOpusSdp(ans.description))
+                            webrtcExecutor.execute {
+                                if (isEnding.get()) return@execute
+                                pc.setLocalDescription(object : SdpObserver {
+                                    override fun onSetSuccess() {
+                                        if (isEnding.get()) return
+                                        val ansJson = JSONObject().apply {
+                                            put("action", "CALL_ANSWER")
+                                            put("callId", callId)
+                                            put("convKey", convKey)
+                                            put("video", isVideoEnabled)
+                                            put("sdp", tunedAns.description)
+                                            put("ts", System.currentTimeMillis())
+                                        }.toString()
+                                        cleanupScope.launch {
+                                            svc.sendCallSignalAllTransports(convKey, ansJson)
+                                        }
+                                        FirebaseSyncManager.publishFirestoreCallAnswer(
+                                            context = this@CallActivity,
+                                            callId = callId,
+                                            isVideo = isVideoEnabled,
+                                            answerSdp = tunedAns.description
+                                        )
+                                        runOnUiThread { activateWebRtcAudioPath() }
                                     }
-                                }
 
-                                override fun onSetFailure(err: String?) {
-                                    Log.w(TAG, "setLocalDescription answer failed: $err")
-                                }
+                                    override fun onSetFailure(err: String?) {
+                                        Log.w(TAG, "setLocalDescription answer failed: $err")
+                                    }
 
-                                override fun onCreateSuccess(p0: SessionDescription?) {}
-                                override fun onCreateFailure(p0: String?) {}
-                            }, tunedAns)
+                                    override fun onCreateSuccess(p0: SessionDescription?) {}
+                                    override fun onCreateFailure(p0: String?) {}
+                                }, tunedAns)
+                            }
                         }
-                    }
 
-                    override fun onCreateFailure(err: String?) {
-                        Log.w(TAG, "createAnswer failed: $err")
-                    }
+                        override fun onCreateFailure(err: String?) {
+                            Log.w(TAG, "createAnswer failed: $err")
+                        }
 
-                    override fun onSetSuccess() {}
-                    override fun onSetFailure(p0: String?) {}
-                }, ansConstraints)
+                        override fun onSetSuccess() {}
+                        override fun onSetFailure(p0: String?) {}
+                    }, ansConstraints)
+                }
             }
 
             override fun onSetFailure(err: String?) {
@@ -840,23 +1034,33 @@ class CallActivity : AppCompatActivity() {
     }
 
     private fun applyRemoteAnswer(rawAnswerSdp: String) {
+        if (rawAnswerSdp.isBlank() || isEnding.get()) return
         webrtcExecutor.execute {
-            val pc = peerConnection ?: return@execute
             if (isEnding.get()) return@execute
+            val pc = peerConnection
+            if (pc == null || !localOfferCreated.get()) {
+                pendingRemoteAnswerSdp = rawAnswerSdp
+                return@execute
+            }
             val state = pc.signalingState()
             if (state != PeerConnection.SignalingState.HAVE_LOCAL_OFFER &&
                 state != PeerConnection.SignalingState.HAVE_REMOTE_PRANSWER
             ) {
+                if (!remoteDescriptionSet) {
+                    pendingRemoteAnswerSdp = rawAnswerSdp
+                }
                 return@execute
             }
             val tunedAnswer = SessionDescription(SessionDescription.Type.ANSWER, tuneOpusSdp(rawAnswerSdp))
             pc.setRemoteDescription(object : SdpObserver {
                 override fun onSetSuccess() {
-                    remoteDescriptionSet = true
-                    drainQueuedRemoteCandidatesLocked(pc)
-                    runOnUiThread {
-                        activateWebRtcAudioPath()
-                        markCallConnected()
+                    webrtcExecutor.execute {
+                        if (isEnding.get()) return@execute
+                        synchronized(pendingOfferLock) {
+                            remoteDescriptionSet = true
+                            drainQueuedRemoteCandidatesLocked(pc)
+                        }
+                        runOnUiThread { activateWebRtcAudioPath() }
                     }
                 }
 
@@ -871,12 +1075,14 @@ class CallActivity : AppCompatActivity() {
     }
 
     private fun addOrQueueRemoteIceCandidate(candidate: IceCandidate) {
+        val key = "${candidate.sdpMid}|${candidate.sdpMLineIndex}|${candidate.sdp}"
+        if (!seenRemoteIceKeys.add(key)) return
         webrtcExecutor.execute {
             val pc = peerConnection
             if (isEnding.get()) return@execute
             synchronized(pendingOfferLock) {
                 if (pc == null || !remoteDescriptionSet) {
-                    if (pendingRemoteIceCandidates.size < 64) {
+                    if (pendingRemoteIceCandidates.size < 96) {
                         pendingRemoteIceCandidates.add(candidate)
                     }
                     return@execute
@@ -1007,6 +1213,15 @@ class CallActivity : AppCompatActivity() {
             }
             am.mode = AudioManager.MODE_IN_COMMUNICATION
             am.isMicrophoneMute = isMuted
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val desiredType = if (speakerOn) {
+                    AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                } else {
+                    AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                }
+                val dev = am.availableCommunicationDevices.firstOrNull { it.type == desiredType }
+                if (dev != null) am.setCommunicationDevice(dev)
+            }
             @Suppress("DEPRECATION")
             am.isSpeakerphoneOn = speakerOn
         }
@@ -1023,6 +1238,9 @@ class CallActivity : AppCompatActivity() {
             }
             audioFocusRequest = null
             am.isMicrophoneMute = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                am.clearCommunicationDevice()
+            }
             @Suppress("DEPRECATION")
             am.isSpeakerphoneOn = false
             am.mode = AudioManager.MODE_NORMAL
@@ -1151,6 +1369,7 @@ class CallActivity : AppCompatActivity() {
                 svc.sendCallControlAllTransports(convKey, "CALL_ACCEPT", isVideoEnabled, callId)
             }
         }
+        FirebaseSyncManager.publishFirestoreCallStatus(this, callId, "accepted")
         ensureMediaPermissionsAndStart()
         if (svc != null &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -1239,12 +1458,15 @@ class CallActivity : AppCompatActivity() {
         timeoutJob?.cancel()
         timeoutJob = lifecycleScope.launch {
             while (isActive && !isEnding.get()) {
-                delay(1500L)
+                delay(2000L)
                 if (callConnected) {
+                    val iceSt = peerConnection?.iceConnectionState()
+                    val iceHealthy = iceSt == PeerConnection.IceConnectionState.CONNECTED ||
+                        iceSt == PeerConnection.IceConnectionState.COMPLETED
                     val silentMs = System.currentTimeMillis() - lastRemoteActivityMs
-                    if (silentMs >= ICE_RECOVERY_SILENCE_MS && silentMs < ACTIVE_SILENCE_TIMEOUT_MS) {
+                    if (!iceHealthy && silentMs >= ICE_RECOVERY_SILENCE_MS && silentMs < ACTIVE_SILENCE_TIMEOUT_MS) {
                         triggerIceRestartRecovery(svc, targetWireId)
-                    } else if (silentMs >= ACTIVE_SILENCE_TIMEOUT_MS) {
+                    } else if (!iceHealthy && silentMs >= ACTIVE_SILENCE_TIMEOUT_MS) {
                         endCall(sendRemoteSignal = true, toast = "Call ended")
                         break
                     }
@@ -1258,7 +1480,7 @@ class CallActivity : AppCompatActivity() {
         val startedAt = System.currentTimeMillis()
         timeoutJob = lifecycleScope.launch {
             while (isActive && !isEnding.get()) {
-                delay(1500L)
+                delay(2000L)
                 val elapsed = System.currentTimeMillis() - startedAt
                 if (!callConnected) {
                     if (!remoteRingingAcked && elapsed >= NO_RESPONSE_TIMEOUT_MS) {
@@ -1276,10 +1498,13 @@ class CallActivity : AppCompatActivity() {
                         break
                     }
                 } else {
+                    val iceSt = peerConnection?.iceConnectionState()
+                    val iceHealthy = iceSt == PeerConnection.IceConnectionState.CONNECTED ||
+                        iceSt == PeerConnection.IceConnectionState.COMPLETED
                     val silentMs = System.currentTimeMillis() - lastRemoteActivityMs
-                    if (silentMs >= ICE_RECOVERY_SILENCE_MS && silentMs < ACTIVE_SILENCE_TIMEOUT_MS) {
+                    if (!iceHealthy && silentMs >= ICE_RECOVERY_SILENCE_MS && silentMs < ACTIVE_SILENCE_TIMEOUT_MS) {
                         triggerIceRestartRecovery(svc, targetWireId)
-                    } else if (silentMs >= ACTIVE_SILENCE_TIMEOUT_MS) {
+                    } else if (!iceHealthy && silentMs >= ACTIVE_SILENCE_TIMEOUT_MS) {
                         endCall(sendRemoteSignal = true, toast = "Call ended")
                         break
                     }
@@ -1294,6 +1519,9 @@ class CallActivity : AppCompatActivity() {
 
         val svc = relayService
         val action = if (isIncoming && !hasAnswered) "CALL_REJECT" else "CALL_END"
+        if (sendRemoteSignal) {
+            FirebaseSyncManager.cleanupFirestoreCall(applicationContext, callId)
+        }
         if (svc != null) {
             svc.endCallFromUi(convKey, action, isVideoEnabled, callId, sendRemoteSignal)
         } else if (sendRemoteSignal) {
@@ -1365,6 +1593,8 @@ class CallActivity : AppCompatActivity() {
         iceDisconnectedJob = null
         callEventsJob = null
         networkEventsJob = null
+        firestoreCallRegs.forEach { runCatching { it.remove() } }
+        firestoreCallRegs = emptyList()
 
         mediaEngine.stopRingbackTone()
         mediaEngine.endCall()
@@ -1504,7 +1734,11 @@ class CallActivity : AppCompatActivity() {
 
     private fun updateRouteDiagnostic() {
         tvRouteHint.visibility = View.VISIBLE
-        tvRouteHint.text = routeBadgeLabel
+        tvRouteHint.text = if (callConnected && activeCandidatePairLabel.isNotBlank()) {
+            "$routeBadgeLabel • $turnStatusLabel • $activeCandidatePairLabel"
+        } else {
+            "$routeBadgeLabel • $turnStatusLabel • $iceDiagLabel"
+        }
     }
 
     private fun setCallStatusText(text: String) {
@@ -1569,6 +1803,17 @@ class CallActivity : AppCompatActivity() {
         btnSpeaker.setOnClickListener {
             speakerOn = !speakerOn
             val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            if (am != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                runCatching {
+                    val desiredType = if (speakerOn) {
+                        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                    } else {
+                        AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                    }
+                    val dev = am.availableCommunicationDevices.firstOrNull { it.type == desiredType }
+                    if (dev != null) am.setCommunicationDevice(dev)
+                }
+            }
             @Suppress("DEPRECATION")
             runCatching { am?.isSpeakerphoneOn = speakerOn }
             btnSpeaker.alpha = if (speakerOn) 1.0f else 0.55f
@@ -1770,11 +2015,11 @@ class CallActivity : AppCompatActivity() {
         const val EXTRA_IS_INCOMING = "is_incoming"
         const val EXTRA_AUTO_ANSWER = "auto_answer"
         const val EXTRA_FROM_NOTIFICATION = "from_notification"
-        private const val NO_RESPONSE_TIMEOUT_MS = 22_000L
-        private const val CALL_TIMEOUT_MS = 35_000L
-        private const val PING_HEARTBEAT_INTERVAL_MS = 6_000L
-        private const val ICE_RECOVERY_SILENCE_MS = 3_500L
-        private const val ACTIVE_SILENCE_TIMEOUT_MS = 14_000L
+        private const val NO_RESPONSE_TIMEOUT_MS = 24_000L
+        private const val CALL_TIMEOUT_MS = 40_000L
+        private const val PING_HEARTBEAT_INTERVAL_MS = 4_000L
+        private const val ICE_RECOVERY_SILENCE_MS = 14_000L
+        private const val ACTIVE_SILENCE_TIMEOUT_MS = 30_000L
 
         fun start(
             context: Context,

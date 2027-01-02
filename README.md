@@ -1,25 +1,25 @@
 # AM Air sms — Global Messaging, Community & WebRTC Calling 🚀
 
-[![Latest Release](https://img.shields.io/badge/Latest%20Release-v4.5.0-25D366?style=for-the-badge)](https://github.com/mamavagne082-wq/air-sms/releases/latest)
+[![Latest Release](https://img.shields.io/badge/Latest%20Release-v4.6.0-25D366?style=for-the-badge)](https://github.com/mamavagne082-wq/air-sms/releases/latest)
 [![Platform](https://img.shields.io/badge/Android-7.0%2B%20(API%2024%E2%80%9334)-1877F2?style=for-the-badge)](https://github.com/mamavagne082-wq/air-sms/releases/latest)
 
 **AM Air sms** একটি WhatsApp / Messenger / Telegram / Discord-হাইব্রিড প্রাইভেসি-ফার্স্ট মেসেজিং, কমিউনিটি ও কলিং অ্যাপ। এটি **Firebase (Firestore + Auth + FCM) + MQTT-over-WSS + Cloudflare Realtime TURN** এবং Bluetooth-মুক্ত **Wi-Fi Direct / NSD MeshRelayManager (Offline-to-Online Bridge)**-এর মাধ্যমে **Android 7.0 থেকে 15** পর্যন্ত সব ফোনে দ্রুত কাজ করে।
 
 ---
 
-## ✨ মূল ফিচারসমূহ (`v4.5.0`)
+## ✨ মূল ফিচারসমূহ (`v4.6.0`)
 
-- **ফুল-স্ক্রিন Discord ভয়েস রুম (`VoiceRoomActivity`):** যেকোনো `🔊 Voice Channel` ট্যাপ করলেই তাৎক্ষণিক `RECORD_AUDIO` পারমিশন চেক করে গাঢ় Discord-স্টাইল ভয়েস স্টেজ ওপেন হয় — গ্রিন স্পিকিং রিংসহ সার্কুলার অ্যাভাটার গ্রিড, **`Add people to Voice Chat`** ব্যানার, ইন-কল টেক্সট চ্যাট, Speaker টগল, Camera/Mic/Screen-Share ডক ও **Cloudflare Realtime TURN Opus অডিও**।
-- **ক্রিয়েটরের সম্পূর্ণ কন্ট্রোল (Discord + Telegram + WhatsApp/Messenger):** `+` বাটনে ট্যাপ করে **Community Server**, **Broadcast Channel** বা **Group Chat** তৈরি করার পাশাপাশি নির্মাতা নিজেই **Category ও Text/Announcement/Voice Channel তৈরি, রিনেম ও ডিলিট**, **Server নাম/আইকন এডিট বা সম্পূর্ণ ডিলিট**, **Add/Kick/Ban/Mute/Force-Mute Mic**, ও **Admin/Moderator** নিয়োগ করতে পারবেন (`@alaminislam3829` | `985487` স্থায়ী Global Owner)।
-- **স্মার্ট Deep-Link ও রেফারেল ইনভাইট (`amairsms://join/...`):** প্রতিটি Server, Channel, Group ও Voice Room-এর নিজস্ব ডিরেক্ট ওপেন লিংক (`amairsms://join/{type}/{id}`) ও GitHub APK ডাউনলোড রেফারেল লিংক শেয়ার করা যায়; নতুন ইউজার অ্যাপ ইনস্টল করে লগইন করলেই স্বয়ংক্রিয়ভাবে ইনভাইটেড কমিউনিটিতে যুক্ত হয় (`pending_invite_code`)।
-- **Facebook Lite + Instagram হাইব্রিড `Friends` ট্যাব ও প্রোফাইল পেজ:** লাইভ Firestore সার্চ, `Suggestions | Your friends | Followers | All members` চিপ, Follow -> Follow Back = mutual Friends, ক্লিকেবল `UserProfileActivity`, প্রাইভেসি কন্ট্রোল ও ১০৮০px WebP অপ্টিমিস্টিক ফটো।
-- **Zero Startup Popups & Bluetooth-মুক্ত Wi-Fi Mesh:** শুধু ইন্টারনেট না থাকলে Quick Share স্টাইল `Enable Offline Mode` শীট, Paid Verified (`1M / 1Y / Lifetime / Manual`), ও Google Drive `appDataFolder` ব্যাকআপ।
+- **ক্রস-নেটওয়ার্ক WebRTC + Cloudflare TURN কলিং ফিক্স:** Wi-Fi <-> Mobile Data (Robi/Banglalink/GP) কলিংয়ে ডিরেক্ট রিয়েল-টাইম Firestore সিগনালিং (`calls/{callId}` + ICE candidate কিউয়িং), R8 keep-rules, Android 12+ `setCommunicationDevice` অডিও রাউটিং এবং লাইভ অন-স্ক্রিন `TURN: OK • ICE` ডায়াগনস্টিক।
+- **অথেনটিক Discord + Messenger/WhatsApp প্রোফাইল কার্ড (`UserProfileActivity`):** ব্যানার হেডার, লাইভ সবুজ/ধূসর স্ট্যাটাস ডট, লাইভ `Friends / Followers / Following` কাউন্টার, `Mutual Friends • Mutual Servers`, `Main` (`Bio`, `Member Since`, `Friends Since`, `Private Note`) এবং `Activity` ট্যাব।
+- **Discord-স্টাইল `Invite a friend` বটম শীট:** প্রতিটি Server, Channel, Group ও Voice Room-এ `Share Invite`, `Copy Link`, `QR Code`, `Messages`, `Email` টাইলস ও লাইভ সার্চসহ সরাসরি বন্ধু ইনভাইট করার শীট।
+- **পুনরুদ্ধারকৃত `Anonymous` মোড ও `All Settings` শর্টকাট:** Community ট্যাবের নিচে মিনি প্রোফাইল বার, `🎭 Anonymous` (১-অন-১ এনোনিমাস চ্যাট ও মাস্ক মোড) এবং `⚙ All Settings` (Privacy, Notifications, Offline Mode, Backup, Admin Dashboard) শর্টকাট।
+- **ফুল-স্ক্রিন Discord ভয়েস রুম ও ক্রিয়েটর কন্ট্রোল:** `VoiceRoomActivity` + `RECORD_AUDIO` পারমিশন, Category/Channel তৈরি-রিনেম-ডিলিট ও `amairsms://join/...` ডিপ-লিংক।
 
 ---
 
-## 📥 Download Dual ABI APKs (`v4.5.0`)
+## 📥 Download Dual ABI APKs (`v4.6.0`)
 
-👉 **[ডাউনলোড করুন: AM Air sms Latest Release (v4.5.0)](https://github.com/mamavagne082-wq/air-sms/releases/latest)**
+👉 **[ডাউনলোড করুন: AM Air sms Latest Release (v4.6.0)](https://github.com/mamavagne082-wq/air-sms/releases/latest)**
 
 - **নতুন 64-bit ফোন (Android 10–15):** [`app-arm64-v8a-release.apk`](https://github.com/mamavagne082-wq/air-sms/releases/latest/download/app-arm64-v8a-release.apk)
 - **পুরোনো 32-bit ফোন (Android 7/8/9):** [`app-armeabi-v7a-release.apk`](https://github.com/mamavagne082-wq/air-sms/releases/latest/download/app-armeabi-v7a-release.apk)

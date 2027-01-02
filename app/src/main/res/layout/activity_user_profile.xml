@@ -3,56 +3,8 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="?attr/ahBgPrimary"
+    android:background="#111214"
     android:orientation="vertical">
-
-    <!-- Top Navigation Bar -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="56dp"
-        android:background="?attr/ahBgHeader"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingHorizontal="12dp">
-
-        <ImageButton
-            android:id="@+id/btnUserProfileBack"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Back"
-            android:padding="8dp"
-            android:src="@drawable/ic_back"
-            app:tint="?attr/ahTextPrimary" />
-
-        <TextView
-            android:id="@+id/tvUserProfileTopHandle"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
-            android:layout_weight="1"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:text="@username"
-            android:textColor="?attr/ahTextPrimary"
-            android:textSize="17sp"
-            android:textStyle="bold" />
-
-        <ImageButton
-            android:id="@+id/btnUserProfileMore"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Options"
-            android:padding="8dp"
-            android:src="@drawable/ic_more_vert"
-            app:tint="?attr/ahTextPrimary" />
-    </LinearLayout>
-
-    <View
-        android:layout_width="match_parent"
-        android:layout_height="1dp"
-        android:background="?attr/ahDivider" />
 
     <ScrollView
         android:layout_width="match_parent"
@@ -62,277 +14,636 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:gravity="center_horizontal"
             android:orientation="vertical"
-            android:paddingHorizontal="20dp"
-            android:paddingTop="24dp"
             android:paddingBottom="40dp">
 
-            <!-- Large Avatar + Active Dot -->
+            <!-- Discord-style Banner Header with Floating Top Actions + Overlapping Avatar -->
             <FrameLayout
-                android:layout_width="104dp"
-                android:layout_height="104dp">
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content">
 
-                <androidx.cardview.widget.CardView
-                    android:layout_width="100dp"
-                    android:layout_height="100dp"
-                    android:layout_gravity="center"
-                    app:cardBackgroundColor="@color/wa_dark_accent"
-                    app:cardCornerRadius="50dp"
-                    app:cardElevation="0dp">
+                <!-- Full-width subtle colored Banner -->
+                <View
+                    android:id="@+id/viewProfileBanner"
+                    android:layout_width="match_parent"
+                    android:layout_height="122dp"
+                    android:background="#232738" />
+
+                <!-- Floating Back / Friend Status Icon / 3-Dot Overflow Menu -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="56dp"
+                    android:layout_marginTop="6dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="12dp">
+
+                    <ImageButton
+                        android:id="@+id/btnUserProfileBack"
+                        android:layout_width="36dp"
+                        android:layout_height="36dp"
+                        android:background="@drawable/bg_avatar_circle"
+                        android:backgroundTint="#80111214"
+                        android:contentDescription="Back"
+                        android:padding="8dp"
+                        android:src="@drawable/ic_back"
+                        app:tint="@color/white" />
 
                     <TextView
-                        android:id="@+id/tvProfileLargeAvatar"
-                        android:layout_width="match_parent"
-                        android:layout_height="match_parent"
-                        android:gravity="center"
+                        android:id="@+id/tvUserProfileTopHandle"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="10dp"
+                        android:layout_weight="1"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:shadowColor="#AA000000"
+                        android:shadowRadius="4"
+                        android:text="@username"
                         android:textColor="@color/white"
-                        android:textSize="38sp"
-                        android:textStyle="bold" />
-
-                    <ImageView
-                        android:id="@+id/ivProfileLargeAvatar"
-                        android:layout_width="match_parent"
-                        android:layout_height="match_parent"
-                        android:contentDescription="Avatar"
-                        android:scaleType="centerCrop"
+                        android:textSize="15sp"
+                        android:textStyle="bold"
                         android:visibility="gone" />
-                </androidx.cardview.widget.CardView>
 
-                <View
-                    android:id="@+id/viewProfileLargeActiveDot"
-                    android:layout_width="18dp"
-                    android:layout_height="18dp"
-                    android:layout_gravity="bottom|end"
-                    android:layout_margin="4dp"
-                    android:background="@drawable/bg_status_dot"
-                    android:backgroundTint="@color/status_online"
-                    android:visibility="gone" />
+                    <View
+                        android:layout_width="0dp"
+                        android:layout_height="1dp"
+                        android:layout_weight="1" />
+
+                    <ImageButton
+                        android:id="@+id/btnUserProfileFriendIcon"
+                        android:layout_width="36dp"
+                        android:layout_height="36dp"
+                        android:layout_marginEnd="8dp"
+                        android:background="@drawable/bg_avatar_circle"
+                        android:backgroundTint="#80111214"
+                        android:contentDescription="Friend status"
+                        android:padding="8dp"
+                        android:src="@drawable/ic_person_add"
+                        app:tint="@color/white" />
+
+                    <ImageButton
+                        android:id="@+id/btnUserProfileMore"
+                        android:layout_width="36dp"
+                        android:layout_height="36dp"
+                        android:background="@drawable/bg_avatar_circle"
+                        android:backgroundTint="#80111214"
+                        android:contentDescription="Options"
+                        android:padding="8dp"
+                        android:src="@drawable/ic_more_vert"
+                        app:tint="@color/white" />
+                </LinearLayout>
+
+                <!-- Overlapping Circular Avatar with Cutout Ring + Status Dot -->
+                <FrameLayout
+                    android:layout_width="96dp"
+                    android:layout_height="96dp"
+                    android:layout_marginStart="16dp"
+                    android:layout_marginTop="74dp">
+
+                    <View
+                        android:layout_width="96dp"
+                        android:layout_height="96dp"
+                        android:background="@drawable/bg_avatar_circle"
+                        android:backgroundTint="#111214" />
+
+                    <androidx.cardview.widget.CardView
+                        android:layout_width="86dp"
+                        android:layout_height="86dp"
+                        android:layout_gravity="center"
+                        app:cardBackgroundColor="#5865F2"
+                        app:cardCornerRadius="43dp"
+                        app:cardElevation="0dp">
+
+                        <TextView
+                            android:id="@+id/tvProfileLargeAvatar"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:gravity="center"
+                            android:textColor="@color/white"
+                            android:textSize="34sp"
+                            android:textStyle="bold" />
+
+                        <ImageView
+                            android:id="@+id/ivProfileLargeAvatar"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:contentDescription="Avatar"
+                            android:scaleType="centerCrop"
+                            android:visibility="gone" />
+                    </androidx.cardview.widget.CardView>
+
+                    <View
+                        android:id="@+id/viewProfileLargeStatusRing"
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:layout_gravity="bottom|end"
+                        android:layout_margin="2dp"
+                        android:background="@drawable/bg_avatar_circle"
+                        android:backgroundTint="#111214" />
+
+                    <View
+                        android:id="@+id/viewProfileLargeActiveDot"
+                        android:layout_width="16dp"
+                        android:layout_height="16dp"
+                        android:layout_gravity="bottom|end"
+                        android:layout_margin="6dp"
+                        android:background="@drawable/bg_status_dot"
+                        android:backgroundTint="#80848E" />
+                </FrameLayout>
             </FrameLayout>
 
-            <!-- Display Name + Verified Badge -->
-            <TextView
-                android:id="@+id/tvProfileDisplayName"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
-                android:gravity="center"
-                android:textColor="?attr/ahTextPrimary"
-                android:textSize="22sp"
-                android:textStyle="bold" />
-
-            <!-- @username • User ID -->
-            <TextView
-                android:id="@+id/tvProfileHandleMeta"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:gravity="center"
-                android:textColor="?attr/ahTextSecondary"
-                android:textSize="13sp" />
-
-            <!-- Online / Last Seen Pill -->
-            <TextView
-                android:id="@+id/tvProfileActiveStatus"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:textColor="@color/status_online"
-                android:textSize="12sp"
-                android:textStyle="bold"
-                android:visibility="gone" />
-
-            <!-- Bio -->
-            <TextView
-                android:id="@+id/tvProfileBioText"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:gravity="center"
-                android:textColor="?attr/ahTextPrimary"
-                android:textSize="14sp"
-                android:visibility="gone" />
-
-            <!-- Stats Row: Friends | Followers | Following -->
+            <!-- Identity Section (Left-Aligned Discord Mobile Card) -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="20dp"
-                android:background="@drawable/bg_input_bar"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingVertical="14dp">
+                android:orientation="vertical"
+                android:paddingHorizontal="18dp"
+                android:paddingTop="10dp">
 
-                <LinearLayout
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:gravity="center"
-                    android:orientation="vertical">
-
-                    <TextView
-                        android:id="@+id/tvStatFriendsCount"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="0"
-                        android:textColor="?attr/ahTextPrimary"
-                        android:textSize="18sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="Friends"
-                        android:textColor="?attr/ahTextSecondary"
-                        android:textSize="12sp" />
-                </LinearLayout>
-
-                <View
-                    android:layout_width="1dp"
-                    android:layout_height="28dp"
-                    android:background="?attr/ahDivider" />
-
-                <LinearLayout
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:gravity="center"
-                    android:orientation="vertical">
-
-                    <TextView
-                        android:id="@+id/tvStatFollowersCount"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="0"
-                        android:textColor="?attr/ahTextPrimary"
-                        android:textSize="18sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="Followers"
-                        android:textColor="?attr/ahTextSecondary"
-                        android:textSize="12sp" />
-                </LinearLayout>
-
-                <View
-                    android:layout_width="1dp"
-                    android:layout_height="28dp"
-                    android:background="?attr/ahDivider" />
-
-                <LinearLayout
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:gravity="center"
-                    android:orientation="vertical">
-
-                    <TextView
-                        android:id="@+id/tvStatFollowingCount"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="0"
-                        android:textColor="?attr/ahTextPrimary"
-                        android:textSize="18sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="Following"
-                        android:textColor="?attr/ahTextSecondary"
-                        android:textSize="12sp" />
-                </LinearLayout>
-            </LinearLayout>
-
-            <TextView
-                android:id="@+id/tvProfileMutualFriends"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:textColor="?attr/ahTextSecondary"
-                android:textSize="12sp"
-                android:visibility="gone" />
-
-            <!-- Primary Action Row -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="20dp"
-                android:orientation="horizontal">
-
+                <!-- Display Name + Verified Badge ✓ -->
                 <TextView
-                    android:id="@+id/btnProfilePrimaryAction"
-                    android:layout_width="0dp"
-                    android:layout_height="44dp"
-                    android:layout_marginEnd="8dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_chip_active"
-                    android:backgroundTint="#25D366"
-                    android:gravity="center"
-                    android:text="Add Friend"
-                    android:textColor="#0B141A"
-                    android:textSize="14sp"
+                    android:id="@+id/tvProfileDisplayName"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:textColor="@color/white"
+                    android:textSize="23sp"
                     android:textStyle="bold" />
 
-                <TextView
-                    android:id="@+id/btnProfileSecondaryAction"
-                    android:layout_width="0dp"
-                    android:layout_height="44dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_chip_inactive"
-                    android:gravity="center"
-                    android:text="Follow"
-                    android:textColor="?attr/ahTextPrimary"
-                    android:textSize="14sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
+                <!-- @username • ID: XXXXXX + Active Pill -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
 
-            <!-- Tertiary Actions (Message + Voice/Video Call when Friend, Block) -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:orientation="horizontal">
+                    <TextView
+                        android:id="@+id/tvProfileHandleMeta"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:textColor="#B5BAC1"
+                        android:textSize="13.5sp" />
 
-                <TextView
-                    android:id="@+id/btnProfileMessageAction"
-                    android:layout_width="0dp"
-                    android:layout_height="42dp"
-                    android:layout_marginEnd="8dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_chip_inactive"
-                    android:gravity="center"
-                    android:text="Message"
-                    android:textColor="?attr/ahTextPrimary"
-                    android:textSize="14sp"
-                    android:textStyle="bold" />
+                    <TextView
+                        android:id="@+id/tvProfileActiveStatus"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:textColor="#23A55A"
+                        android:textSize="12sp"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
+                </LinearLayout>
 
+                <!-- Mutual Friends • Mutual Servers -->
                 <TextView
-                    android:id="@+id/btnProfileCallAction"
-                    android:layout_width="0dp"
-                    android:layout_height="42dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_chip_inactive"
-                    android:gravity="center"
-                    android:text="Call"
-                    android:textColor="?attr/ahTextPrimary"
-                    android:textSize="14sp"
-                    android:textStyle="bold"
+                    android:id="@+id/tvProfileMutualFriends"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:textColor="#DBDEE1"
+                    android:textSize="12.5sp"
                     android:visibility="gone" />
+
+                <!-- Real-Time Social Stats Card: Friends | Followers | Following -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:background="@drawable/bg_input_bar"
+                    android:backgroundTint="#1E1F22"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingVertical="12dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:gravity="center"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:id="@+id/tvStatFriendsCount"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="0"
+                            android:textColor="@color/white"
+                            android:textSize="17sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Friends"
+                            android:textColor="#949BA4"
+                            android:textSize="11.5sp" />
+                    </LinearLayout>
+
+                    <View
+                        android:layout_width="1dp"
+                        android:layout_height="26dp"
+                        android:background="#2B2D31" />
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:gravity="center"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:id="@+id/tvStatFollowersCount"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="0"
+                            android:textColor="@color/white"
+                            android:textSize="17sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Followers"
+                            android:textColor="#949BA4"
+                            android:textSize="11.5sp" />
+                    </LinearLayout>
+
+                    <View
+                        android:layout_width="1dp"
+                        android:layout_height="26dp"
+                        android:background="#2B2D31" />
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:gravity="center"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:id="@+id/tvStatFollowingCount"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="0"
+                            android:textColor="@color/white"
+                            android:textSize="17sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Following"
+                            android:textColor="#949BA4"
+                            android:textSize="11.5sp" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- Prominent Rounded Action Row: Message & Call -->
+                <LinearLayout
+                    android:id="@+id/layoutProfileDirectActions"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/btnProfileMessageAction"
+                        android:layout_width="0dp"
+                        android:layout_height="44dp"
+                        android:layout_marginEnd="8dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_chip_active"
+                        android:backgroundTint="#2B2D31"
+                        android:gravity="center"
+                        android:text="💬  Message"
+                        android:textColor="@color/white"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/btnProfileCallAction"
+                        android:layout_width="0dp"
+                        android:layout_height="44dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_chip_active"
+                        android:backgroundTint="#2B2D31"
+                        android:gravity="center"
+                        android:text="📞  Call"
+                        android:textColor="@color/white"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <!-- Contextual Social Toggle Row: Add Friend / Confirm / Friends ✓ + Follow / Follow Back -->
+                <LinearLayout
+                    android:id="@+id/layoutProfileSocialActions"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/btnProfilePrimaryAction"
+                        android:layout_width="0dp"
+                        android:layout_height="42dp"
+                        android:layout_marginEnd="8dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_chip_active"
+                        android:backgroundTint="#5865F2"
+                        android:gravity="center"
+                        android:text="Add Friend"
+                        android:textColor="@color/white"
+                        android:textSize="13.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/btnProfileSecondaryAction"
+                        android:layout_width="0dp"
+                        android:layout_height="42dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_chip_inactive"
+                        android:backgroundTint="#1E1F22"
+                        android:gravity="center"
+                        android:text="Follow"
+                        android:textColor="@color/white"
+                        android:textSize="13.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
             </LinearLayout>
 
-            <TextView
-                android:id="@+id/btnProfileBlockToggle"
-                android:layout_width="wrap_content"
+            <!-- Discord Tabbed Switcher: Main | Activity -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="46dp"
+                android:layout_marginTop="16dp"
+                android:orientation="horizontal">
+
+                <LinearLayout
+                    android:id="@+id/tabProfileMainBtn"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:gravity="center"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/tvTabProfileMain"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Main"
+                        android:textColor="@color/white"
+                        android:textSize="14.5sp"
+                        android:textStyle="bold" />
+
+                    <View
+                        android:id="@+id/indTabProfileMain"
+                        android:layout_width="110dp"
+                        android:layout_height="2.5dp"
+                        android:layout_marginTop="8dp"
+                        android:background="#5865F2" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/tabProfileActivityBtn"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:gravity="center"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/tvTabProfileActivity"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Activity"
+                        android:textColor="#949BA4"
+                        android:textSize="14.5sp"
+                        android:textStyle="bold" />
+
+                    <View
+                        android:id="@+id/indTabProfileActivity"
+                        android:layout_width="110dp"
+                        android:layout_height="2.5dp"
+                        android:layout_marginTop="8dp"
+                        android:background="#5865F2"
+                        android:visibility="invisible" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:background="#222428" />
+
+            <!-- MAIN TAB CONTENT -->
+            <LinearLayout
+                android:id="@+id/layoutProfileTabMain"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="18dp"
-                android:padding="8dp"
-                android:text="Block User"
-                android:textColor="#F87171"
-                android:textSize="13sp"
-                android:textStyle="bold" />
+                android:orientation="vertical"
+                android:paddingHorizontal="16dp"
+                android:paddingTop="14dp">
+
+                <!-- Details Card: Bio, Member Since, Friends Since -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_input_bar"
+                    android:backgroundTint="#1E1F22"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Bio"
+                        android:textColor="#B5BAC1"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvProfileBioText"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:text="No bio added yet."
+                        android:textColor="@color/white"
+                        android:textSize="14sp" />
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:layout_marginVertical="14dp"
+                        android:background="#2B2D31" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Member Since"
+                        android:textColor="#B5BAC1"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvProfileMemberSince"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:text="🌐 AM Air sms Member"
+                        android:textColor="@color/white"
+                        android:textSize="14sp" />
+
+                    <LinearLayout
+                        android:id="@+id/layoutFriendsSinceBlock"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="14dp"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Friends Since"
+                            android:textColor="#B5BAC1"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvProfileFriendsSince"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:textColor="@color/white"
+                            android:textSize="14sp" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- Note (only visible to you) -->
+                <LinearLayout
+                    android:id="@+id/cardProfilePersonalNote"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_input_bar"
+                    android:backgroundTint="#1E1F22"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="16dp"
+                    android:paddingVertical="14dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Note (only visible to you)"
+                            android:textColor="#B5BAC1"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvProfilePersonalNoteValue"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:text="Tap to add a private note…"
+                            android:textColor="#949BA4"
+                            android:textSize="13.5sp" />
+                    </LinearLayout>
+
+                    <ImageView
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
+                        android:layout_marginStart="10dp"
+                        android:contentDescription="Edit note"
+                        android:src="@drawable/ic_edit"
+                        app:tint="#B5BAC1" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/btnProfileBlockToggle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="center_horizontal"
+                    android:layout_marginTop="18dp"
+                    android:padding="10dp"
+                    android:text="Block User"
+                    android:textColor="#F87171"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- ACTIVITY TAB CONTENT -->
+            <LinearLayout
+                android:id="@+id/layoutProfileTabActivity"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingHorizontal="16dp"
+                android:paddingTop="14dp"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_input_bar"
+                    android:backgroundTint="#1E1F22"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Status &amp; Voice Activity"
+                        android:textColor="#B5BAC1"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvProfileVoiceActivity"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:text="No active voice room right now."
+                        android:textColor="@color/white"
+                        android:textSize="13.5sp" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_input_bar"
+                    android:backgroundTint="#1E1F22"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <TextView
+                        android:id="@+id/tvProfileMutualServersHeader"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Shared Servers &amp; Communities"
+                        android:textColor="#B5BAC1"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <LinearLayout
+                        android:id="@+id/containerProfileMutualServers"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="vertical" />
+                </LinearLayout>
+            </LinearLayout>
         </LinearLayout>
     </ScrollView>
 </LinearLayout>

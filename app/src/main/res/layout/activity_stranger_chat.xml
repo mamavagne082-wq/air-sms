@@ -1,0 +1,256 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#0B141A"
+    android:orientation="vertical">
+
+    <!-- Header: strictly hides peer identity -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="60dp"
+        android:background="#111B21"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="8dp">
+
+        <ImageButton
+            android:id="@+id/btnStrangerBack"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Back"
+            android:padding="8dp"
+            android:src="@drawable/ic_back"
+            app:tint="@color/white" />
+
+        <TextView
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:layout_marginStart="2dp"
+            android:background="@drawable/bg_avatar_circle"
+            android:backgroundTint="#25D366"
+            android:gravity="center"
+            android:text="S"
+            android:textColor="#0B141A"
+            android:textSize="17sp"
+            android:textStyle="bold" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="10dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/tvStrangerHeaderTitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="You are chatting with Stranger"
+                android:textColor="@color/white"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvStrangerHeaderSub"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="Searching for a match…"
+                android:textColor="#A7F3D0"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/btnStrangerReveal"
+            android:layout_width="wrap_content"
+            android:layout_height="32dp"
+            android:layout_marginEnd="6dp"
+            android:background="@drawable/bg_chip_active"
+            android:backgroundTint="#1F2C34"
+            android:gravity="center"
+            android:paddingHorizontal="10dp"
+            android:text="Reveal"
+            android:textColor="#60A5FA"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnStrangerReport"
+            android:layout_width="wrap_content"
+            android:layout_height="32dp"
+            android:background="@drawable/bg_chip_active"
+            android:backgroundTint="#3B181E"
+            android:gravity="center"
+            android:paddingHorizontal="10dp"
+            android:text="Report"
+            android:textColor="#FCA5A5"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Searching indicator -->
+    <LinearLayout
+        android:id="@+id/layoutStrangerSearching"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="#10251E"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="14dp"
+        android:paddingVertical="10dp"
+        android:visibility="gone">
+
+        <ProgressBar
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:indeterminate="true" />
+
+        <TextView
+            android:id="@+id/tvStrangerSearchBanner"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="10dp"
+            android:layout_weight="1"
+            android:text="Looking for an online stranger…"
+            android:textColor="#D1FAE5"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/btnStrangerCancelSearch"
+            android:layout_width="wrap_content"
+            android:layout_height="28dp"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/bg_chip_active"
+            android:backgroundTint="#3B181E"
+            android:gravity="center"
+            android:paddingHorizontal="10dp"
+            android:text="Exit"
+            android:textColor="#FCA5A5"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Mutual Reveal Banner -->
+    <LinearLayout
+        android:id="@+id/layoutStrangerRevealPrompt"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="#172A3D"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="8dp"
+        android:visibility="gone">
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="Stranger wants to reveal identity &amp; add Friend"
+            android:textColor="#DBEAFE"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnStrangerAcceptReveal"
+            android:layout_width="wrap_content"
+            android:layout_height="30dp"
+            android:background="@drawable/bg_chip_active"
+            android:backgroundTint="#25D366"
+            android:gravity="center"
+            android:paddingHorizontal="10dp"
+            android:text="Accept"
+            android:textColor="#0B141A"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnStrangerDeclineReveal"
+            android:layout_width="wrap_content"
+            android:layout_height="30dp"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/bg_chip_active"
+            android:backgroundTint="#26333D"
+            android:gravity="center"
+            android:paddingHorizontal="10dp"
+            android:text="Decline"
+            android:textColor="#FCA5A5"
+            android:textSize="12sp" />
+    </LinearLayout>
+
+    <!-- Chat Timeline -->
+    <ScrollView
+        android:id="@+id/scrollStrangerMsgs"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="10dp">
+
+        <LinearLayout
+            android:id="@+id/containerStrangerMsgs"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+    </ScrollView>
+
+    <!-- Bottom Bar: Next button on bottom-left right beside message box -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="#111B21"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="8dp"
+        android:paddingVertical="8dp">
+
+        <TextView
+            android:id="@+id/btnStrangerNext"
+            android:layout_width="wrap_content"
+            android:layout_height="42dp"
+            android:background="@drawable/bg_chip_active"
+            android:backgroundTint="#1F2C34"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:paddingHorizontal="14dp"
+            android:text="Next ⇄"
+            android:textColor="#25D366"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <EditText
+            android:id="@+id/etStrangerInput"
+            android:layout_width="0dp"
+            android:layout_height="42dp"
+            android:layout_marginHorizontal="8dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_input_bar"
+            android:hint="Message stranger…"
+            android:imeOptions="actionSend"
+            android:inputType="textCapSentences|textMultiLine"
+            android:maxLines="4"
+            android:paddingHorizontal="14dp"
+            android:textColor="@color/white"
+            android:textColorHint="#8696A0"
+            android:textSize="14sp" />
+
+        <ImageButton
+            android:id="@+id/btnStrangerSend"
+            android:layout_width="42dp"
+            android:layout_height="42dp"
+            android:background="@drawable/bg_avatar_circle"
+            android:backgroundTint="#25D366"
+            android:contentDescription="Send"
+            android:padding="10dp"
+            android:src="@drawable/ic_send"
+            app:tint="#0B141A" />
+    </LinearLayout>
+
+</LinearLayout>

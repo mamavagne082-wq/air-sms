@@ -36,13 +36,17 @@ object FirebaseSyncManager {
 
     private const val TAG = "FirebaseSync"
     private const val COL_USERS = "users"
+    private const val COL_CALLS = "calls"
     private const val COL_MAILBOXES = "mailboxes"
     private const val SUBCOL_PACKETS = "packets"
     private const val SUBCOL_FRIEND_REQUESTS = "friend_requests"
     private const val SUBCOL_FOLLOWERS = "followers"
     private const val SUBCOL_FOLLOWING = "following"
     private const val SUBCOL_FRIENDS = "friends"
+    private const val SUBCOL_PRIVATE_NOTES = "private_notes"
     private const val SUBCOL_MESSAGE_REQUESTS = "message_requests"
+    private const val SUBCOL_CALLER_CANDS = "callerCandidates"
+    private const val SUBCOL_CALLEE_CANDS = "calleeCandidates"
     private const val COL_APP_CONFIG = "app_config"
     private const val DOC_STAFF_ROSTER = "staff_roster"
     private const val DOC_VERIFIED_GRANTS = "verified_grants"
@@ -139,6 +143,7 @@ object FirebaseSyncManager {
         if (uname.isEmpty()) return
         syncScope.launch {
             ensureFirebaseSession(context)
+            backfillMySocialGraphToCloud(context, store)
             val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return@launch
             val doc = hashMapOf<String, Any>(
                 "username" to uname,
@@ -168,6 +173,7 @@ object FirebaseSyncManager {
         if (!initIfConfigured(context) || masterJson.isBlank()) return
         syncScope.launch {
             ensureFirebaseSession(context)
+            backfillMySocialGraphToCloud(context, store)
             val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return@launch
             val payload = hashMapOf<String, Any>(
                 "masterJson" to masterJson,
@@ -185,6 +191,7 @@ object FirebaseSyncManager {
         if (!initIfConfigured(context) || verifiedJson.isBlank()) return
         syncScope.launch {
             ensureFirebaseSession(context)
+            backfillMySocialGraphToCloud(context, store)
             val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return@launch
             val payload = hashMapOf<String, Any>(
                 "verifiedJson" to verifiedJson,
@@ -214,6 +221,7 @@ object FirebaseSyncManager {
 
         syncScope.launch {
             ensureFirebaseSession(context)
+            backfillMySocialGraphToCloud(context, store)
             val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return@launch
             val data = hashMapOf<String, Any>(
                 "messageId" to packet.messageId,
@@ -248,6 +256,7 @@ object FirebaseSyncManager {
 
         syncScope.launch {
             ensureFirebaseSession(context)
+            backfillMySocialGraphToCloud(context, store)
             val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return@launch
 
             // 1. Live Discover Directory sync (every newly registered user in real time)
@@ -913,6 +922,34 @@ object FirebaseSyncManager {
 
         val myFriends = store.getMyFriendKeys()
         val mutualCount = friendDocs.count { it in myFriends && it != targetKey }
+        val isSelf = targetKey == normalizeKey(store.username)
+        val localPeer = store.getPeerByAnyId(targetKey) ?: store.getPeerByAnyId(did)
+
+        val friendSinceMs = if (!isSelf && (localPeer?.isAccepted == true || friendDocs.contains(normalizeKey(store.username)))) {
+            val myKey = normalizeKey(store.username)
+            val fromMyFriends = if (myKey.isNotEmpty()) {
+                withTimeoutOrNull(2500L) {
+                    suspendCancellableCoroutine<Long> { cont ->
+                        db.collection(COL_USERS).document(myKey)
+                            .collection(SUBCOL_FRIENDS).document(targetKey).get()
+                            .addOnSuccessListener { d ->
+                                if (cont.isActive) cont.resume(d.getLong("timestamp") ?: 0L)
+                            }
+                            .addOnFailureListener { if (cont.isActive) cont.resume(0L) }
+                    }
+                } ?: 0L
+            } else 0L
+            fromMyFriends.takeIf { it > 0L } ?: (localPeer?.lastSeen ?: 0L)
+        } else 0L
+
+        val effectiveFriends = if (isSelf) {
+            maxOf(friendDocs.size, myFriends.size)
+        } else {
+            maxOf(friendDocs.size, if (localPeer?.isAccepted == true) 1 else 0)
+        }
+        val effectiveFollowers = if (isSelf) maxOf(followersCount, store.getFollowers().size) else followersCount
+        val effectiveFollowing = if (isSelf) maxOf(followingCount, store.getFollowingKeys().size) else followingCount
+
         return UserSocialProfile(
             username = uname,
             userId = uid,
@@ -921,13 +958,352 @@ object FirebaseSyncManager {
             bio = bio,
             publicKey = pub,
             requestPrivacy = privacy,
+            role = baseDoc?.getString("role").orEmpty().ifBlank { "USER" },
             lastSeen = lastSeen,
             createdAt = createdAt,
-            friendsCount = friendDocs.size,
-            followersCount = followersCount,
-            followingCount = followingCount,
-            mutualFriendsCount = mutualCount
+            friendsSinceMs = friendSinceMs,
+            friendsCount = effectiveFriends,
+            followersCount = effectiveFollowers,
+            followingCount = effectiveFollowing,
+            mutualFriendsCount = mutualCount,
+            friendKeys = friendDocs
         )
+    }
+
+    /**
+     * Backfills accepted local friends + outgoing follows into canonical Firestore subcollections
+     * so every peer's UserProfileActivity displays accurate real-time counts instead of 0.
+     */
+    fun backfillMySocialGraphToCloud(context: Context, store: AppStore) {
+        if (!store.isSignedIn || !initIfConfigured(context)) return
+        val myKey = normalizeKey(store.username)
+        if (myKey.isEmpty()) return
+        syncScope.launch {
+            ensureFirebaseSession(context)
+            backfillMySocialGraphToCloud(context, store)
+            val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return@launch
+            val myUserDoc = db.collection(COL_USERS).document(myKey)
+            val peers = store.getPeers().filter { !it.isGroup && it.canonicalConversationKey() != AppStore.SAVED_MESSAGES_KEY }
+            peers.forEach { p ->
+                val fKey = normalizeKey(p.username.ifBlank { p.canonicalConversationKey() })
+                if (fKey.isNotEmpty() && fKey != myKey) {
+                    val ts = if (p.lastSeen > 0L) p.lastSeen else System.currentTimeMillis()
+                    runCatching {
+                        myUserDoc.collection(SUBCOL_FRIENDS).document(fKey).set(
+                            hashMapOf(
+                                "uid" to p.userId,
+                                "friendKey" to fKey,
+                                "deviceId" to p.id,
+                                "displayName" to p.displayTitle(),
+                                "username" to fKey,
+                                "timestamp" to ts
+                            ),
+                            SetOptions.merge()
+                        )
+                    }
+                }
+            }
+            store.getFollowingKeys().forEach { tKey ->
+                val cleanT = normalizeKey(tKey)
+                if (cleanT.isNotEmpty() && cleanT != myKey) {
+                    runCatching {
+                        myUserDoc.collection(SUBCOL_FOLLOWING).document(cleanT).set(
+                            hashMapOf(
+                                "targetKey" to cleanT,
+                                "username" to cleanT,
+                                "timestamp" to System.currentTimeMillis()
+                            ),
+                            SetOptions.merge()
+                        )
+                        db.collection(COL_USERS).document(cleanT).collection(SUBCOL_FOLLOWERS).document(myKey).set(
+                            hashMapOf(
+                                "senderUid" to store.userId,
+                                "senderKey" to myKey,
+                                "deviceId" to store.deviceId,
+                                "displayName" to store.displayName,
+                                "username" to myKey,
+                                "timestamp" to System.currentTimeMillis()
+                            ),
+                            SetOptions.merge()
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Real-time listeners for UserProfileActivity so Friends, Followers, Following, Bio, and online
+     * presence update live whenever changed from any device.
+     */
+    fun listenUserSocialCountsLive(
+        context: Context,
+        targetKeyRaw: String,
+        onUpdated: (friendsCount: Int?, followersCount: Int?, followingCount: Int?, friendKeys: List<String>?, bio: String?, createdAt: Long?, lastSeen: Long?) -> Unit
+    ): List<ListenerRegistration> {
+        val targetKey = normalizeKey(targetKeyRaw)
+        if (targetKey.isEmpty() || !initIfConfigured(context)) return emptyList()
+        val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return emptyList()
+        val userDoc = db.collection(COL_USERS).document(targetKey)
+        val regs = mutableListOf<ListenerRegistration>()
+        runCatching {
+            regs.add(userDoc.addSnapshotListener { doc, err ->
+                if (err != null || doc == null || !doc.exists()) return@addSnapshotListener
+                onUpdated(null, null, null, null, doc.getString("bio"), doc.getLong("createdAt"), doc.getLong("lastSeen"))
+            })
+        }
+        runCatching {
+            regs.add(userDoc.collection(SUBCOL_FRIENDS).addSnapshotListener { snap, err ->
+                if (err != null || snap == null) return@addSnapshotListener
+                val keys = snap.documents.mapNotNull { d ->
+                    normalizeKey(d.getString("friendKey").orEmpty().ifBlank { d.id }).takeIf { it.isNotEmpty() }
+                }
+                onUpdated(snap.size(), null, null, keys, null, null, null)
+            })
+        }
+        runCatching {
+            regs.add(userDoc.collection(SUBCOL_FOLLOWERS).addSnapshotListener { snap, err ->
+                if (err != null || snap == null) return@addSnapshotListener
+                onUpdated(null, snap.size(), null, null, null, null, null)
+            })
+        }
+        runCatching {
+            regs.add(userDoc.collection(SUBCOL_FOLLOWING).addSnapshotListener { snap, err ->
+                if (err != null || snap == null) return@addSnapshotListener
+                onUpdated(null, null, snap.size(), null, null, null, null)
+            })
+        }
+        return regs
+    }
+
+    suspend fun loadPrivateUserNote(context: Context, store: AppStore, targetKeyRaw: String): String {
+        val targetKey = normalizeKey(targetKeyRaw)
+        val local = store.getUserNote(targetKey)
+        if (targetKey.isEmpty() || !initIfConfigured(context)) return local
+        ensureFirebaseSession(context)
+        val myKey = normalizeKey(store.username)
+        if (myKey.isEmpty()) return local
+        val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return local
+        val remote = withTimeoutOrNull(3000L) {
+            suspendCancellableCoroutine<String?> { cont ->
+                db.collection(COL_USERS).document(myKey)
+                    .collection(SUBCOL_PRIVATE_NOTES).document(targetKey).get()
+                    .addOnSuccessListener { d -> if (cont.isActive) cont.resume(d.getString("note")) }
+                    .addOnFailureListener { if (cont.isActive) cont.resume(null) }
+            }
+        }
+        if (!remote.isNullOrBlank()) {
+            store.setUserNote(targetKey, remote)
+            return remote
+        }
+        return local
+    }
+
+    fun savePrivateUserNote(context: Context, store: AppStore, targetKeyRaw: String, noteText: String) {
+        val targetKey = normalizeKey(targetKeyRaw)
+        if (targetKey.isEmpty()) return
+        store.setUserNote(targetKey, noteText)
+        if (!initIfConfigured(context)) return
+        val myKey = normalizeKey(store.username)
+        if (myKey.isEmpty()) return
+        syncScope.launch {
+            ensureFirebaseSession(context)
+            backfillMySocialGraphToCloud(context, store)
+            val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return@launch
+            val docRef = db.collection(COL_USERS).document(myKey)
+                .collection(SUBCOL_PRIVATE_NOTES).document(targetKey)
+            val clean = noteText.trim().take(240)
+            if (clean.isEmpty()) {
+                runCatching { docRef.delete() }
+            } else {
+                runCatching {
+                    docRef.set(
+                        hashMapOf("note" to clean, "updatedAt" to System.currentTimeMillis()),
+                        SetOptions.merge()
+                    )
+                }
+            }
+        }
+    }
+
+    // ==================== REAL-TIME FIRESTORE CALL SIGNALING (`calls/{callId}`) ====================
+
+    fun publishFirestoreCallOffer(
+        context: Context,
+        callId: String,
+        callerKey: String,
+        calleeKey: String,
+        isVideo: Boolean,
+        offerSdp: String,
+        iceRestart: Boolean
+    ) {
+        if (callId.isBlank() || offerSdp.isBlank() || !initIfConfigured(context)) return
+        syncScope.launch {
+            ensureFirebaseSession(context)
+            backfillMySocialGraphToCloud(context, store)
+            val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return@launch
+            val data = hashMapOf<String, Any>(
+                "callId" to callId,
+                "callerKey" to normalizeKey(callerKey),
+                "calleeKey" to normalizeKey(calleeKey),
+                "video" to isVideo,
+                "offerSdp" to offerSdp,
+                "offerSeq" to System.currentTimeMillis(),
+                "iceRestart" to iceRestart,
+                "status" to if (iceRestart) "active" else "ringing",
+                "updatedAt" to System.currentTimeMillis()
+            )
+            db.collection(COL_CALLS).document(callId)
+                .set(data, SetOptions.merge())
+                .addOnFailureListener { e -> Log.w(TAG, "Call offer Firestore write failed: ${e.message}") }
+        }
+    }
+
+    fun publishFirestoreCallAnswer(
+        context: Context,
+        callId: String,
+        isVideo: Boolean,
+        answerSdp: String
+    ) {
+        if (callId.isBlank() || answerSdp.isBlank() || !initIfConfigured(context)) return
+        syncScope.launch {
+            ensureFirebaseSession(context)
+            backfillMySocialGraphToCloud(context, store)
+            val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return@launch
+            val data = hashMapOf<String, Any>(
+                "callId" to callId,
+                "video" to isVideo,
+                "answerSdp" to answerSdp,
+                "answerSeq" to System.currentTimeMillis(),
+                "status" to "accepted",
+                "updatedAt" to System.currentTimeMillis()
+            )
+            db.collection(COL_CALLS).document(callId)
+                .set(data, SetOptions.merge())
+                .addOnFailureListener { e -> Log.w(TAG, "Call answer Firestore write failed: ${e.message}") }
+        }
+    }
+
+    fun publishFirestoreCallStatus(context: Context, callId: String, status: String) {
+        if (callId.isBlank() || !initIfConfigured(context)) return
+        syncScope.launch {
+            ensureFirebaseSession(context)
+            backfillMySocialGraphToCloud(context, store)
+            val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return@launch
+            db.collection(COL_CALLS).document(callId)
+                .set(
+                    hashMapOf("status" to status, "updatedAt" to System.currentTimeMillis()),
+                    SetOptions.merge()
+                )
+        }
+    }
+
+    fun publishFirestoreIceCandidate(
+        context: Context,
+        callId: String,
+        isCaller: Boolean,
+        sdpMid: String,
+        sdpMLineIndex: Int,
+        candidate: String
+    ) {
+        if (callId.isBlank() || candidate.isBlank() || !initIfConfigured(context)) return
+        val sub = if (isCaller) SUBCOL_CALLER_CANDS else SUBCOL_CALLEE_CANDS
+        syncScope.launch {
+            ensureFirebaseSession(context)
+            backfillMySocialGraphToCloud(context, store)
+            val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return@launch
+            val docId = java.util.UUID.randomUUID().toString()
+            db.collection(COL_CALLS).document(callId).collection(sub).document(docId)
+                .set(
+                    hashMapOf(
+                        "sdpMid" to sdpMid,
+                        "sdpMLineIndex" to sdpMLineIndex,
+                        "candidate" to candidate,
+                        "ts" to System.currentTimeMillis()
+                    )
+                )
+                .addOnFailureListener { e -> Log.w(TAG, "ICE candidate Firestore write failed: ${e.message}") }
+        }
+    }
+
+    fun listenFirestoreCallSession(
+        context: Context,
+        callId: String,
+        isCaller: Boolean,
+        onRemoteSdp: (type: String, sdp: String, seq: Long, video: Boolean) -> Unit,
+        onRemoteStatus: (status: String) -> Unit,
+        onRemoteCandidate: (sdpMid: String, sdpMLineIndex: Int, candidate: String) -> Unit
+    ): List<ListenerRegistration> {
+        if (callId.isBlank() || !initIfConfigured(context)) return emptyList()
+        val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return emptyList()
+        val callDoc = db.collection(COL_CALLS).document(callId)
+        val regs = mutableListOf<ListenerRegistration>()
+        val seenCands = ConcurrentHashMap.newKeySet<String>()
+        var lastSeqSeen = 0L
+
+        runCatching {
+            regs.add(callDoc.addSnapshotListener { snap, err ->
+                if (err != null || snap == null || !snap.exists()) return@addSnapshotListener
+                val status = snap.getString("status").orEmpty()
+                if (status.isNotEmpty()) onRemoteStatus(status)
+                val video = snap.getBoolean("video") ?: false
+                if (isCaller) {
+                    val ansSdp = snap.getString("answerSdp").orEmpty()
+                    val ansSeq = snap.getLong("answerSeq") ?: 1L
+                    if (ansSdp.isNotEmpty() && ansSeq != lastSeqSeen) {
+                        lastSeqSeen = ansSeq
+                        onRemoteSdp("ANSWER", ansSdp, ansSeq, video)
+                    }
+                } else {
+                    val offerSdp = snap.getString("offerSdp").orEmpty()
+                    val offerSeq = snap.getLong("offerSeq") ?: 1L
+                    if (offerSdp.isNotEmpty() && offerSeq != lastSeqSeen) {
+                        lastSeqSeen = offerSeq
+                        onRemoteSdp("OFFER", offerSdp, offerSeq, video)
+                    }
+                }
+            })
+        }
+
+        val remoteSub = if (isCaller) SUBCOL_CALLEE_CANDS else SUBCOL_CALLER_CANDS
+        runCatching {
+            regs.add(callDoc.collection(remoteSub).addSnapshotListener { snap, err ->
+                if (err != null || snap == null) return@addSnapshotListener
+                for (doc in snap.documents) {
+                    if (!seenCands.add(doc.id)) continue
+                    val cand = doc.getString("candidate").orEmpty()
+                    if (cand.isNotEmpty()) {
+                        val mid = doc.getString("sdpMid").orEmpty()
+                        val idx = (doc.getLong("sdpMLineIndex") ?: 0L).toInt()
+                        onRemoteCandidate(mid, idx, cand)
+                    }
+                }
+            })
+        }
+        return regs
+    }
+
+    fun cleanupFirestoreCall(context: Context, callId: String) {
+        if (callId.isBlank() || !initIfConfigured(context)) return
+        syncScope.launch {
+            ensureFirebaseSession(context)
+            backfillMySocialGraphToCloud(context, store)
+            val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return@launch
+            val callDoc = db.collection(COL_CALLS).document(callId)
+            runCatching {
+                callDoc.set(
+                    hashMapOf("status" to "ended", "updatedAt" to System.currentTimeMillis()),
+                    SetOptions.merge()
+                )
+            }
+            listOf(SUBCOL_CALLER_CANDS, SUBCOL_CALLEE_CANDS).forEach { sub ->
+                runCatching {
+                    callDoc.collection(sub).get().addOnSuccessListener { snap ->
+                        snap.documents.forEach { d -> runCatching { d.reference.delete() } }
+                    }
+                }
+            }
+        }
     }
 
     /**

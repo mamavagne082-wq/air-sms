@@ -30,6 +30,7 @@ import com.airhybrid.app.core.CommunityVoiceEngine
 import com.airhybrid.app.core.ImageCacheHelper
 import com.airhybrid.app.core.StaffRole
 import com.airhybrid.app.core.VoiceRoomParticipant
+import com.airhybrid.app.ui.InviteFriendSheetHelper
 import com.airhybrid.app.ui.VerifiedBadgeHelper
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import kotlinx.coroutines.delay
@@ -433,97 +434,20 @@ class VoiceRoomActivity : AppCompatActivity() {
     }
 
     private fun showInviteSheet() {
-        val hub = currentHub ?: return
-        val deepLink = hub.deepLinkUrl(channelId, isVoice = true)
-        val shareText = hub.buildShareInviteText(channelId, isVoice = true)
-        val sheet = BottomSheetDialog(this)
-        val density = resources.displayMetrics.density
-        val pad = (20 * density).toInt()
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#1E1F22"))
-            setPadding(pad, pad, pad, (26 * density).toInt())
-        }
-        root.addView(TextView(this).apply {
-            text = "Invite People to 🔊 $channelName"
-            setTextColor(Color.WHITE)
-            textSize = 17f
-            setTypeface(null, android.graphics.Typeface.BOLD)
-        })
-        root.addView(TextView(this).apply {
-            text = "Anyone with AM Air sms opens this Voice Room directly; new users can download the APK from the referral link and auto-join after login!"
-            setTextColor(Color.parseColor("#949BA4"))
-            textSize = 12f
-            setPadding(0, (6 * density).toInt(), 0, (14 * density).toInt())
-        })
-
-        fun addBtn(label: String, bgHex: String, textHex: String = "#FFFFFF", onClick: () -> Unit) {
-            root.addView(TextView(this).apply {
-                text = label
-                setTextColor(Color.parseColor(textHex))
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor(bgHex))
-                    cornerRadius = 10f * density
-                }
-                setPadding(24, 18, 24, 18)
-                textSize = 14f
-                setTypeface(null, android.graphics.Typeface.BOLD)
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = (10 * density).toInt() }
-                setOnClickListener {
-                    sheet.dismiss()
-                    onClick()
-                }
-            })
-        }
-
-        addBtn("📤 Share Invite + Download Link", "#5865F2") {
-            val send = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_TEXT, shareText)
-            }
-            startActivity(Intent.createChooser(send, "Share AM Air sms Invite"))
-        }
-        addBtn("🔗 Copy Deep Link ($deepLink)", "#2B2D31") {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("AM Air Voice Link", deepLink))
-            Toast.makeText(this, "Copied invite link!", Toast.LENGTH_SHORT).show()
-        }
-        addBtn("👤 Add Friend / @username Directly", "#23A55A", "#0B141A") {
-            val friends = store.getPeers().filter { !it.isGroup && it.username.isNotBlank() }
-            if (friends.isEmpty()) {
-                val input = EditText(this).apply {
-                    hint = "Enter @username"
-                    setPadding(40, 22, 40, 12)
-                }
-                AlertDialog.Builder(this)
-                    .setTitle("Add @username to ${hub.name}")
-                    .setView(input)
-                    .setPositiveButton("Add") { _, _ ->
-                        val u = input.text?.toString()?.trim().orEmpty()
-                        if (u.isNotEmpty()) {
-                            CommunityHubRepository.addOrInviteMember(this, hub.id, u)
-                            Toast.makeText(this, "Added @$u", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                    .setNegativeButton(R.string.cancel, null)
-                    .show()
-            } else {
-                val names = friends.map { "${it.displayTitle()} (@${it.username})" }.toTypedArray()
-                AlertDialog.Builder(this)
-                    .setTitle("Tap Friend to Add & Invite")
-                    .setItems(names) { _, idx ->
-                        val f = friends[idx]
-                        CommunityHubRepository.addOrInviteMember(this, hub.id, f.username)
-                        Toast.makeText(this, "Added @${f.username} to ${hub.name}", Toast.LENGTH_SHORT).show()
-                    }
-                    .show()
-            }
-        }
-        sheet.setContentView(root)
-        sheet.show()
+        val hub = currentHub ?: CommunityHubItem(
+            id = communityId,
+            name = "AM Air Voice",
+            iconEmoji = "🔊"
+        )
+        InviteFriendSheetHelper.show(
+            activity = this,
+            store = store,
+            relayService = com.airhybrid.app.service.RelayService.activeInstance,
+            hub = hub,
+            channelId = channelId,
+            channelName = channelName,
+            isVoice = true
+        )
     }
 
     companion object {

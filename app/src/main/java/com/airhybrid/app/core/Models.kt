@@ -825,12 +825,15 @@ data class UserSocialProfile(
     val bio: String = "",
     val publicKey: String = "",
     val requestPrivacy: String = RequestPrivacy.EVERYONE.code,
+    val role: String = "USER",
     val lastSeen: Long = 0L,
     val createdAt: Long = 0L,
+    val friendsSinceMs: Long = 0L,
     val friendsCount: Int = 0,
     val followersCount: Int = 0,
     val followingCount: Int = 0,
-    val mutualFriendsCount: Int = 0
+    val mutualFriendsCount: Int = 0,
+    val friendKeys: List<String> = emptyList()
 ) {
     fun displayTitle(): String = name.ifBlank { "@$username" }
 }

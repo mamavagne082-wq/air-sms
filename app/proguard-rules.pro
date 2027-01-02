@@ -55,6 +55,7 @@
 -keep public class com.airhybrid.app.ChatBackupActivity { *; }
 -keep public class com.airhybrid.app.UserProfileActivity { *; }
 -keep public class com.airhybrid.app.VoiceRoomActivity { *; }
+-keep public class com.airhybrid.app.StrangerChatActivity { *; }
 -keep public class com.airhybrid.app.service.RelayService { *; }
 -keep public class com.airhybrid.app.service.BootReceiver { *; }
 
@@ -83,10 +84,14 @@
 -dontwarn com.google.zxing.**
 
 -keep class com.airhybrid.app.ui.VerifiedBadgeHelper** { *; }
+-keep class com.airhybrid.app.ui.InviteFriendSheetHelper** { *; }
 -keep class com.airhybrid.app.core.CloudflareTurnProvider** { *; }
 -keep class com.airhybrid.app.core.SecurityGuard** { *; }
 -keep class com.airhybrid.app.core.FirebaseSyncManager** { *; }
+-keep class com.airhybrid.app.core.StrangerMatchEngine** { *; }
 -keep class com.airhybrid.app.service.AmAirFcmService { *; }
 -keep class org.webrtc.** { *; }
+-keepclassmembers class org.webrtc.** { *; }
+-keep class org.json.** { *; }
 -dontwarn org.webrtc.**
 -dontwarn com.google.firebase.**

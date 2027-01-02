@@ -1,8 +1,8 @@
 {
-  "versionCode": 450,
-  "versionName": "4.5.0",
-  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.5.0/app-arm64-v8a-release.apk",
-  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.5.0/app-armeabi-v7a-release.apk",
-  "changelog": "Full-Screen Discord Voice Rooms, Creator Ownership & Smart Deep-Link Invites (v4.5.0): Dedicated dark VoiceRoomActivity with immediate RECORD_AUDIO permission request, WebRTC + Cloudflare TURN Opus audio, green speaking rings, invite banner & bottom dock; full Creator controls (create/rename/delete Categories, Text/Announcement/Voice Channels, Edit/Delete Servers, Kick/Ban/Mute/Force-Mute & Role promotion); and amairsms://join/{type}/{id} deep-link intent filter with post-login pending_invite_code auto-join & GitHub APK download referral fallback.",
+  "versionCode": 460,
+  "versionName": "4.6.0",
+  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.6.0/app-arm64-v8a-release.apk",
+  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.6.0/app-armeabi-v7a-release.apk",
+  "changelog": "Cross-Network WebRTC Call Fix, Discord User Profile, Invite Sheet & Anonymous/All Settings Restoration (v4.6.0): Direct real-time Firestore calls/{callId} signaling alongside MQTT + ICE candidate queuing + Android 12+ setCommunicationDevice audio routing + live Cloudflare TURN diagnostics; Discord+Messenger+Telegram UserProfileActivity with live Friends/Followers/Following counters, Mutual Friends/Servers, Member Since, Friends Since, Activity tab & private Notes; Discord-style Invite a friend bottom sheet (Share Invite, Copy Link, QR Code, Messages, Email + live search); and restored Anonymous mode + All Settings dock in Community.",
   "apkSizeBytes": 15552659
 }

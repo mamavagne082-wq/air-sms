@@ -87,6 +87,7 @@ import com.airhybrid.app.ui.ChatAdapter
 import com.airhybrid.app.ui.DiscoverUserAdapter
 import com.airhybrid.app.ui.FriendAdapter
 import com.airhybrid.app.ui.FriendRequestAdapter
+import com.airhybrid.app.ui.InviteFriendSheetHelper
 import com.airhybrid.app.ui.NoteAdapter
 import com.airhybrid.app.ui.PeerAdapter
 import com.airhybrid.app.ui.ThemeManager
@@ -296,6 +297,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var chipHubChannels: TextView
     private lateinit var chipHubGroups: TextView
     private lateinit var containerCommunityHubs: android.widget.LinearLayout
+    private lateinit var tvCommMiniAvatar: TextView
+    private lateinit var ivCommMiniAvatar: android.widget.ImageView
+    private lateinit var tvCommMiniName: TextView
+    private lateinit var tvCommMiniSub: TextView
+    private lateinit var btnCommunityAnonymous: TextView
     private lateinit var btnFabNewChat: ImageButton
 
     private var hubFilterType: CommunityHubType? = null
@@ -900,6 +906,27 @@ class MainActivity : AppCompatActivity() {
     private fun renderDiscordCommunityUi() {
         renderDiscordServerRail()
         renderDiscordRightPanel()
+        refreshCommunityBottomBar()
+    }
+
+    private fun refreshCommunityBottomBar() {
+        if (!::tvCommMiniName.isInitialized) return
+        val anon = store.communityAnonymousMode
+        tvCommMiniAvatar.text = if (anon) "🎭" else (store.displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "A")
+        if (anon) {
+            ivCommMiniAvatar.visibility = View.GONE
+            tvCommMiniAvatar.visibility = View.VISIBLE
+            tvCommMiniName.text = store.anonAlias()
+            tvCommMiniSub.text = "🎭 Anonymous Mode ON"
+            btnCommunityAnonymous.backgroundTintList = ColorStateList.valueOf(android.graphics.Color.parseColor("#5865F2"))
+            btnCommunityAnonymous.setTextColor(android.graphics.Color.WHITE)
+        } else {
+            ImageCacheHelper.loadFileAsync(ivCommMiniAvatar, tvCommMiniAvatar, store.profileAvatarPath, 96, 96)
+            tvCommMiniName.text = store.displayName
+            tvCommMiniSub.text = "@${store.username} • Online"
+            btnCommunityAnonymous.backgroundTintList = ColorStateList.valueOf(android.graphics.Color.parseColor("#2B2D31"))
+            btnCommunityAnonymous.setTextColor(android.graphics.Color.parseColor("#E2E8F0"))
+        }
     }
 
     private fun makeDiscordPanelBg(): android.graphics.drawable.GradientDrawable {
@@ -1526,12 +1553,13 @@ class MainActivity : AppCompatActivity() {
                 showEditDiscordServerDialog(server)
             }
         }
-        addBtn("📤 Share Server Invite & Referral Link", "#FFFFFF", "#5865F2") {
-            val send = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_TEXT, server.buildShareInviteText())
-            }
-            startActivity(Intent.createChooser(send, "Share AM Air sms Invite"))
+        addBtn("📤 Invite a Friend & Share Link", "#FFFFFF", "#5865F2") {
+            InviteFriendSheetHelper.show(
+                activity = this,
+                store = store,
+                relayService = relayService,
+                hub = server
+            )
         }
         addBtn("⚙ Open Server Settings & Moderation") {
             CommunityActivity.start(this, server.id)
@@ -2204,6 +2232,11 @@ class MainActivity : AppCompatActivity() {
         chipHubChannels = findViewById(R.id.chipHubChannels)
         chipHubGroups = findViewById(R.id.chipHubGroups)
         containerCommunityHubs = findViewById(R.id.containerCommunityHubs)
+        tvCommMiniAvatar = findViewById(R.id.tvCommMiniAvatar)
+        ivCommMiniAvatar = findViewById(R.id.ivCommMiniAvatar)
+        tvCommMiniName = findViewById(R.id.tvCommMiniName)
+        tvCommMiniSub = findViewById(R.id.tvCommMiniSub)
+        btnCommunityAnonymous = findViewById(R.id.btnCommunityAnonymous)
         btnFabNewChat = findViewById(R.id.btnFabNewChat)
         panelDiscordRightMain.background = makeDiscordPanelBg()
 
@@ -2562,14 +2595,30 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.rowDiscordHomeItem).setOnClickListener { selectDiscordHomeMode() }
         findViewById<View>(R.id.btnDiscordRailAdd).setOnClickListener { showCreateCommunityBottomSheet() }
         findViewById<View>(R.id.btnDiscordRailJoin).setOnClickListener { showJoinByInviteCodeDialog() }
+        findViewById<View>(R.id.btnDiscordRailAnon).setOnClickListener { showAnonymousModeSheet() }
+        findViewById<View>(R.id.layoutCommMiniProfile).setOnClickListener {
+            UserProfileActivity.start(
+                context = this,
+                username = store.username,
+                userId = store.userId,
+                deviceId = store.deviceId,
+                displayName = store.displayName,
+                bio = store.aboutStatus,
+                avatarPath = store.profileAvatarPath,
+                publicKey = store.publicKeyBase64
+            )
+        }
+        btnCommunityAnonymous.setOnClickListener { showAnonymousModeSheet() }
+        findViewById<View>(R.id.btnCommunityAllSettings).setOnClickListener { showAllSettingsBottomSheet() }
         findViewById<View>(R.id.rowDiscordServerHeader).setOnClickListener { showDiscordServerSettingsSheet() }
         findViewById<View>(R.id.btnDiscordServerInvite).setOnClickListener {
             val srv = allHubItems.firstOrNull { it.id == discordSelectedServerId } ?: return@setOnClickListener
-            val send = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_TEXT, srv.buildShareInviteText())
-            }
-            startActivity(Intent.createChooser(send, "Share Server Invite"))
+            InviteFriendSheetHelper.show(
+                activity = this,
+                store = store,
+                relayService = relayService,
+                hub = srv
+            )
         }
         findViewById<View>(R.id.btnDiscordServerAdd).setOnClickListener { showCreateCommunityBottomSheet() }
         findViewById<View>(R.id.btnDiscordMsgCreate).setOnClickListener { showCreateCommunityBottomSheet() }
@@ -2846,6 +2895,219 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun showAnonymousModeSheet() {
+        val sheet = BottomSheetDialog(this)
+        val density = resources.displayMetrics.density
+        val pad = (20 * density).toInt()
+        val root = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(android.graphics.Color.parseColor("#2B2D31"))
+                val r = 22f * density
+                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+            }
+            setPadding(pad, (14 * density).toInt(), pad, (26 * density).toInt())
+        }
+        root.addView(TextView(this).apply {
+            text = "🎭 Anonymous Mode"
+            setTextColor(android.graphics.Color.WHITE)
+            textSize = 18f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+        })
+        root.addView(TextView(this).apply {
+            text = "Chat 1-on-1 anonymously with new people OR hide your name/avatar behind an alias when browsing & chatting in Community."
+            setTextColor(android.graphics.Color.parseColor("#949BA4"))
+            textSize = 12.5f
+            setPadding(0, (6 * density).toInt(), 0, (14 * density).toInt())
+        })
+
+        val swAnonMask = androidx.appcompat.widget.SwitchCompat(this).apply {
+            text = "Hide Identity in Community (${store.anonAlias()})"
+            setTextColor(android.graphics.Color.WHITE)
+            isChecked = store.communityAnonymousMode
+            setPadding(0, 8, 0, (14 * density).toInt())
+            setOnCheckedChangeListener { _, isChecked ->
+                store.communityAnonymousMode = isChecked
+                refreshCommunityBottomBar()
+                Toast.makeText(
+                    this@MainActivity,
+                    if (isChecked) "Anonymous Mask ON (${store.anonAlias()})" else "Public profile visible",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+        root.addView(swAnonMask)
+
+        val genders = arrayOf("Male", "Female", "Anonymous")
+        val wantOpts = arrayOf("Anyone", "Male", "Female")
+        var chosenMe = store.strangerMyGender
+        var chosenWant = store.strangerInterestedIn
+
+        root.addView(TextView(this).apply {
+            text = "Anonymous 1-on-1 Match Preferences"
+            setTextColor(android.graphics.Color.parseColor("#DBDEE1"))
+            textSize = 13f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setPadding(0, 4, 0, (8 * density).toInt())
+        })
+
+        fun addChipSelector(title: String, options: Array<String>, initial: String, onPick: (String) -> Unit) {
+            root.addView(TextView(this).apply {
+                text = title
+                setTextColor(android.graphics.Color.parseColor("#949BA4"))
+                textSize = 11.5f
+                setPadding(0, 4, 0, (4 * density).toInt())
+            })
+            val row = android.widget.LinearLayout(this).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = (10 * density).toInt() }
+            }
+            val pills = mutableListOf<TextView>()
+            fun refresh(sel: String) {
+                pills.forEachIndexed { idx, tv ->
+                    val on = options[idx].equals(sel, true)
+                    tv.setBackgroundResource(if (on) R.drawable.bg_chip_active else R.drawable.bg_chip_inactive)
+                    tv.backgroundTintList = ColorStateList.valueOf(
+                        android.graphics.Color.parseColor(if (on) "#5865F2" else "#1E1F22")
+                    )
+                    tv.setTextColor(android.graphics.Color.WHITE)
+                }
+            }
+            options.forEach { opt ->
+                val pill = TextView(this).apply {
+                    text = opt
+                    textSize = 12.5f
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                    gravity = android.view.Gravity.CENTER
+                    setPadding((14 * density).toInt(), (8 * density).toInt(), (14 * density).toInt(), (8 * density).toInt())
+                    layoutParams = android.widget.LinearLayout.LayoutParams(
+                        0,
+                        android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+                        1f
+                    ).apply { marginEnd = (6 * density).toInt() }
+                    setOnClickListener {
+                        onPick(opt)
+                        refresh(opt)
+                    }
+                }
+                pills.add(pill)
+                row.addView(pill)
+            }
+            refresh(initial)
+            root.addView(row)
+        }
+
+        addChipSelector("I am", genders, chosenMe) { chosenMe = it; store.strangerMyGender = it }
+        addChipSelector("Interested in", wantOpts, chosenWant) { chosenWant = it; store.strangerInterestedIn = it }
+
+        root.addView(TextView(this).apply {
+            text = "💬 Start 1-on-1 Anonymous Chat"
+            setTextColor(android.graphics.Color.parseColor("#0B141A"))
+            textSize = 14.5f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            gravity = android.view.Gravity.CENTER
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(android.graphics.Color.parseColor("#23A55A"))
+                cornerRadius = 12f * density
+            }
+            setPadding(24, (13 * density).toInt(), 24, (13 * density).toInt())
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = (6 * density).toInt() }
+            setOnClickListener {
+                sheet.dismiss()
+                if (!isCurrentlyOnline()) {
+                    Toast.makeText(this@MainActivity, "Internet connection required for Anonymous 1-on-1 Chat", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                StrangerChatActivity.start(
+                    this@MainActivity,
+                    chosenMe,
+                    chosenWant,
+                    ArrayList(store.strangerInterests)
+                )
+            }
+        })
+
+        sheet.setContentView(root)
+        sheet.show()
+    }
+
+    private fun showAllSettingsBottomSheet() {
+        val sheet = BottomSheetDialog(this)
+        val density = resources.displayMetrics.density
+        val pad = (20 * density).toInt()
+        val root = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(android.graphics.Color.parseColor("#2B2D31"))
+                val r = 22f * density
+                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+            }
+            setPadding(pad, (14 * density).toInt(), pad, (24 * density).toInt())
+        }
+        val myRole = store.myStaffRole()
+        root.addView(TextView(this).apply {
+            VerifiedBadgeHelper.bindNameWithBadge(
+                this,
+                store.displayName,
+                store.myBadgeRole(),
+                "• All Settings"
+            )
+            setTextColor(android.graphics.Color.WHITE)
+            textSize = 17f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+        })
+        root.addView(TextView(this).apply {
+            text = "@${store.username} • ID: ${store.userId}${if (myRole != StaffRole.USER) " [${myRole.badge}]" else ""}"
+            setTextColor(android.graphics.Color.parseColor("#949BA4"))
+            textSize = 12f
+            setPadding(0, (4 * density).toInt(), 0, (14 * density).toInt())
+        })
+
+        fun addItem(label: String, textHex: String = "#FFFFFF", bgHex: String = "#1E1F22", onClick: () -> Unit) {
+            root.addView(TextView(this).apply {
+                text = label
+                setTextColor(android.graphics.Color.parseColor(textHex))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(android.graphics.Color.parseColor(bgHex))
+                    cornerRadius = 10f * density
+                }
+                setPadding(24, 18, 24, 18)
+                textSize = 14f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = (8 * density).toInt() }
+                setOnClickListener {
+                    sheet.dismiss()
+                    onClick()
+                }
+            })
+        }
+
+        addItem("🔒 Privacy & Request Controls (${store.requestPrivacy.label})") { showPrivacyDialog() }
+        addItem("🔔 Notifications & Cloud Wakeup") { showNotificationsAndWakeupDialog() }
+        addItem("📶 Network Mode & Offline Wi-Fi/LAN Mesh") { showNetworkStatusDialog() }
+        addItem("☁ Google Drive & Local Chat Backup") {
+            startActivity(Intent(this, ChatBackupActivity::class.java))
+        }
+        addItem("🎭 Anonymous Mode & 1v1 Stranger Chat") { showAnonymousModeSheet() }
+        addItem("👤 Full Profile, Theme & Updates", "#FFFFFF", "#5865F2") { openProfileScreen() }
+        if (store.hasStaffAccess) {
+            addItem("🛡 Owner / Admin Dashboard", "#FBBF24", "#2B2212") {
+                AdminDashboardActivity.start(this)
+            }
+        }
+        sheet.setContentView(root)
+        sheet.show()
+    }
+
     private fun setupBackNavigation() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -3059,6 +3321,7 @@ class MainActivity : AppCompatActivity() {
         layoutProfileScreen.visibility = View.GONE
         selectTab(currentTab)
         refreshPeersList()
+        refreshCommunityBottomBar()
         CommunityHubRepository.startHubListSync(this, store)
         updateSuspensionLockUi(store.getMyActiveRestriction())
         if (DriveBackupManager.shouldRunAutoBackup(this, store)) {
@@ -5481,6 +5744,7 @@ class MainActivity : AppCompatActivity() {
             if (ok) {
                 ImageCacheHelper.invalidatePath(store.getProfileAvatarFile().absolutePath)
                 renderProfileAvatar()
+                refreshCommunityBottomBar()
                 relayService?.syncMyAvatarToAllPeersAsync()
                 Toast.makeText(this@MainActivity, "Profile photo updated", Toast.LENGTH_SHORT).show()
             } else {

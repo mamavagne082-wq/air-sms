@@ -131,6 +131,12 @@
             android:screenOrientation="portrait"
             android:theme="@style/Theme.AirHybrid.Obsidian" />
 
+        <activity
+            android:name=".StrangerChatActivity"
+            android:exported="false"
+            android:theme="@style/Theme.AirHybrid.Obsidian"
+            android:windowSoftInputMode="adjustResize" />
+
         <service
             android:name=".service.RelayService"
             android:enabled="true"

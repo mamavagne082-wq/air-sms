@@ -39,6 +39,7 @@ import com.airhybrid.app.core.MediaSaveHelper
 import com.airhybrid.app.core.StaffRole
 import com.airhybrid.app.core.VoiceRoomParticipant
 import com.airhybrid.app.media.MediaEngine
+import com.airhybrid.app.ui.InviteFriendSheetHelper
 import com.airhybrid.app.ui.VerifiedBadgeHelper
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import kotlinx.coroutines.Dispatchers
@@ -548,15 +549,16 @@ class CommunityActivity : AppCompatActivity() {
         val raw = etInput.text?.toString()?.trim().orEmpty()
         if (raw.isEmpty()) return
 
+        val anonOn = store.communityAnonymousMode && myHubRole() == StaffRole.USER
         val reply = replyTarget
         val post = ChannelPost(
             id = UUID.randomUUID().toString(),
             communityId = hub.id,
             channelId = ch.id,
-            senderUsername = store.username,
-            senderUserId = store.userId,
-            senderName = store.displayName,
-            senderDeviceId = store.deviceId,
+            senderUsername = if (anonOn) store.anonAlias().lowercase() else store.username,
+            senderUserId = if (anonOn) "" else store.userId,
+            senderName = if (anonOn) "🎭 ${store.anonAlias()}" else store.displayName,
+            senderDeviceId = if (anonOn) "" else store.deviceId,
             text = raw,
             replyToId = reply?.id.orEmpty(),
             replyPreview = reply?.let { "@${it.senderUsername}: ${it.text.take(45)}" }.orEmpty(),
@@ -1036,12 +1038,16 @@ class CommunityActivity : AppCompatActivity() {
 
     private fun shareInviteLink() {
         val hub = currentHub ?: return
-        val shareText = hub.buildShareInviteText(activeChannel?.id.orEmpty(), activeChannel?.kind == ChannelKind.VOICE)
-        val send = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, shareText)
-        }
-        startActivity(Intent.createChooser(send, "Share AM Air sms Invite"))
+        val ch = activeChannel
+        InviteFriendSheetHelper.show(
+            activity = this,
+            store = store,
+            relayService = com.airhybrid.app.service.RelayService.activeInstance,
+            hub = hub,
+            channelId = ch?.id.orEmpty(),
+            channelName = ch?.name.orEmpty(),
+            isVoice = ch?.kind == ChannelKind.VOICE
+        )
     }
 
     private fun showMembersDialog() {
@@ -1307,6 +1313,23 @@ class CommunityActivity : AppCompatActivity() {
             setOnClickListener { shareInviteLink() }
         }
         root.addView(inviteRow)
+
+        if (myRole == StaffRole.USER) {
+            val anonSwitch = SwitchCompat(this).apply {
+                text = "🎭 Anonymous Mode (Hide real name in chat)"
+                setTextColor(Color.WHITE)
+                isChecked = store.communityAnonymousMode
+                setOnCheckedChangeListener { _, isChecked ->
+                    store.communityAnonymousMode = isChecked
+                    Toast.makeText(
+                        this@CommunityActivity,
+                        if (isChecked) "Anonymous Mode ON (${store.anonAlias()})" else "Public profile visible again",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+            root.addView(anonSwitch)
+        }
 
         if (myRole.rank >= StaffRole.MODERATOR.rank) {
             val lockHubSwitch = SwitchCompat(this).apply {

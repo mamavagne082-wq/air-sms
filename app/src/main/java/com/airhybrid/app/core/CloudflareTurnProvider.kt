@@ -22,8 +22,14 @@ object CloudflareTurnProvider {
 
     private const val TAG = "CloudflareTurn"
     private const val CACHE_TTL_MS = 45L * 60L * 1000L // 45 minutes
-    private const val CREDENTIAL_TTL_SEC = 3600
-    private const val HTTP_TIMEOUT_MS = 3000
+    private const val CREDENTIAL_TTL_SEC = 86400
+    private const val HTTP_TIMEOUT_MS = 6500
+
+    data class TurnFetchResult(
+        val iceServers: List<PeerConnection.IceServer>,
+        val hasCloudflareTurn: Boolean,
+        val diagnosticLabel: String
+    )
 
     private val mutex = Mutex()
 
@@ -31,38 +37,73 @@ object CloudflareTurnProvider {
     private var cachedServers: List<PeerConnection.IceServer> = emptyList()
 
     @Volatile
+    private var cachedHasTurn: Boolean = false
+
+    @Volatile
+    var lastDiagnostic: String = "TURN: Initializing"
+        private set
+
+    @Volatile
     private var cachedAtMs: Long = 0L
 
     fun prefetchAsync(scope: CoroutineScope) {
         if (hasValidCache()) return
         if (BuildConfig.CLOUDFLARE_TURN_KEY_ID.isBlank() || BuildConfig.CLOUDFLARE_TURN_API_TOKEN.isBlank()) {
+            lastDiagnostic = "TURN: Missing Key"
             return
         }
         scope.launch(Dispatchers.IO) {
-            runCatching { getIceServers() }
+            runCatching { getIceServersWithDiagnostics() }
         }
     }
 
-    suspend fun getIceServers(): List<PeerConnection.IceServer> {
-        if (hasValidCache()) return cachedServers
+    suspend fun getIceServers(): List<PeerConnection.IceServer> =
+        getIceServersWithDiagnostics().iceServers
+
+    suspend fun getIceServersWithDiagnostics(): TurnFetchResult {
+        if (hasValidCache()) {
+            return TurnFetchResult(cachedServers, cachedHasTurn, lastDiagnostic)
+        }
 
         return mutex.withLock {
-            if (hasValidCache()) return@withLock cachedServers
+            if (hasValidCache()) {
+                return@withLock TurnFetchResult(cachedServers, cachedHasTurn, lastDiagnostic)
+            }
             val keyId = BuildConfig.CLOUDFLARE_TURN_KEY_ID.trim()
             val token = BuildConfig.CLOUDFLARE_TURN_API_TOKEN.trim()
-            val fetched = if (keyId.isNotEmpty() && token.isNotEmpty()) {
-                withContext(Dispatchers.IO) { fetchCloudflareIceServers(keyId, token) }
-            } else {
-                emptyList()
+            if (keyId.isEmpty() || token.isEmpty()) {
+                lastDiagnostic = "TURN: Missing Key (STUN only)"
+                Log.w(TAG, lastDiagnostic)
+                val fb = getFallbackIceServers()
+                return@withLock TurnFetchResult(fb, false, lastDiagnostic)
+            }
+
+            var fetched: List<PeerConnection.IceServer> = emptyList()
+            var statusNote = "TURN: Unavailable"
+            for (attempt in 1..2) {
+                val (list, note) = withContext(Dispatchers.IO) { fetchCloudflareIceServers(keyId, token) }
+                statusNote = note
+                if (list.isNotEmpty()) {
+                    fetched = list
+                    break
+                }
             }
 
             if (fetched.isNotEmpty()) {
-                val merged = (buildStunFallbackServers() + fetched).distinctBy { it.urls to it.username }
+                val merged = (fetched + buildStunFallbackServers()).distinctBy { it.urls to it.username }
+                val hasRelay = fetched.any { srv ->
+                    srv.urls.any { it.startsWith("turn:", true) || it.startsWith("turns:", true) }
+                }
                 cachedServers = merged
+                cachedHasTurn = hasRelay
                 cachedAtMs = System.currentTimeMillis()
-                merged
+                lastDiagnostic = if (hasRelay) "TURN: OK" else "STUN: OK ($statusNote)"
+                Log.d(TAG, "$lastDiagnostic servers=${merged.size}")
+                TurnFetchResult(merged, hasRelay, lastDiagnostic)
             } else {
-                getFallbackIceServers()
+                lastDiagnostic = statusNote
+                Log.w(TAG, "$lastDiagnostic — falling back to STUN")
+                TurnFetchResult(getFallbackIceServers(), false, lastDiagnostic)
             }
         }
     }
@@ -71,13 +112,10 @@ object CloudflareTurnProvider {
         val cfg = StunHelper.currentIceConfig()
         val list = mutableListOf<PeerConnection.IceServer>()
         list.addAll(buildStunFallbackServers())
-        cfg.turnUrls.forEach { url ->
-            list.add(PeerConnection.IceServer.builder(url).createIceServer())
-        }
-        if (cfg.turnUrl.isNotBlank()) {
+        if (cfg.turnUrl.isNotBlank() && cfg.turnUsername.isNotBlank() && cfg.turnCredential.isNotBlank()) {
             val builder = PeerConnection.IceServer.builder(cfg.turnUrl)
-            if (cfg.turnUsername.isNotBlank()) builder.setUsername(cfg.turnUsername)
-            if (cfg.turnCredential.isNotBlank()) builder.setPassword(cfg.turnCredential)
+                .setUsername(cfg.turnUsername)
+                .setPassword(cfg.turnCredential)
             list.add(builder.createIceServer())
         }
         return list
@@ -91,7 +129,10 @@ object CloudflareTurnProvider {
     private fun hasValidCache(): Boolean =
         cachedServers.isNotEmpty() && (System.currentTimeMillis() - cachedAtMs) < CACHE_TTL_MS
 
-    private fun fetchCloudflareIceServers(keyId: String, token: String): List<PeerConnection.IceServer> {
+    private fun fetchCloudflareIceServers(
+        keyId: String,
+        token: String
+    ): Pair<List<PeerConnection.IceServer>, String> {
         var conn: HttpURLConnection? = null
         return try {
             val endpoint =
@@ -111,14 +152,19 @@ object CloudflareTurnProvider {
 
             val code = conn.responseCode
             if (code !in 200..299) {
-                Log.w(TAG, "Cloudflare TURN HTTP $code; using fallback STUN/TURN")
-                return emptyList()
+                Log.w(TAG, "Cloudflare TURN HTTP $code")
+                return emptyList<PeerConnection.IceServer>() to "TURN: HTTP $code"
             }
             val raw = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            parseIceServersResponse(raw)
+            val parsed = parseIceServersResponse(raw)
+            if (parsed.isEmpty()) {
+                emptyList<PeerConnection.IceServer>() to "TURN: Empty Response"
+            } else {
+                parsed to "TURN: OK"
+            }
         } catch (e: Exception) {
-            Log.w(TAG, "Cloudflare TURN fetch skipped/failed (${e.message}); using fallback STUN/TURN")
-            emptyList()
+            Log.w(TAG, "Cloudflare TURN fetch failed (${e.message})")
+            emptyList<PeerConnection.IceServer>() to "TURN: ${e.javaClass.simpleName}"
         } finally {
             conn?.disconnect()
         }
@@ -139,6 +185,7 @@ object CloudflareTurnProvider {
             if (urls.isEmpty()) continue
             val username = obj.optString("username", "").trim()
             val credential = obj.optString("credential", "").trim()
+            // Separate STUN/UDP/TCP/TLS URLs or grouped URLs; register one IceServer per group plus explicit TLS/TCP guarantee
             val builder = PeerConnection.IceServer.builder(urls)
             if (username.isNotEmpty()) builder.setUsername(username)
             if (credential.isNotEmpty()) builder.setPassword(credential)

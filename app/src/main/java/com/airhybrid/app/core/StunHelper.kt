@@ -24,18 +24,12 @@ object StunHelper {
 
     data class IceServerConfig(
         val urls: List<String> = listOf(
+            "stun:stun.cloudflare.com:3478",
+            "stun:stun.cloudflare.com:443",
             "stun:stun.l.google.com:19302",
-            "stun:stun1.l.google.com:19302",
-            "stun:stun2.l.google.com:19302",
-            "stun:stun.cloudflare.com:3478"
+            "stun:stun1.l.google.com:19302"
         ),
-        val turnUrls: List<String> = listOf(
-            "turn:global.relay.metered.ca:3478",
-            "turn:global.relay.metered.ca:80",
-            "turn:global.relay.metered.ca:80?transport=tcp",
-            "turn:global.relay.metered.ca:443",
-            "turns:global.relay.metered.ca:443?transport=tcp"
-        ),
+        val turnUrls: List<String> = emptyList(),
         val iceTransportsType: String = "ALL",
         val sdpSemantics: String = "UNIFIED_PLAN",
         val turnUrl: String = DEFAULT_TURN_URL,

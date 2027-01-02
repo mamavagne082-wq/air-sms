@@ -158,6 +158,29 @@ class AppStore private constructor(context: Context) {
             prefs.edit().putString(KEY_PENDING_INVITE_CODE, value.trim()).apply()
         }
 
+    var communityAnonymousMode: Boolean
+        get() = prefs.getBoolean(KEY_COMMUNITY_ANON_MODE, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_COMMUNITY_ANON_MODE, value).apply()
+        }
+
+    fun anonAlias(): String {
+        val suffix = userId.takeLast(4).ifBlank { deviceId.take(4) }
+        return "Anonymous-$suffix"
+    }
+
+    fun getUserNote(targetKeyRaw: String): String {
+        val k = resolveConversationKey(targetKeyRaw)
+        if (k.isBlank()) return ""
+        return prefs.getString("$KEY_USER_NOTE_PREFIX$k", "").orEmpty()
+    }
+
+    fun setUserNote(targetKeyRaw: String, note: String) {
+        val k = resolveConversationKey(targetKeyRaw)
+        if (k.isBlank()) return
+        prefs.edit().putString("$KEY_USER_NOTE_PREFIX$k", note.trim().take(240)).apply()
+    }
+
     fun setAppLockPin(pin4: String) {
         val hash = CryptoManager.sha256("pin:$pin4".toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
@@ -2747,6 +2770,8 @@ class AppStore private constructor(context: Context) {
         private const val KEY_MESSAGE_REQUESTS = "social_message_requests"
         private const val KEY_REQUEST_PRIVACY = "request_privacy_mode"
         private const val KEY_PENDING_INVITE_CODE = "pending_invite_code"
+        private const val KEY_COMMUNITY_ANON_MODE = "community_anonymous_mode"
+        private const val KEY_USER_NOTE_PREFIX = "private_user_note_"
         private const val KEY_EMOJI_STATUS = "emoji_status"
         private const val KEY_ACCENT_HEX = "accent_bubble_hex"
         private const val KEY_WALLPAPER_ID = "chat_wallpaper_id"

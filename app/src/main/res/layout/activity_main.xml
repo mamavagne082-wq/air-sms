@@ -545,14 +545,20 @@
                 </FrameLayout>
             </LinearLayout>
 
-            <!-- TAB 2: AUTHENTIC DISCORD 2-COLUMN SPLIT HUB (Left Server Rail + Right Channels / Messages) -->
+            <!-- TAB 2: AUTHENTIC DISCORD 2-COLUMN SPLIT HUB + BOTTOM ANONYMOUS & ALL SETTINGS DOCK -->
             <LinearLayout
                 android:id="@+id/tabCommunity"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
                 android:background="#1E1F22"
-                android:orientation="horizontal"
+                android:orientation="vertical"
                 android:visibility="gone">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_weight="1"
+                    android:orientation="horizontal">
 
                 <!-- 1. LEFT VERTICAL SERVER RAIL (~68dp fixed width, #1E1F22) -->
                 <LinearLayout
@@ -639,13 +645,27 @@
                                 android:layout_width="48dp"
                                 android:layout_height="48dp"
                                 android:layout_marginTop="10dp"
-                                android:layout_marginBottom="10dp"
                                 android:background="@drawable/bg_avatar_circle"
                                 android:backgroundTint="#313338"
                                 android:clickable="true"
                                 android:focusable="true"
                                 android:gravity="center"
                                 android:text="🧭"
+                                android:textSize="20sp" />
+
+                            <!-- Quick Anonymous Chat & Mask Toggle -->
+                            <TextView
+                                android:id="@+id/btnDiscordRailAnon"
+                                android:layout_width="48dp"
+                                android:layout_height="48dp"
+                                android:layout_marginTop="10dp"
+                                android:layout_marginBottom="10dp"
+                                android:background="@drawable/bg_avatar_circle"
+                                android:backgroundTint="#313338"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:gravity="center"
+                                android:text="🎭"
                                 android:textSize="20sp" />
                         </LinearLayout>
                     </ScrollView>
@@ -980,6 +1000,127 @@
                         </ScrollView>
                     </LinearLayout>
                 </FrameLayout>
+                </LinearLayout>
+
+                <!-- 3. BOTTOM DISCORD USER BAR WITH ANONYMOUS + ALL SETTINGS SHORTCUTS -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="56dp"
+                    android:background="#18191C"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="10dp">
+
+                    <LinearLayout
+                        android:id="@+id/layoutCommMiniProfile"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <FrameLayout
+                            android:layout_width="36dp"
+                            android:layout_height="36dp">
+
+                            <androidx.cardview.widget.CardView
+                                android:layout_width="34dp"
+                                android:layout_height="34dp"
+                                android:layout_gravity="center"
+                                app:cardBackgroundColor="#5865F2"
+                                app:cardCornerRadius="17dp"
+                                app:cardElevation="0dp">
+
+                                <TextView
+                                    android:id="@+id/tvCommMiniAvatar"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="match_parent"
+                                    android:gravity="center"
+                                    android:text="A"
+                                    android:textColor="@color/white"
+                                    android:textSize="14sp"
+                                    android:textStyle="bold" />
+
+                                <ImageView
+                                    android:id="@+id/ivCommMiniAvatar"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="match_parent"
+                                    android:contentDescription="@null"
+                                    android:scaleType="centerCrop"
+                                    android:visibility="gone" />
+                            </androidx.cardview.widget.CardView>
+
+                            <View
+                                android:layout_width="11dp"
+                                android:layout_height="11dp"
+                                android:layout_gravity="bottom|end"
+                                android:background="@drawable/bg_status_dot"
+                                android:backgroundTint="#23A55A" />
+                        </FrameLayout>
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:id="@+id/tvCommMiniName"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:ellipsize="end"
+                                android:maxLines="1"
+                                android:text="You"
+                                android:textColor="@color/white"
+                                android:textSize="13sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/tvCommMiniSub"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:ellipsize="end"
+                                android:maxLines="1"
+                                android:text="Online"
+                                android:textColor="#949BA4"
+                                android:textSize="10.5sp" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/btnCommunityAnonymous"
+                        android:layout_width="wrap_content"
+                        android:layout_height="34dp"
+                        android:layout_marginEnd="6dp"
+                        android:background="@drawable/bg_chip_inactive"
+                        android:backgroundTint="#2B2D31"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:paddingHorizontal="10dp"
+                        android:text="🎭 Anonymous"
+                        android:textColor="#E2E8F0"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/btnCommunityAllSettings"
+                        android:layout_width="wrap_content"
+                        android:layout_height="34dp"
+                        android:background="@drawable/bg_chip_inactive"
+                        android:backgroundTint="#2B2D31"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:paddingHorizontal="10dp"
+                        android:text="⚙ All Settings"
+                        android:textColor="#DBDEE1"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
             </LinearLayout>
 
             <!-- TAB 3: FRIENDS / REQUESTS (Facebook Lite + Instagram Hybrid Social Hub) -->
