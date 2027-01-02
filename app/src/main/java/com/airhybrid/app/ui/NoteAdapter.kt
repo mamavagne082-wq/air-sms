@@ -154,7 +154,8 @@ class NoteAdapter(
             val hasStory = item.story != null
             tvBubble.text = item.note?.text.orEmpty()
             tvBubble.visibility = if (hasNote) View.VISIBLE else View.INVISIBLE
-            tvName.text = p.displayTitle().substringBefore(" ")
+            val displayLabel = p.displayTitle()
+            tvName.text = displayLabel.substringBefore(" ")
 
             val onlineNow = p.route == RouteMode.ONLINE
             if (onlineNow) {
@@ -178,7 +179,7 @@ class NoteAdapter(
             ringView.backgroundTintList = ColorStateList.valueOf(
                 Color.parseColor(if (hasStory) "#25D366" else "#00000000")
             )
-            bindAvatar(p.displayTitle(), p.avatarPath)
+            bindAvatar(displayLabel, p.avatarPath, p.username)
 
             tvBubble.setOnClickListener {
                 if (hasNote) onPeerStoryOrNoteClick(p, item.story, item.note, true)
@@ -189,8 +190,8 @@ class NoteAdapter(
             itemView.setOnClickListener { onPeerStoryOrNoteClick(p, item.story, item.note, false) }
         }
 
-        private fun bindAvatar(name: String, path: String) {
-            tvAvatar.text = name.firstOrNull()?.uppercaseChar()?.toString() ?: "A"
+        private fun bindAvatar(name: String, path: String, fallbackUsername: String = "") {
+            tvAvatar.text = com.airhybrid.app.core.DisplayNameUtils.avatarInitial(name, fallbackUsername)
             ImageCacheHelper.loadFileAsync(
                 imageView = ivAvatar,
                 fallbackView = tvAvatar,

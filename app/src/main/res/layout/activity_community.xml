@@ -326,6 +326,62 @@
         android:textStyle="bold"
         android:visibility="gone" />
 
+    <!-- Lightweight Online Voice-to-Text (SpeechRecognizer) Live Dictation Bar -->
+    <LinearLayout
+        android:id="@+id/layoutCommDictationBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="#15232B"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="7dp"
+        android:visibility="gone">
+
+        <View
+            android:id="@+id/viewCommDictateDot"
+            android:layout_width="10dp"
+            android:layout_height="10dp"
+            android:background="@drawable/bg_status_dot"
+            android:backgroundTint="#25D366" />
+
+        <TextView
+            android:id="@+id/tvCommDictateStatus"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="Listening… (বাংলা • bn-BD)"
+            android:textColor="@color/white"
+            android:textSize="12.5sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnCommDictateLang"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="6dp"
+            android:background="@drawable/bg_chip_inactive"
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="4dp"
+            android:text="বাংলা • bn-BD"
+            android:textColor="#53BDEB"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <ImageButton
+            android:id="@+id/btnCommDictateStop"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Stop voice typing"
+            android:padding="5dp"
+            android:src="@drawable/ic_stop"
+            app:tint="@color/status_danger" />
+    </LinearLayout>
+
     <!-- Bottom Input Bar -->
     <LinearLayout
         android:id="@+id/layoutCommComposer"
@@ -339,8 +395,8 @@
 
         <ImageButton
             android:id="@+id/btnCommPhoto"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="Post Photo"
             android:padding="6dp"
@@ -349,13 +405,23 @@
 
         <ImageButton
             android:id="@+id/btnCommVoice"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="Post Voice Note"
             android:padding="6dp"
             android:src="@drawable/ic_mic"
             app:tint="#8696A0" />
+
+        <ImageButton
+            android:id="@+id/btnCommDictate"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Voice to text"
+            android:padding="6dp"
+            android:src="@drawable/ic_dictate"
+            app:tint="#53BDEB" />
 
         <EditText
             android:id="@+id/etCommInput"

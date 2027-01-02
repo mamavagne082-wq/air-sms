@@ -1174,7 +1174,7 @@ class AppStore private constructor(context: Context) {
         val resolvedUid = preferSequentialUid(prev?.userId.orEmpty(), user.userId, user.lastSeen, prev?.lastSeen ?: 0L)
         val mergedUser = user.copy(
             userId = resolvedUid,
-            name = user.name.ifBlank { prev?.name.orEmpty() },
+            name = DisplayNameUtils.pickBetterDisplayName(prev?.name.orEmpty(), user.name, user.username),
             bio = user.bio.ifBlank { prev?.bio.orEmpty() },
             publicKey = user.publicKey.ifBlank { prev?.publicKey.orEmpty() },
             createdAt = if (prev != null && prev.createdAt > 0L && user.createdAt > 0L) {
@@ -1188,6 +1188,23 @@ class AppStore private constructor(context: Context) {
         trimmed.forEach { arr.put(it.toPublicJson()) }
         prefs.edit().putString(KEY_DISCOVER_USERS, arr.toString()).apply()
         sharedDiscoverUsersFlow.value = trimmed
+
+        // Propagate real non-@ displayName to cached accepted/known Peer immediately
+        val cleanDiscName = DisplayNameUtils.cleanNonAtName(mergedUser.name)
+        if (cleanDiscName.isNotEmpty()) {
+            val convKey = resolveConversationKey(mergedUser.username.ifBlank { mergedUser.deviceId })
+            val peers = readPeerArray(KEY_PEERS)
+            var changed = false
+            val updatedPeers = peers.map { p ->
+                if (p.canonicalConversationKey() == convKey &&
+                    DisplayNameUtils.isBetterDisplayName(p.name, cleanDiscName, p.username.ifBlank { mergedUser.username })
+                ) {
+                    changed = true
+                    p.copy(name = cleanDiscName)
+                } else p
+            }
+            if (changed) savePeers(updatedPeers, emit = true)
+        }
     }
 
     @Synchronized
@@ -1634,8 +1651,9 @@ class AppStore private constructor(context: Context) {
         val needsV3 = !prefs.getBoolean(KEY_MIGRATED_V3, false)
 
         if (!needsV2 && !needsV3) {
-            // Ensure flows are hydrated on fresh process boot
-            emitPeers(rawAll)
+            // Ensure flows are hydrated on fresh process boot and heal any legacy @username peer names
+            healPeerDisplayNamesFromCache()
+            emitPeers(readPeerArray(KEY_PEERS))
             hydrateRequestFlows()
             hydrateModerationAndStaffFlows()
             return
@@ -1741,9 +1759,35 @@ class AppStore private constructor(context: Context) {
         editor.putBoolean(KEY_MIGRATED_V3, true)
         editor.apply()
 
-        savePeers(updatedPeers, emit = true)
+        savePeers(updatedPeers, emit = false)
+        healPeerDisplayNamesFromCache()
+        emitPeers(readPeerArray(KEY_PEERS))
         hydrateRequestFlows()
         sharedDiscoverUsersFlow.value = getDiscoverUsers()
+    }
+
+    @Synchronized
+    fun healPeerDisplayNamesFromCache() {
+        val discByKey = getDiscoverUsers().associateBy {
+            resolveConversationKey(it.username.ifBlank { it.deviceId })
+        }
+        val peers = readPeerArray(KEY_PEERS)
+        var changed = false
+        val healed = peers.map { p ->
+            val ck = p.canonicalConversationKey()
+            val discName = discByKey[ck]?.name.orEmpty()
+            val best = DisplayNameUtils.pickBetterDisplayName(
+                current = p.name,
+                incoming = discName,
+                username = p.username.ifBlank { ck }
+            )
+            val cleaned = if (best.startsWith("@")) best.trimStart('@', ' ') else best
+            if (cleaned.isNotBlank() && cleaned != p.name) {
+                changed = true
+                p.copy(name = cleaned)
+            } else p
+        }
+        if (changed) savePeers(healed, emit = true)
     }
 
     private fun pickBestMessageVersion(a: ChatMessage, b: ChatMessage): ChatMessage {
@@ -2092,10 +2136,19 @@ class AppStore private constructor(context: Context) {
         removeMessageRequest(entry.id)
         removeIncomingRequest(entry.id)
         val existing = getPeerByAnyId(entry.id) ?: getPeerByAnyId(entry.peerId)
+        val resolvedUsername = entry.username.ifBlank { existing?.username.orEmpty() }
+        val discName = getDiscoverUsers().firstOrNull {
+            it.username.equals(resolvedUsername.ifBlank { entry.id }, ignoreCase = true)
+        }?.name.orEmpty()
+        val bestName = DisplayNameUtils.pickBetterDisplayName(
+            DisplayNameUtils.pickBetterDisplayName(existing?.name.orEmpty(), entry.name, resolvedUsername),
+            discName,
+            resolvedUsername
+        )
         val peer = Peer(
             id = existing?.id?.takeIf { it.isNotBlank() } ?: entry.peerId,
-            name = entry.name.ifBlank { existing?.name ?: entry.username },
-            username = entry.username.ifBlank { existing?.username.orEmpty() },
+            name = bestName,
+            username = resolvedUsername,
             userId = entry.userId.ifBlank { existing?.userId.orEmpty() },
             email = existing?.email.orEmpty(),
             avatarPath = entry.avatarPath.ifBlank { existing?.avatarPath.orEmpty() },
@@ -2112,6 +2165,9 @@ class AppStore private constructor(context: Context) {
 
     @Synchronized
     fun syncCloudFriends(cloudFriends: List<FriendRequestEntry>) {
+        val discByKey = getDiscoverUsers().associateBy {
+            resolveConversationKey(it.username.ifBlank { it.deviceId })
+        }
         cloudFriends.forEach { entry ->
             val convKey = resolveConversationKey(entry.username.ifBlank { entry.userId.ifBlank { entry.id } })
             if (isBlocked(convKey)) return@forEach
@@ -2123,13 +2179,24 @@ class AppStore private constructor(context: Context) {
             removeOutgoingRequest(convKey)
             removeMessageRequest(convKey)
             val existing = getPeerByAnyId(convKey) ?: getPeerByAnyId(entry.peerId)
+            val resolvedUsername = entry.username.ifBlank { existing?.username.orEmpty() }
+            val discName = discByKey[convKey]?.name.orEmpty()
+            val candidateName = DisplayNameUtils.pickBetterDisplayName(entry.name, discName, resolvedUsername)
+            val needsNameUpgrade = existing != null &&
+                DisplayNameUtils.isBetterDisplayName(existing.name, candidateName, resolvedUsername)
             if (existing == null || !existing.isAccepted ||
+                needsNameUpgrade ||
                 (isValidSequentialUid(entry.userId) && !isValidSequentialUid(existing.userId))
             ) {
+                val finalName = DisplayNameUtils.pickBetterDisplayName(
+                    existing?.name.orEmpty(),
+                    candidateName,
+                    resolvedUsername
+                )
                 val peer = Peer(
                     id = existing?.id?.takeIf { it.isNotBlank() } ?: entry.peerId,
-                    name = entry.name.ifBlank { existing?.name ?: entry.username },
-                    username = entry.username.ifBlank { existing?.username.orEmpty() },
+                    name = finalName,
+                    username = resolvedUsername,
                     userId = preferSequentialUid(existing?.userId.orEmpty(), entry.userId),
                     email = existing?.email.orEmpty(),
                     avatarPath = entry.avatarPath.ifBlank { existing?.avatarPath.orEmpty() },
@@ -2222,10 +2289,19 @@ class AppStore private constructor(context: Context) {
         removeOutgoingRequest(entry.id)
         removeMessageRequest(entry.id)
         val existing = getPeerByAnyId(entry.id) ?: getPeerByAnyId(entry.peerId)
+        val resolvedUsername = entry.username.ifBlank { existing?.username.orEmpty() }
+        val discName = getDiscoverUsers().firstOrNull {
+            it.username.equals(resolvedUsername.ifBlank { entry.id }, ignoreCase = true)
+        }?.name.orEmpty()
+        val bestName = DisplayNameUtils.pickBetterDisplayName(
+            DisplayNameUtils.pickBetterDisplayName(existing?.name.orEmpty(), entry.name, resolvedUsername),
+            discName,
+            resolvedUsername
+        )
         val peer = Peer(
             id = existing?.id?.takeIf { it.isNotBlank() } ?: entry.peerId,
-            name = entry.name.ifBlank { existing?.name ?: entry.username },
-            username = entry.username.ifBlank { existing?.username.orEmpty() },
+            name = bestName,
+            username = resolvedUsername,
             userId = preferSequentialUid(existing?.userId.orEmpty(), entry.userId),
             email = entry.email.ifBlank { existing?.email.orEmpty() },
             avatarPath = entry.avatarPath.ifBlank { existing?.avatarPath.orEmpty() },
@@ -2404,7 +2480,11 @@ class AppStore private constructor(context: Context) {
 
         return base.copy(
             id = preferredId,
-            name = update.name.ifBlank { base.name },
+            name = DisplayNameUtils.pickBetterDisplayName(
+                current = base.name,
+                incoming = update.name,
+                username = update.username.ifBlank { base.username }
+            ),
             lastSeen = maxOf(base.lastSeen, update.lastSeen),
             route = bestRoute,
             address = update.address.ifBlank { base.address },

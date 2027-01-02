@@ -1,8 +1,8 @@
 {
-  "versionCode": 510,
-  "versionName": "4.11.0",
-  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.11.0/app-arm64-v8a-release.apk",
-  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.11.0/app-armeabi-v7a-release.apk",
-  "changelog": "Symmetric Audio/Video WebRTC Signaling & Remote Video Fix (v4.11.0): Eliminated asymmetric caller/callee connecting stalls across all users (Owner and regular accounts alike) by resolving Firebase Auth UIDs (`callerUid`, `calleeUid`) alongside canonical keys in `calls/{callId}`, listening on both `calleeUid` and `calleeKey`, standardizing `{ type, sdp }` offer/answer schema with `answered` state handling, bundling Cloudflare TURN URLs into parallel IceServers with GATHER_ONCE, enforcing remoteDescription == null ICE candidate queuing until onSetSuccess(), preventing pre-connect network callbacks from resetting ICE offers, and synchronizing SurfaceViewRenderer init + m=video transceiver handling before createAnswer() so remote video renders cleanly instead of staying black.",
+  "versionCode": 520,
+  "versionName": "4.12.0",
+  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.12.0/app-arm64-v8a-release.apk",
+  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.12.0/app-armeabi-v7a-release.apk",
+  "changelog": "Display Name Priority, Zero-@ Avatars & Lightweight Online Voice-to-Text (v4.12.0): Fixed Chats, Stories row, Chat header, Friends, Requests, and Call logs showing @username instead of real Display Name or custom Contact Info Nickname via shared DisplayNameUtils priority + silent Firestore users/{peer} backfill; stripped leading @ from all fallback circle avatar initials; added lightweight zero-bloat online Android SpeechRecognizer dictation (EXTRA_PARTIAL_RESULTS, Bangla bn-BD default + English en-US / System toggle) inside both Chats and Community composers alongside the existing Voice Note button.",
   "apkSizeBytes": 15658699
 }

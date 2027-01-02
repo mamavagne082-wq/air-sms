@@ -118,7 +118,7 @@ class PeerAdapter(
         fun bind(peer: Peer, hasStory: Boolean, presenceOnline: Boolean?, staffRole: StaffRole) {
             val ctx = itemView.context
             val displayName = peer.displayTitle()
-            avatar.text = displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+            avatar.text = com.airhybrid.app.core.DisplayNameUtils.avatarInitial(displayName, peer.username)
             val pinBadge = if (peer.isPinned) "📌" else ""
             val suffix = listOf(pinBadge, peer.emojiStatus.trim()).filter { it.isNotEmpty() }.joinToString(" ")
             VerifiedBadgeHelper.bindNameWithBadge(

@@ -254,9 +254,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var layoutChatInputRow: View
     private lateinit var etMessage: EditText
     private lateinit var btnVoice: ImageButton
+    private lateinit var btnChatDictate: ImageButton
     private lateinit var btnSend: ImageButton
     private lateinit var layoutRecordingBar: View
     private lateinit var tvRecordingTimer: TextView
+    private lateinit var chatDictationHelper: com.airhybrid.app.core.VoiceDictationHelper
 
     // Contact Info Screen views
     private lateinit var layoutContactInfoScreen: View
@@ -559,6 +561,16 @@ class MainActivity : AppCompatActivity() {
         // Camera shortcut opens system camera cleanly without heavy CameraX dependency
     }
 
+    private val dictatePermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            chatDictationHelper.start()
+        } else {
+            Toast.makeText(this, "Microphone permission is needed for Voice-to-Text", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private val screenShareLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -704,6 +716,9 @@ class MainActivity : AppCompatActivity() {
         }
         lifecycleScope.launch {
             store.discoverUsersFlow.collect {
+                store.healPeerDisplayNamesFromCache()
+                refreshPeersList()
+                refreshFriendsSection()
                 refreshDiscoverDirectory(it)
                 if (friendsSearchQuery.isNotBlank()) {
                     renderFriendsSearchResults(friendsSearchQuery, it)
@@ -913,7 +928,7 @@ class MainActivity : AppCompatActivity() {
     private fun refreshCommunityBottomBar() {
         if (!::tvCommMiniName.isInitialized) return
         val anon = store.communityAnonymousMode
-        tvCommMiniAvatar.text = if (anon) "🎭" else (store.displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "A")
+        tvCommMiniAvatar.text = if (anon) "🎭" else com.airhybrid.app.core.DisplayNameUtils.avatarInitial(store.displayName, store.username)
         if (anon) {
             ivCommMiniAvatar.visibility = View.GONE
             tvCommMiniAvatar.visibility = View.VISIBLE
@@ -1287,7 +1302,8 @@ class MainActivity : AppCompatActivity() {
                                 }
                             }
                             spRow.addView(TextView(this).apply {
-                                text = sp.displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "U"
+                                val resolvedSpName = com.airhybrid.app.core.DisplayNameUtils.resolveDisplayTitle("", sp.displayName, sp.username)
+                                text = com.airhybrid.app.core.DisplayNameUtils.avatarInitial(resolvedSpName, sp.username)
                                 textSize = 10.5f
                                 setTypeface(null, android.graphics.Typeface.BOLD)
                                 setTextColor(android.graphics.Color.WHITE)
@@ -2078,6 +2094,9 @@ class MainActivity : AppCompatActivity() {
         peersFlowJob?.cancel()
         resendTimerJob?.cancel()
         recordingTimerJob?.cancel()
+        if (::chatDictationHelper.isInitialized) {
+            chatDictationHelper.destroy()
+        }
         mediaEngine.release()
         super.onDestroy()
     }
@@ -2192,9 +2211,20 @@ class MainActivity : AppCompatActivity() {
         layoutChatInputRow = findViewById(R.id.layoutChatInputRow)
         etMessage = findViewById(R.id.etMessage)
         btnVoice = findViewById(R.id.btnVoice)
+        btnChatDictate = findViewById(R.id.btnChatDictate)
         btnSend = findViewById(R.id.btnSend)
         layoutRecordingBar = findViewById(R.id.layoutRecordingBar)
         tvRecordingTimer = findViewById(R.id.tvRecordingTimer)
+        chatDictationHelper = com.airhybrid.app.core.VoiceDictationHelper(
+            context = this,
+            targetEditText = etMessage,
+            statusBar = findViewById(R.id.layoutChatDictationBar),
+            statusDot = findViewById(R.id.viewChatDictateDot),
+            statusText = findViewById(R.id.tvChatDictateStatus),
+            langButton = findViewById(R.id.btnChatDictateLang),
+            stopButton = findViewById(R.id.btnChatDictateStop),
+            onNeedAudioPermission = { dictatePermLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+        )
 
         layoutContactInfoScreen = findViewById(R.id.layoutContactInfoScreen)
         tvContactInfoAvatar = findViewById(R.id.tvContactInfoAvatar)
@@ -2845,6 +2875,13 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.btnChatMenu).setOnClickListener { showChatOverflowMenu(it) }
         findViewById<View>(R.id.btnAttach).setOnClickListener { showAttachmentBottomSheet() }
         findViewById<View>(R.id.btnChatCamera).setOnClickListener { openCameraShortcut() }
+        btnChatDictate.setOnClickListener {
+            if (isRecordingVoice) {
+                Toast.makeText(this, "Finish voice note recording first", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            chatDictationHelper.toggle()
+        }
         findViewById<View>(R.id.btnEmoji).setOnClickListener {
             etMessage.append("😊")
             etMessage.setSelection(etMessage.text.length)
@@ -3386,6 +3423,8 @@ class MainActivity : AppCompatActivity() {
         refreshCommunityBottomBar()
         CommunityHubRepository.startHubListSync(this, store)
         updateSuspensionLockUi(store.getMyActiveRestriction())
+        store.healPeerDisplayNamesFromCache()
+        FirebaseSyncManager.syncMissingPeerDisplayNames(this, store)
         if (!autoUidMigrationStarted) {
             autoUidMigrationStarted = true
             lifecycleScope.launch {
@@ -3895,12 +3934,14 @@ class MainActivity : AppCompatActivity() {
             val kind = if (entry.isVideo) "Video call" else "Voice call"
             val dir = if (entry.isOutgoing) "↗" else "↙"
             val peer = store.getPeerByAnyId(entry.peerId) ?: store.getPeerByAnyId(entry.peerName)
+            val displayTitle = peer?.displayTitle()
+                ?: com.airhybrid.app.core.DisplayNameUtils.resolveDisplayTitle("", entry.peerName, entry.peerId)
             val role = if (peer != null && !peer.isGroup) {
                 store.badgeRoleFor(peer.userId, peer.username, peer.id)
             } else {
                 store.badgeRoleFor(entry.peerId, entry.peerName, entry.peerId)
             }
-            sb.append("$dir  ").append(entry.peerName)
+            sb.append("$dir  ").append(displayTitle)
             VerifiedBadgeHelper.appendBadgeSpan(sb, tvCallLogsContent, role)
             sb.append("\n     $kind • ${fmt.format(Date(entry.timestamp))}")
         }
@@ -4637,6 +4678,9 @@ class MainActivity : AppCompatActivity() {
     private fun shareCurrentLocation() {
         val peer = currentPeer ?: return
         val convKey = currentConversationKey ?: store.resolveConversationKey(peer.id)
+        if (::chatDictationHelper.isInitialized) {
+            chatDictationHelper.stop()
+        }
         val fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val coarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         if (!fine && !coarse) {
@@ -4657,6 +4701,9 @@ class MainActivity : AppCompatActivity() {
     private fun showShareContactCardPicker() {
         val peer = currentPeer ?: return
         val convKey = currentConversationKey ?: store.resolveConversationKey(peer.id)
+        if (::chatDictationHelper.isInitialized) {
+            chatDictationHelper.stop()
+        }
         val contacts = store.getPeers().filter { it.id != AppStore.SAVED_MESSAGES_KEY && !it.isGroup }
         if (contacts.isEmpty()) {
             Toast.makeText(this, "No contacts to share yet", Toast.LENGTH_SHORT).show()
@@ -4961,7 +5008,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderPeerAvatarInto(peer: Peer, fallback: TextView, imageView: android.widget.ImageView) {
         val label = peer.displayTitle()
-        fallback.text = label.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+        fallback.text = com.airhybrid.app.core.DisplayNameUtils.avatarInitial(label, peer.username)
         ImageCacheHelper.loadFileAsync(
             imageView = imageView,
             fallbackView = fallback,
@@ -5426,6 +5473,9 @@ class MainActivity : AppCompatActivity() {
         chatMessagesJob = null
         voiceProgressJob?.cancel()
         voiceProgressJob = null
+        if (::chatDictationHelper.isInitialized) {
+            chatDictationHelper.stop()
+        }
         if (isRecordingVoice) cancelVoiceRecording()
         mediaEngine.stopPlayback()
         chatAdapter.setPlayingMessage(null)
@@ -5444,6 +5494,9 @@ class MainActivity : AppCompatActivity() {
         }
         val peer = currentPeer ?: return
         val convKey = currentConversationKey ?: store.resolveConversationKey(peer.id)
+        if (::chatDictationHelper.isInitialized) {
+            chatDictationHelper.stop()
+        }
         if (convKey != AppStore.SAVED_MESSAGES_KEY && !peer.isGroup && !peer.isAccepted) {
             Toast.makeText(this, "Wait for them to confirm your friend request first", Toast.LENGTH_SHORT).show()
             return
@@ -5581,6 +5634,9 @@ class MainActivity : AppCompatActivity() {
         val (file, durationMs) = result
         val svc = relayService ?: return
         val convKey = currentConversationKey ?: store.resolveConversationKey(peer.id)
+        if (::chatDictationHelper.isInitialized) {
+            chatDictationHelper.stop()
+        }
         val sec = (durationMs / 1000L).coerceAtLeast(1L)
         val taggedFile = File(file.parentFile, "voice_${sec}s_${System.currentTimeMillis()}.m4a")
         val finalFile = if (file.renameTo(taggedFile)) taggedFile else file
@@ -5622,6 +5678,9 @@ class MainActivity : AppCompatActivity() {
         val peer = currentPeer ?: return
         val svc = relayService ?: return
         val convKey = currentConversationKey ?: store.resolveConversationKey(peer.id)
+        if (::chatDictationHelper.isInitialized) {
+            chatDictationHelper.stop()
+        }
         lifecycleScope.launch {
             var tooLarge = false
             val stagedInfo = withContext(Dispatchers.IO) {
@@ -5785,18 +5844,19 @@ class MainActivity : AppCompatActivity() {
         }
 
         val route = relayService?.activeRoute?.value ?: RouteMode.MESH
+        val callPeerTitle = peer.displayTitle()
         store.addCallLog(
             CallLogEntry(
                 id = java.util.UUID.randomUUID().toString(),
                 peerId = peer.id,
-                peerName = peer.name,
+                peerName = callPeerTitle,
                 isVideo = isVideo,
                 isOutgoing = true,
                 routeMode = route
             )
         )
         store.recordCallActivityTimestamp(peer.canonicalConversationKey(), isVideo = isVideo, isOutgoing = true)
-        CallActivity.start(this, peer.id, peer.name, isVideo = isVideo, isIncoming = false)
+        CallActivity.start(this, peer.id, callPeerTitle, isVideo = isVideo, isIncoming = false)
     }
 
     private fun handleIncomingCallSignal(peerId: String, jsonStr: String) {
@@ -5818,7 +5878,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderProfileAvatar() {
-        tvProfileAvatar.text = store.displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "A"
+        tvProfileAvatar.text = com.airhybrid.app.core.DisplayNameUtils.avatarInitial(store.displayName, store.username)
         ImageCacheHelper.loadFileAsync(
             imageView = ivProfileAvatar,
             fallbackView = tvProfileAvatar,

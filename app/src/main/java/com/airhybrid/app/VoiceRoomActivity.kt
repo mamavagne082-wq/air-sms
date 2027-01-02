@@ -363,7 +363,7 @@ class VoiceRoomActivity : AppCompatActivity() {
                 val isMe = p.username.equals(store.username, true)
                 val avatarPath = if (isMe) store.profileAvatarPath else store.getPeerByAnyId(p.username)?.avatarPath.orEmpty()
                 val tvMono = TextView(this).apply {
-                    text = p.displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "U"
+                    text = com.airhybrid.app.core.DisplayNameUtils.avatarInitial(p.displayName, p.username)
                     textSize = 26f
                     setTypeface(null, android.graphics.Typeface.BOLD)
                     setTextColor(Color.WHITE)

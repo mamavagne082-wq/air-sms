@@ -236,10 +236,13 @@ class UserProfileActivity : AppCompatActivity() {
             targetDeviceId = existingPeer?.id?.ifBlank { disc?.deviceId.orEmpty() }
                 ?: disc?.deviceId.orEmpty().ifBlank { canonicalKey() }
         }
-        if (targetName.isBlank()) {
-            targetName = existingPeer?.displayTitle()?.takeIf { it.isNotBlank() }
-                ?: disc?.displayTitle()?.takeIf { it.isNotBlank() }
-                ?: if (targetUsername.isNotBlank()) "@$targetUsername" else "AM Air User"
+        if (targetName.isBlank() || targetName.startsWith("@")) {
+            targetName = com.airhybrid.app.core.DisplayNameUtils.resolveDisplayTitle(
+                existingPeer?.nickname.orEmpty(),
+                existingPeer?.name.orEmpty().ifBlank { disc?.name.orEmpty() },
+                targetUsername,
+                targetDeviceId
+            )
         }
         if (targetBio.isBlank()) {
             targetBio = existingPeer?.bio?.ifBlank { disc?.bio.orEmpty() } ?: disc?.bio.orEmpty()
@@ -273,7 +276,13 @@ class UserProfileActivity : AppCompatActivity() {
                 if (snap.username.isNotBlank()) targetUsername = snap.username
                 if (snap.userId.isNotBlank()) targetUserId = snap.userId
                 if (snap.deviceId.isNotBlank()) targetDeviceId = snap.deviceId
-                if (snap.name.isNotBlank()) targetName = snap.name
+                if (snap.name.isNotBlank()) {
+                    targetName = com.airhybrid.app.core.DisplayNameUtils.pickBetterDisplayName(
+                        targetName,
+                        snap.name,
+                        targetUsername
+                    )
+                }
                 if (snap.bio.isNotBlank()) targetBio = snap.bio
                 if (snap.publicKey.isNotBlank()) targetPublicKey = snap.publicKey
                 if (snap.createdAt > 0L) liveCreatedAtMs = snap.createdAt
@@ -370,7 +379,12 @@ class UserProfileActivity : AppCompatActivity() {
         val isFollowingThem = store.isFollowingKey(targetUsername.ifBlank { convKey })
         val isSelf = targetUsername.equals(store.username, true) || targetDeviceId == store.deviceId
 
-        val displayTitle = targetName.ifBlank { peerObj?.displayTitle() ?: "@${targetUsername.ifBlank { convKey }}" }
+        val displayTitle = com.airhybrid.app.core.DisplayNameUtils.resolveDisplayTitle(
+            peerObj?.nickname.orEmpty(),
+            com.airhybrid.app.core.DisplayNameUtils.pickBetterDisplayName(peerObj?.name.orEmpty(), targetName, handle),
+            handle,
+            targetDeviceId
+        )
         val handle = targetUsername.ifBlank { convKey }
         findViewById<TextView>(R.id.tvUserProfileTopHandle).text = if (handle.isNotBlank()) "@$handle" else displayTitle
 
@@ -386,7 +400,7 @@ class UserProfileActivity : AppCompatActivity() {
         }
         viewProfileBanner.setBackgroundColor(Color.parseColor(bannerHex))
 
-        tvLargeAvatar.text = displayTitle.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+        tvLargeAvatar.text = com.airhybrid.app.core.DisplayNameUtils.avatarInitial(displayTitle, handle)
         val effectiveAvatar = if (isSelf) store.profileAvatarPath else (peerObj?.avatarPath?.ifBlank { targetAvatarPath } ?: targetAvatarPath)
         ImageCacheHelper.loadFileAsync(
             imageView = ivLargeAvatar,

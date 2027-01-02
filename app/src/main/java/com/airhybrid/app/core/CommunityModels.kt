@@ -511,7 +511,11 @@ data class VoiceRoomParticipant(
             return VoiceRoomParticipant(
                 username = u,
                 userId = (map["userId"] as? String).orEmpty(),
-                displayName = (map["displayName"] as? String).orEmpty().ifBlank { "@$u" },
+                displayName = DisplayNameUtils.resolveDisplayTitle(
+                    "",
+                    (map["displayName"] as? String).orEmpty(),
+                    u
+                ),
                 muted = map["muted"] as? Boolean ?: false,
                 forceMuted = map["forceMuted"] as? Boolean ?: false,
                 speaking = map["speaking"] as? Boolean ?: false,

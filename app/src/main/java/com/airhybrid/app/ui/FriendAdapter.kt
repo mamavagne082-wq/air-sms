@@ -85,7 +85,7 @@ class FriendAdapter(
         fun bind(row: FriendRow) {
             val peer = row.peer
             val title = peer.displayTitle()
-            tvAvatar.text = title.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+            tvAvatar.text = com.airhybrid.app.core.DisplayNameUtils.avatarInitial(title, peer.username)
             VerifiedBadgeHelper.bindNameWithBadge(tvName, title, row.role)
 
             ImageCacheHelper.loadFileAsync(

@@ -327,7 +327,7 @@ object InviteFriendSheetHelper {
                     layoutParams = LinearLayout.LayoutParams((42 * density).toInt(), (42 * density).toInt())
                 }
                 val tvMono = TextView(activity).apply {
-                    text = friend.displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "U"
+                    text = com.airhybrid.app.core.DisplayNameUtils.avatarInitial(friend.displayName, friend.username)
                     textSize = 16f
                     setTypeface(null, Typeface.BOLD)
                     setTextColor(Color.WHITE)

@@ -96,7 +96,7 @@ class DiscoverUserAdapter(
         fun bind(row: DiscRow) {
             val u = row.user
             val title = u.displayTitle()
-            tvAvatar.text = title.firstOrNull()?.uppercaseChar()?.toString() ?: "A"
+            tvAvatar.text = com.airhybrid.app.core.DisplayNameUtils.avatarInitial(title, u.username)
             ImageCacheHelper.loadFileAsync(
                 imageView = ivAvatar,
                 fallbackView = tvAvatar,

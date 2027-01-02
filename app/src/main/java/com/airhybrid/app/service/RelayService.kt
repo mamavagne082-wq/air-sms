@@ -722,11 +722,19 @@ class RelayService : Service() {
 
         // Cache sender publicKey/metadata cleanly so MQTT replies work even across reinstalls
         val knownSender = store.getPeerByAnyId(convKey) ?: store.getPeerByAnyId(callerKey)
+        val discMatch = store.getDiscoverUsers().firstOrNull {
+            it.username.equals(convKey, ignoreCase = true)
+        }?.name.orEmpty()
+        val cleanCallerName = com.airhybrid.app.core.DisplayNameUtils.pickBetterDisplayName(
+            knownSender?.name.orEmpty(),
+            com.airhybrid.app.core.DisplayNameUtils.pickBetterDisplayName(callerName, discMatch, convKey),
+            convKey
+        )
         if (knownSender == null && convKey.isNotBlank()) {
             store.upsertKnownPeerOnly(
                 Peer(
                     id = convKey,
-                    name = callerName.ifBlank { "@$convKey" },
+                    name = cleanCallerName,
                     username = convKey,
                     lastSeen = now,
                     route = RouteMode.ONLINE
@@ -2128,10 +2136,16 @@ class RelayService : Service() {
             ?: packet.senderUsername.takeIf { it.isNotBlank() }?.let { store.getPeerByAnyId(it) }
             ?: packet.senderUserId.takeIf { it.isNotBlank() }?.let { store.getPeerByAnyId(it) }
             ?: packet.senderEmail.takeIf { it.isNotBlank() }?.let { store.getPeerByAnyId(it) }
+        val resolvedUser = packet.senderUsername.ifBlank { existing?.username.orEmpty() }
+        val resolvedName = com.airhybrid.app.core.DisplayNameUtils.pickBetterDisplayName(
+            existing?.name.orEmpty(),
+            packet.senderName,
+            resolvedUser
+        )
         val peer = Peer(
             id = packet.senderId,
-            name = packet.senderName.ifBlank { existing?.name ?: packet.senderId.take(8) },
-            username = packet.senderUsername.ifBlank { existing?.username.orEmpty() },
+            name = resolvedName.ifBlank { packet.senderId.take(8) },
+            username = resolvedUser,
             userId = packet.senderUserId.ifBlank { existing?.userId.orEmpty() },
             email = packet.senderEmail.ifBlank { existing?.email.orEmpty() },
             lastSeen = System.currentTimeMillis(),

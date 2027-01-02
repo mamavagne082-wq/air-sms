@@ -239,6 +239,18 @@ class CallActivity : AppCompatActivity() {
 
             val resolvedPeer = svc.store.getPeerByAnyId(convKey) ?: svc.store.getPeerByAnyId(peerId)
             val targetWireId = resolvedPeer?.id ?: peerId
+            val betterPeerName = com.airhybrid.app.core.DisplayNameUtils.resolveDisplayTitle(
+                resolvedPeer?.nickname.orEmpty(),
+                com.airhybrid.app.core.DisplayNameUtils.pickBetterDisplayName(peerName, resolvedPeer?.name.orEmpty(), resolvedPeer?.username ?: convKey),
+                resolvedPeer?.username ?: convKey,
+                targetWireId
+            )
+            if (betterPeerName != peerName && betterPeerName.isNotBlank()) {
+                peerName = betterPeerName
+                tvCallPeerName.text = peerName
+                tvCallPeerNameVideo.text = peerName
+                loadCallAvatar()
+            }
             val freshAvatar = resolvedPeer?.avatarPath.orEmpty()
             if (freshAvatar.isNotBlank() && freshAvatar != peerAvatarPath) {
                 peerAvatarPath = freshAvatar
@@ -1526,7 +1538,11 @@ class CallActivity : AppCompatActivity() {
         callId = intent.getStringExtra(EXTRA_CALL_ID).orEmpty().ifBlank {
             "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}"
         }
-        peerName = intent.getStringExtra(EXTRA_PEER_NAME).orEmpty().ifBlank { peerId.take(8) }
+        peerName = com.airhybrid.app.core.DisplayNameUtils.resolveDisplayTitle(
+            displayName = intent.getStringExtra(EXTRA_PEER_NAME).orEmpty(),
+            username = convKey,
+            fallbackId = peerId
+        )
         peerAvatarPath = intent.getStringExtra(EXTRA_PEER_AVATAR_PATH).orEmpty()
             .ifBlank { (store.getPeerByAnyId(convKey) ?: store.getPeerByAnyId(peerId))?.avatarPath.orEmpty() }
         intentOfferSdp = intent.getStringExtra(EXTRA_OFFER_SDP).orEmpty()
@@ -2020,7 +2036,7 @@ class CallActivity : AppCompatActivity() {
     }
 
     private fun loadCallAvatar() {
-        tvAvatarLarge.text = peerName.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+        tvAvatarLarge.text = com.airhybrid.app.core.DisplayNameUtils.avatarInitial(peerName, convKey)
         ImageCacheHelper.loadFileAsync(
             imageView = ivAvatarLarge,
             fallbackView = tvAvatarLarge,

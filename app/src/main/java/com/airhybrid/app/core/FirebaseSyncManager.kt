@@ -88,6 +88,7 @@ object FirebaseSyncManager {
     private val authMutex = Mutex()
     private val uidAllocMutex = Mutex()
     private val syncedCloudFriendKeys = ConcurrentHashMap.newKeySet<String>()
+    private val syncedDisplayNameKeys = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
     private var initialized = false
@@ -527,28 +528,28 @@ object FirebaseSyncManager {
                             if (AppStore.isValidSequentialUid(uid)) {
                                 uidUpgrades[uname] = uid
                             }
-                            val name = doc.getString("displayName").orEmpty().ifBlank { uname }
-                            val bio = doc.getString("bio").orEmpty()
-                            val pub = doc.getString("publicKey").orEmpty()
-                            val privacy = doc.getString("requestPrivacy").orEmpty().ifBlank { RequestPrivacy.EVERYONE.code }
-                            val lastSeen = doc.getLong("lastSeen") ?: System.currentTimeMillis()
-                            val createdAt = doc.getLong("createdAt") ?: lastSeen
-                            val user = DiscoverUser(
+                            val existing = store.getPeerByAnyId(uname) ?: store.getPeerByAnyId(user.deviceId)
+                            val rawName = DisplayNameUtils.cleanNonAtName(doc.getString("displayName").orEmpty())
+                            val resolvedTitle = DisplayNameUtils.pickBetterDisplayName(
+                                existing?.name.orEmpty(),
+                                rawName,
+                                uname
+                            )
+                            val userObj = DiscoverUser(
                                 deviceId = did.ifBlank { uname },
                                 username = uname,
                                 userId = uid,
-                                name = name,
+                                name = resolvedTitle,
                                 bio = bio,
                                 publicKey = pub,
                                 lastSeen = lastSeen,
                                 createdAt = createdAt,
                                 requestPrivacy = privacy
                             )
-                            store.upsertDiscoverUser(user)
-                            val existing = store.getPeerByAnyId(uname) ?: store.getPeerByAnyId(user.deviceId)
+                            store.upsertDiscoverUser(userObj)
                             val peer = Peer(
-                                id = user.deviceId,
-                                name = user.displayTitle(),
+                                id = userObj.deviceId,
+                                name = resolvedTitle,
                                 username = uname,
                                 userId = uid,
                                 lastSeen = maxOf(lastSeen, existing?.lastSeen ?: 0L),
@@ -667,7 +668,14 @@ object FirebaseSyncManager {
                         if (skey.isEmpty() || skey == myKey) return@mapNotNull null
                         val suid = doc.getString("senderUid").orEmpty().ifBlank { doc.getString("userId").orEmpty() }
                         val did = doc.getString("deviceId").orEmpty().ifBlank { skey }
-                        val dname = doc.getString("displayName").orEmpty().ifBlank { "@$skey" }
+                        val discMatch = store.getDiscoverUsers().firstOrNull {
+                            normalizeKey(it.username) == skey
+                        }?.name.orEmpty()
+                        val dname = DisplayNameUtils.pickBetterDisplayName(
+                            DisplayNameUtils.cleanNonAtName(doc.getString("displayName").orEmpty()),
+                            discMatch,
+                            skey
+                        )
                         val ts = doc.getLong("timestamp") ?: System.currentTimeMillis()
                         if (store.isIncomingRequestSuppressed(skey, suid, did, doc.id, ts)) {
                             // Clean up lingering already-accepted/dismissed doc in Firestore quietly.
@@ -692,7 +700,11 @@ object FirebaseSyncManager {
                             val skey = normalizeKey(d.getString("senderKey").orEmpty().ifBlank { d.id })
                             val suid = d.getString("senderUid").orEmpty().ifBlank { d.getString("userId").orEmpty() }
                             val did = d.getString("deviceId").orEmpty().ifBlank { skey }
-                            val dname = d.getString("displayName").orEmpty().ifBlank { "@$skey" }
+                            val dname = DisplayNameUtils.resolveDisplayTitle(
+                                "",
+                                d.getString("displayName").orEmpty(),
+                                skey
+                            )
                             val ts = d.getLong("timestamp") ?: 0L
                             if (skey.isNotEmpty() && skey != myKey &&
                                 !store.isIncomingRequestSuppressed(skey, suid, did, d.id, ts)
@@ -720,7 +732,14 @@ object FirebaseSyncManager {
                         }
                         val tuid = doc.getString("targetUid").orEmpty().ifBlank { doc.getString("userId").orEmpty() }
                         val did = doc.getString("deviceId").orEmpty().ifBlank { tkey }
-                        val dname = doc.getString("displayName").orEmpty().ifBlank { "@$tkey" }
+                        val discMatch = store.getDiscoverUsers().firstOrNull {
+                            normalizeKey(it.username) == tkey
+                        }?.name.orEmpty()
+                        val dname = DisplayNameUtils.pickBetterDisplayName(
+                            DisplayNameUtils.cleanNonAtName(doc.getString("displayName").orEmpty()),
+                            discMatch,
+                            tkey
+                        )
                         val ts = doc.getLong("timestamp") ?: System.currentTimeMillis()
                         FriendRequestEntry(
                             id = tkey,
@@ -749,7 +768,14 @@ object FirebaseSyncManager {
                         if (skey.isEmpty() || skey == myKey) return@mapNotNull null
                         val suid = doc.getString("senderUid").orEmpty().ifBlank { doc.getString("userId").orEmpty() }
                         val did = doc.getString("deviceId").orEmpty().ifBlank { skey }
-                        val dname = doc.getString("displayName").orEmpty().ifBlank { "@$skey" }
+                        val discMatch = store.getDiscoverUsers().firstOrNull {
+                            normalizeKey(it.username) == skey
+                        }?.name.orEmpty()
+                        val dname = DisplayNameUtils.pickBetterDisplayName(
+                            DisplayNameUtils.cleanNonAtName(doc.getString("displayName").orEmpty()),
+                            discMatch,
+                            skey
+                        )
                         val ts = doc.getLong("timestamp") ?: System.currentTimeMillis()
                         FriendRequestEntry(
                             id = skey,
@@ -767,7 +793,11 @@ object FirebaseSyncManager {
                         if (dc.type == DocumentChange.Type.ADDED) {
                             val d = dc.document
                             val skey = normalizeKey(d.getString("senderKey").orEmpty().ifBlank { d.id })
-                            val dname = d.getString("displayName").orEmpty().ifBlank { "@$skey" }
+                            val dname = DisplayNameUtils.resolveDisplayTitle(
+                                "",
+                                d.getString("displayName").orEmpty(),
+                                skey
+                            )
                             if (skey.isNotEmpty() && skey != myKey && !store.isBlocked(skey)) {
                                 onSocialAlert("FOLLOW", skey, dname, "Started following you")
                             }
@@ -801,7 +831,14 @@ object FirebaseSyncManager {
                         if (fkey.isEmpty() || fkey == myKey) return@mapNotNull null
                         val fuid = doc.getString("uid").orEmpty().ifBlank { doc.getString("userId").orEmpty() }
                         val did = doc.getString("deviceId").orEmpty().ifBlank { fkey }
-                        val dname = doc.getString("displayName").orEmpty().ifBlank { "@$fkey" }
+                        val discMatch = store.getDiscoverUsers().firstOrNull {
+                            normalizeKey(it.username) == fkey
+                        }?.name.orEmpty()
+                        val dname = DisplayNameUtils.pickBetterDisplayName(
+                            DisplayNameUtils.cleanNonAtName(doc.getString("displayName").orEmpty()),
+                            discMatch,
+                            fkey
+                        )
                         val ts = doc.getLong("timestamp") ?: System.currentTimeMillis()
                         syncedCloudFriendKeys.add(fkey)
                         FriendRequestEntry(
@@ -841,7 +878,14 @@ object FirebaseSyncManager {
                         if (skey.isEmpty() || skey == myKey) return@mapNotNull null
                         val suid = doc.getString("senderUid").orEmpty().ifBlank { doc.getString("userId").orEmpty() }
                         val did = doc.getString("deviceId").orEmpty().ifBlank { skey }
-                        val dname = doc.getString("displayName").orEmpty().ifBlank { "@$skey" }
+                        val discMatch = store.getDiscoverUsers().firstOrNull {
+                            normalizeKey(it.username) == skey
+                        }?.name.orEmpty()
+                        val dname = DisplayNameUtils.pickBetterDisplayName(
+                            DisplayNameUtils.cleanNonAtName(doc.getString("displayName").orEmpty()),
+                            discMatch,
+                            skey
+                        )
                         val preview = doc.getString("preview").orEmpty()
                         val ts = doc.getLong("timestamp") ?: System.currentTimeMillis()
                         MessageRequestEntry(
@@ -859,7 +903,11 @@ object FirebaseSyncManager {
                         if (dc.type == DocumentChange.Type.ADDED) {
                             val d = dc.document
                             val skey = normalizeKey(d.getString("senderKey").orEmpty().ifBlank { d.id })
-                            val dname = d.getString("displayName").orEmpty().ifBlank { "@$skey" }
+                            val dname = DisplayNameUtils.resolveDisplayTitle(
+                                "",
+                                d.getString("displayName").orEmpty(),
+                                skey
+                            )
                             val prev = d.getString("preview").orEmpty().ifBlank { "New message request" }
                             if (skey.isNotEmpty() && skey != myKey && !store.isBlocked(skey) &&
                                 store.getPeerByAnyId(skey)?.isAccepted != true
@@ -1213,7 +1261,7 @@ object FirebaseSyncManager {
             "targetKey" to targetKey,
             "targetDocId" to targetDoc.docId,
             "deviceId" to targetDeviceId.ifBlank { targetDisc?.deviceId.orEmpty() },
-            "displayName" to (targetDisc?.displayTitle() ?: "@$targetKey"),
+            "displayName" to DisplayNameUtils.resolveDisplayTitle("", targetDisc?.name.orEmpty(), targetKey),
             "username" to targetKey,
             "timestamp" to now,
             "status" to "pending"
@@ -1393,7 +1441,11 @@ object FirebaseSyncManager {
             .ifBlank { baseDoc?.getString("userId").orEmpty() }
             .ifBlank { targetUserId }
         val did = baseDoc?.getString("deviceId").orEmpty().ifBlank { targetDeviceId.ifBlank { uname } }
-        val dname = baseDoc?.getString("displayName").orEmpty().ifBlank { "@$uname" }
+        val dname = DisplayNameUtils.resolveDisplayTitle(
+            "",
+            baseDoc?.getString("displayName").orEmpty(),
+            uname
+        )
         val bio = baseDoc?.getString("bio").orEmpty()
         val pub = baseDoc?.getString("publicKey").orEmpty()
         val privacy = baseDoc?.getString("requestPrivacy").orEmpty().ifBlank { RequestPrivacy.EVERYONE.code }
@@ -1486,18 +1538,19 @@ object FirebaseSyncManager {
                 val fKey = normalizeKey(p.username.ifBlank { p.canonicalConversationKey() })
                 if (fKey.isNotEmpty() && fKey != myKey) {
                     val ts = if (p.lastSeen > 0L) p.lastSeen else System.currentTimeMillis()
+                    val cleanRealName = DisplayNameUtils.cleanNonAtName(p.name)
+                    val friendMap = hashMapOf<String, Any>(
+                        "uid" to p.userId,
+                        "friendKey" to fKey,
+                        "deviceId" to p.id,
+                        "username" to fKey,
+                        "timestamp" to ts
+                    )
+                    if (cleanRealName.isNotEmpty() && !cleanRealName.equals(fKey, true)) {
+                        friendMap["displayName"] = cleanRealName
+                    }
                     runCatching {
-                        myUserDoc.collection(SUBCOL_FRIENDS).document(fKey).set(
-                            hashMapOf(
-                                "uid" to p.userId,
-                                "friendKey" to fKey,
-                                "deviceId" to p.id,
-                                "displayName" to p.displayTitle(),
-                                "username" to fKey,
-                                "timestamp" to ts
-                            ),
-                            SetOptions.merge()
-                        )
+                        myUserDoc.collection(SUBCOL_FRIENDS).document(fKey).set(friendMap, SetOptions.merge())
                     }
                 }
             }
@@ -2015,6 +2068,60 @@ object FirebaseSyncManager {
         }
     }
 
+    fun syncMissingPeerDisplayNames(context: Context, store: AppStore) {
+        if (!store.isSignedIn || !initIfConfigured(context)) return
+        val candidates = store.getPeers().filter { p ->
+            !p.isGroup &&
+                p.canonicalConversationKey() != AppStore.SAVED_MESSAGES_KEY &&
+                DisplayNameUtils.needsCloudNameRefresh(p.name, p.username.ifBlank { p.canonicalConversationKey() })
+        }
+        if (candidates.isEmpty()) return
+        syncScope.launch {
+            ensureFirebaseSession(context)
+            val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return@launch
+            for (p in candidates.take(25)) {
+                val ck = p.canonicalConversationKey()
+                if (!syncedDisplayNameKeys.add(ck)) continue
+                val resolved = resolveUserDocInfo(db, store, p.username.ifBlank { ck }, p.userId, p.id)
+                val docSnap = withTimeoutOrNull(2500L) {
+                    suspendCancellableCoroutine<com.google.firebase.firestore.DocumentSnapshot?> { cont ->
+                        db.collection(COL_USERS).document(resolved.docId).get()
+                            .addOnSuccessListener { d -> if (cont.isActive) cont.resume(d) }
+                            .addOnFailureListener { if (cont.isActive) cont.resume(null) }
+                    }
+                } ?: continue
+                if (!docSnap.exists()) continue
+                val realName = DisplayNameUtils.cleanNonAtName(docSnap.getString("displayName").orEmpty())
+                val uname = normalizeKey(docSnap.getString("username").orEmpty().ifBlank { resolved.canonicalUsername })
+                val uid = docSnap.getString("displayId").orEmpty().ifBlank { docSnap.getString("userId").orEmpty() }.trim()
+                val did = docSnap.getString("deviceId").orEmpty().ifBlank { p.id }
+                val pub = docSnap.getString("publicKey").orEmpty()
+                val bio = docSnap.getString("bio").orEmpty()
+                val updatedPeer = p.copy(
+                    id = did.ifBlank { p.id },
+                    name = DisplayNameUtils.pickBetterDisplayName(p.name, realName, uname),
+                    username = uname.ifBlank { p.username },
+                    userId = AppStore.preferSequentialUid(p.userId, uid),
+                    publicKeyBase64 = pub.ifBlank { p.publicKeyBase64 },
+                    bio = bio.ifBlank { p.bio }
+                )
+                store.upsertPeer(updatedPeer)
+                if (uname.isNotEmpty() && realName.isNotEmpty()) {
+                    store.upsertDiscoverUser(
+                        DiscoverUser(
+                            deviceId = did.ifBlank { uname },
+                            username = uname,
+                            userId = AppStore.preferSequentialUid(p.userId, uid),
+                            name = realName,
+                            bio = bio,
+                            publicKey = pub
+                        )
+                    )
+                }
+            }
+        }
+    }
+
     /**
      * Live server-backed Firestore search by @username, User ID, or displayName (syncs hits into DiscoverUser cache).
      */
@@ -2047,7 +2154,11 @@ object FirebaseSyncManager {
                         deviceId = did.ifBlank { uname },
                         username = uname,
                         userId = doc.getString("displayId").orEmpty().ifBlank { doc.getString("userId").orEmpty() },
-                        name = doc.getString("displayName").orEmpty().ifBlank { "@$uname" },
+                        name = DisplayNameUtils.resolveDisplayTitle(
+                            "",
+                            doc.getString("displayName").orEmpty(),
+                            uname
+                        ),
                         bio = doc.getString("bio").orEmpty(),
                         publicKey = doc.getString("publicKey").orEmpty(),
                         lastSeen = lastSeen,
@@ -2118,13 +2229,24 @@ object FirebaseSyncManager {
         val myUserDoc = db.collection(COL_USERS).document(myKey)
         val friendUserDoc = db.collection(COL_USERS).document(friendDoc.docId)
         val batch = db.batch()
+        val friendExisting = store.getPeerByAnyId(friendKey)
+        val friendDisc = store.getDiscoverUsers().firstOrNull { normalizeKey(it.username) == friendKey }
+        val resolvedFriendDisplayName = DisplayNameUtils.resolveDisplayTitle(
+            "",
+            DisplayNameUtils.pickBetterDisplayName(
+                friendExisting?.name.orEmpty(),
+                DisplayNameUtils.pickBetterDisplayName(entry.name, friendDisc?.name.orEmpty(), friendKey),
+                friendKey
+            ),
+            friendKey
+        )
         batch.set(
             myUserDoc.collection(SUBCOL_FRIENDS).document(friendKey),
             hashMapOf(
                 "uid" to resolvedFriendUid,
                 "friendKey" to friendKey,
                 "deviceId" to entry.peerId,
-                "displayName" to entry.name.ifBlank { "@$friendKey" },
+                "displayName" to resolvedFriendDisplayName,
                 "username" to friendKey,
                 "timestamp" to now
             ),
@@ -2445,7 +2567,11 @@ object FirebaseSyncManager {
                         deviceId = did,
                         username = uname,
                         userId = padded,
-                        name = doc.getString("displayName").orEmpty().ifBlank { "@$uname" },
+                        name = DisplayNameUtils.resolveDisplayTitle(
+                            "",
+                            doc.getString("displayName").orEmpty(),
+                            uname
+                        ),
                         bio = doc.getString("bio").orEmpty(),
                         publicKey = doc.getString("publicKey").orEmpty(),
                         lastSeen = doc.getLong("lastSeen") ?: 0L,
@@ -2530,6 +2656,7 @@ object FirebaseSyncManager {
         incomingCallsReg = null
         incomingCallsByUidReg = null
         syncedCloudFriendKeys.clear()
+        syncedDisplayNameKeys.clear()
     }
 
     private fun shouldMirrorPacketType(type: PacketType): Boolean = when (type) {

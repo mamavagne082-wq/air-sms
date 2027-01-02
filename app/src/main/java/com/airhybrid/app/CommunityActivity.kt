@@ -35,8 +35,10 @@ import com.airhybrid.app.core.CommunityHubItem
 import com.airhybrid.app.core.CommunityHubRepository
 import com.airhybrid.app.core.CommunityHubType
 import com.airhybrid.app.core.CommunityVoiceEngine
+import com.airhybrid.app.core.DisplayNameUtils
 import com.airhybrid.app.core.MediaSaveHelper
 import com.airhybrid.app.core.StaffRole
+import com.airhybrid.app.core.VoiceDictationHelper
 import com.airhybrid.app.core.VoiceRoomParticipant
 import com.airhybrid.app.media.MediaEngine
 import com.airhybrid.app.ui.InviteFriendSheetHelper
@@ -113,9 +115,21 @@ class CommunityActivity : AppCompatActivity() {
     private lateinit var layoutComposer: View
     private lateinit var etInput: EditText
     private lateinit var btnVoiceNote: View
+    private lateinit var btnDictate: View
     private lateinit var btnSend: TextView
+    private lateinit var dictationHelper: VoiceDictationHelper
 
     private val timeFmt = SimpleDateFormat("h:mm a", Locale.getDefault())
+
+    private val dictatePermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            dictationHelper.start()
+        } else {
+            Toast.makeText(this, "Microphone permission is required for Voice-to-Text", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     private val audioPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -163,6 +177,7 @@ class CommunityActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        dictationHelper.destroy()
         mediaEngine.release()
         CommunityHubRepository.stopRoomListeners()
         super.onDestroy()
@@ -197,7 +212,18 @@ class CommunityActivity : AppCompatActivity() {
         layoutComposer = findViewById(R.id.layoutCommComposer)
         etInput = findViewById(R.id.etCommInput)
         btnVoiceNote = findViewById(R.id.btnCommVoice)
+        btnDictate = findViewById(R.id.btnCommDictate)
         btnSend = findViewById(R.id.btnCommSend)
+        dictationHelper = VoiceDictationHelper(
+            context = this,
+            targetEditText = etInput,
+            statusBar = findViewById(R.id.layoutCommDictationBar),
+            statusDot = findViewById(R.id.viewCommDictateDot),
+            statusText = findViewById(R.id.tvCommDictateStatus),
+            langButton = findViewById(R.id.btnCommDictateLang),
+            stopButton = findViewById(R.id.btnCommDictateStop),
+            onNeedAudioPermission = { dictatePermLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+        )
     }
 
     private fun setupListeners() {
@@ -223,8 +249,23 @@ class CommunityActivity : AppCompatActivity() {
         findViewById<View>(R.id.btnCommPhoto).setOnClickListener {
             if (canPostInCurrentChannel()) pickPhotoLauncher.launch("image/*")
         }
-        btnVoiceNote.setOnClickListener { handleVoiceNoteTap() }
-        btnSend.setOnClickListener { sendTextMessage() }
+        btnVoiceNote.setOnClickListener {
+            dictationHelper.stop()
+            handleVoiceNoteTap()
+        }
+        btnDictate.setOnClickListener {
+            if (isRecordingVoice) {
+                Toast.makeText(this, "Finish or stop voice note first", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            if (canPostInCurrentChannel()) {
+                dictationHelper.toggle()
+            }
+        }
+        btnSend.setOnClickListener {
+            dictationHelper.stop()
+            sendTextMessage()
+        }
 
         btnVoiceJoinLeave.setOnClickListener {
             val joined = voiceEngine.joinedRoom.value
@@ -471,6 +512,7 @@ class CommunityActivity : AppCompatActivity() {
             VoiceRoomActivity.start(this, communityId, ch.id, ch.name)
             return
         }
+        dictationHelper.stop()
         activeChannel = ch
         requestedChannelId = ch.id
         renderChannelControls()
@@ -530,6 +572,7 @@ class CommunityActivity : AppCompatActivity() {
             tvReadOnlyBanner.visibility = View.GONE
             etInput.hint = "Message ${ch.displayTitle()}…"
         } else {
+            dictationHelper.stop()
             layoutComposer.visibility = View.GONE
             tvReadOnlyBanner.visibility = View.VISIBLE
             tvReadOnlyBanner.text = when {
@@ -730,7 +773,7 @@ class CommunityActivity : AppCompatActivity() {
             // Header: Name + ✓ badge + @username + role + time (ZERO Gmail/phone!)
             val roleLabel = if (senderHubRole != StaffRole.USER) "[${senderHubRole.badge}]" else ""
             val headerTv = TextView(this).apply {
-                val baseName = p.senderName.ifBlank { "@${p.senderUsername}" }
+                val baseName = DisplayNameUtils.resolveDisplayTitle("", p.senderName, p.senderUsername)
                 VerifiedBadgeHelper.bindNameWithBadge(
                     this,
                     baseName,

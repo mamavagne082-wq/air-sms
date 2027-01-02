@@ -120,7 +120,7 @@ data class DiscoverUser(
     val createdAt: Long = System.currentTimeMillis(),
     val requestPrivacy: String = RequestPrivacy.EVERYONE.code
 ) {
-    fun displayTitle(): String = name.ifBlank { "@$username" }
+    fun displayTitle(): String = DisplayNameUtils.resolveDisplayTitle("", name, username, deviceId)
 
     fun privacyMode(): RequestPrivacy = RequestPrivacy.fromCode(requestPrivacy)
 
@@ -685,6 +685,91 @@ data class HybridPacket(
     }
 }
 
+/**
+ * Shared single-source-of-truth display name and circle-avatar initial resolver across the app.
+ *
+ * Strict priority:
+ * 1. Local custom nickname set in Contact Info
+ * 2. Real non-`@` displayName from profile/Firestore
+ * 3. Clean formatted fallback from username (leading `@` stripped)
+ */
+object DisplayNameUtils {
+
+    private val GENERIC_PLACEHOLDERS = setOf("", "user", "am air user", "am air sms user", "unknown")
+
+    fun cleanNonAtName(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith("@")) return ""
+        return trimmed
+    }
+
+    fun nameQuality(rawName: String, username: String = ""): Int {
+        val trimmed = rawName.trim()
+        if (trimmed.isEmpty() || trimmed == "@") return 0
+        if (trimmed.lowercase() in GENERIC_PLACEHOLDERS || trimmed.lowercase().startsWith("nearbydevice")) return 0
+        if (trimmed.startsWith("@")) return 1
+        val cleanU = username.trim().lowercase().removePrefix("@")
+        if (cleanU.isNotEmpty() && trimmed == cleanU) return 2
+        return 3
+    }
+
+    fun isBetterDisplayName(current: String, candidate: String, username: String = ""): Boolean {
+        val candQ = nameQuality(candidate, username)
+        if (candQ <= 1) return false
+        val curQ = nameQuality(current, username)
+        if (candQ > curQ) return true
+        return candQ == curQ && candQ >= 3 && candidate.trim().isNotEmpty()
+    }
+
+    fun pickBetterDisplayName(current: String, incoming: String, username: String = ""): String {
+        val cur = current.trim()
+        val inc = incoming.trim()
+        val cleanU = username.trim().removePrefix("@")
+        val curQ = nameQuality(cur, cleanU)
+        val incQ = nameQuality(inc, cleanU)
+        return when {
+            incQ > curQ -> inc
+            incQ == curQ && incQ >= 2 && inc.isNotEmpty() -> inc
+            curQ >= 2 -> cur
+            cleanU.isNotEmpty() -> cleanU
+            inc.startsWith("@") -> inc.trimStart('@', ' ').ifBlank { cur.trimStart('@', ' ') }
+            cur.startsWith("@") -> cur.trimStart('@', ' ')
+            else -> inc.ifBlank { cur }
+        }
+    }
+
+    fun needsCloudNameRefresh(rawName: String, username: String = ""): Boolean =
+        nameQuality(rawName, username) < 3 && username.trim().removePrefix("@").isNotEmpty()
+
+    fun resolveDisplayTitle(
+        nickname: String = "",
+        displayName: String = "",
+        username: String = "",
+        fallbackId: String = ""
+    ): String {
+        val nick = nickname.trim()
+        if (nick.isNotEmpty() && nick != "@") return nick
+        val real = displayName.trim()
+        if (real.isNotEmpty() && !real.startsWith("@") &&
+            real.lowercase() !in setOf("am air user", "am air sms user")
+        ) {
+            return real
+        }
+        val cleanUser = username.trim().trimStart('@', ' ')
+        if (cleanUser.isNotEmpty()) return cleanUser
+        val strippedReal = real.trimStart('@', ' ')
+        if (strippedReal.isNotEmpty()) return strippedReal
+        return fallbackId.take(8).ifBlank { "User" }
+    }
+
+    fun avatarInitial(rawName: String, fallbackUsername: String = ""): String {
+        val cleaned = rawName.trim().trimStart('@', ' ', '\u200E', '\u200F')
+        val ch = cleaned.firstOrNull { !it.isWhitespace() && it != '@' }
+            ?: fallbackUsername.trim().trimStart('@', ' ').firstOrNull { !it.isWhitespace() && it != '@' }
+        return ch?.uppercaseChar()?.toString() ?: "U"
+    }
+}
+
 data class Peer(
     val id: String,
     val name: String,
@@ -720,7 +805,7 @@ data class Peer(
     val lastMessageTimestamp: Long
         get() = lastMessageTime
 
-    fun displayTitle(): String = nickname.ifBlank { name.ifBlank { username.ifBlank { id.take(8) } } }
+    fun displayTitle(): String = DisplayNameUtils.resolveDisplayTitle(nickname, name, username, id)
 
     fun canonicalConversationKey(): String {
         val u = username.trim().lowercase().removePrefix("@").replace(Regex("[^a-z0-9._]"), "")
@@ -933,5 +1018,90 @@ data class ChatMessage(
                 null
             }
         }
+    }
+}
+
+/**
+ * Shared single-source-of-truth display name and circle-avatar initial resolver across the app.
+ *
+ * Strict priority:
+ * 1. Local custom nickname set in Contact Info
+ * 2. Real non-`@` displayName from profile/Firestore
+ * 3. Clean formatted fallback from username (leading `@` stripped)
+ */
+object DisplayNameUtils {
+
+    private val GENERIC_PLACEHOLDERS = setOf("", "user", "am air user", "am air sms user", "unknown")
+
+    fun cleanNonAtName(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith("@")) return ""
+        return trimmed
+    }
+
+    fun nameQuality(rawName: String, username: String = ""): Int {
+        val trimmed = rawName.trim()
+        if (trimmed.isEmpty() || trimmed == "@") return 0
+        if (trimmed.lowercase() in GENERIC_PLACEHOLDERS || trimmed.lowercase().startsWith("nearbydevice")) return 0
+        if (trimmed.startsWith("@")) return 1
+        val cleanU = username.trim().lowercase().removePrefix("@")
+        if (cleanU.isNotEmpty() && trimmed == cleanU) return 2
+        return 3
+    }
+
+    fun isBetterDisplayName(current: String, candidate: String, username: String = ""): Boolean {
+        val candQ = nameQuality(candidate, username)
+        if (candQ <= 1) return false
+        val curQ = nameQuality(current, username)
+        if (candQ > curQ) return true
+        return candQ == curQ && candQ >= 3 && candidate.trim().isNotEmpty()
+    }
+
+    fun pickBetterDisplayName(current: String, incoming: String, username: String = ""): String {
+        val cur = current.trim()
+        val inc = incoming.trim()
+        val cleanU = username.trim().removePrefix("@")
+        val curQ = nameQuality(cur, cleanU)
+        val incQ = nameQuality(inc, cleanU)
+        return when {
+            incQ > curQ -> inc
+            incQ == curQ && incQ >= 2 && inc.isNotEmpty() -> inc
+            curQ >= 2 -> cur
+            cleanU.isNotEmpty() -> cleanU
+            inc.startsWith("@") -> inc.trimStart('@', ' ').ifBlank { cur.trimStart('@', ' ') }
+            cur.startsWith("@") -> cur.trimStart('@', ' ')
+            else -> inc.ifBlank { cur }
+        }
+    }
+
+    fun needsCloudNameRefresh(rawName: String, username: String = ""): Boolean =
+        nameQuality(rawName, username) < 3 && username.trim().removePrefix("@").isNotEmpty()
+
+    fun resolveDisplayTitle(
+        nickname: String = "",
+        displayName: String = "",
+        username: String = "",
+        fallbackId: String = ""
+    ): String {
+        val nick = nickname.trim()
+        if (nick.isNotEmpty() && nick != "@") return nick
+        val real = displayName.trim()
+        if (real.isNotEmpty() && !real.startsWith("@") &&
+            real.lowercase() !in setOf("am air user", "am air sms user")
+        ) {
+            return real
+        }
+        val cleanUser = username.trim().trimStart('@', ' ')
+        if (cleanUser.isNotEmpty()) return cleanUser
+        val strippedReal = real.trimStart('@', ' ')
+        if (strippedReal.isNotEmpty()) return strippedReal
+        return fallbackId.take(8).ifBlank { "User" }
+    }
+
+    fun avatarInitial(rawName: String, fallbackUsername: String = ""): String {
+        val cleaned = rawName.trim().trimStart('@', ' ', '\u200E', '\u200F')
+        val ch = cleaned.firstOrNull { !it.isWhitespace() && it != '@' }
+            ?: fallbackUsername.trim().trimStart('@', ' ').firstOrNull { !it.isWhitespace() && it != '@' }
+        return ch?.uppercaseChar()?.toString() ?: "U"
     }
 }

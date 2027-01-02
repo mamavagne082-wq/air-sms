@@ -98,10 +98,10 @@ class FriendRequestAdapter(
 
         fun bind(row: Row) {
             val entry = row.entry
-            val label = entry.name.ifBlank { entry.username.ifBlank { entry.peerId.take(8) } }
             val handle = entry.username.ifBlank { entry.id }
+            val label = com.airhybrid.app.core.DisplayNameUtils.resolveDisplayTitle("", entry.name, handle, entry.peerId)
 
-            tvAvatar.text = label.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+            tvAvatar.text = com.airhybrid.app.core.DisplayNameUtils.avatarInitial(label, handle)
             ImageCacheHelper.loadFileAsync(
                 imageView = ivAvatar,
                 fallbackView = tvAvatar,
@@ -110,14 +110,17 @@ class FriendRequestAdapter(
                 reqH = 128
             )
 
-            // Strict privacy: show ONLY @username / Display Name / timestamp (NEVER Gmail or phone)
+            // Strict privacy: show ONLY Display Name + @username / timestamp (NEVER Gmail or phone)
             val ago = formatAgo(entry.timestamp)
             when (mode) {
                 Mode.FOLLOWER -> {
-                    VerifiedBadgeHelper.bindNameWithBadge(tvName, if (handle.isNotBlank()) "@$handle" else label, row.staffRole)
+                    VerifiedBadgeHelper.bindNameWithBadge(tvName, label, row.staffRole)
                     tvSubtitle.text = buildString {
-                        append(label)
-                        if (ago.isNotBlank()) append(" • $ago")
+                        if (handle.isNotBlank()) append("@$handle")
+                        if (ago.isNotBlank()) {
+                            if (isNotEmpty()) append(" • ")
+                            append(ago)
+                        }
                     }
                 }
                 else -> {
