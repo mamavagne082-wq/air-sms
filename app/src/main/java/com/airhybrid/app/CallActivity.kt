@@ -38,7 +38,6 @@ import com.airhybrid.app.core.StaffRole
 import com.airhybrid.app.media.MediaEngine
 import com.airhybrid.app.service.RelayService
 import com.airhybrid.app.ui.VerifiedBadgeHelper
-import com.google.firebase.firestore.ListenerRegistration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -96,6 +95,8 @@ class CallActivity : AppCompatActivity() {
     private var serviceBound = false
     private var callEventsJob: Job? = null
     private var offerRetryJob: Job? = null
+    private var offerPollJob: Job? = null
+    private var answerPollJob: Job? = null
     private var pingHeartbeatJob: Job? = null
     private var timerJob: Job? = null
     private var timeoutJob: Job? = null
@@ -106,6 +107,7 @@ class CallActivity : AppCompatActivity() {
     private val isEnding = AtomicBoolean(false)
     private val webrtcStarted = AtomicBoolean(false)
     private val audioActivated = AtomicBoolean(false)
+    private val remoteAnswered = AtomicBoolean(false)
     private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val webrtcExecutor = Executors.newSingleThreadExecutor()
 
@@ -136,9 +138,15 @@ class CallActivity : AppCompatActivity() {
     private var iceDiagLabel = "ICE: Initializing"
     @Volatile
     private var activeCandidatePairLabel = ""
-    private var firestoreCallRegs: List<ListenerRegistration> = emptyList()
+    private var firestoreCallSub: FirebaseSyncManager.CallSessionSubscription? = null
     private val localOfferCreated = AtomicBoolean(false)
     private val remoteOfferAppliedSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    @Volatile
+    private var intentOfferSdp: String = ""
+    @Volatile
+    private var lastAppliedOfferSdp: String = ""
+    @Volatile
+    private var lastAppliedAnswerSdp: String = ""
     private var peerAvatarPath = ""
     private var isSwappedLocalMain = false
     private var isMuted = false
@@ -284,6 +292,23 @@ class CallActivity : AppCompatActivity() {
 
             if (!isIncoming) {
                 setCallStatusText("Calling…")
+                // Immediate pre-invite wakes up callee's phone in <0.5s while TURN & SDP prepare
+                val inviteJson = JSONObject().apply {
+                    put("action", "CALL_INVITE")
+                    put("callId", callId)
+                    put("convKey", convKey)
+                    put("video", isVideoEnabled)
+                    put("ts", System.currentTimeMillis())
+                }.toString()
+                cleanupScope.launch { svc.sendCallSignalAllTransports(convKey, inviteJson) }
+                FirebaseSyncManager.publishFirestoreCallInvite(
+                    context = this@CallActivity,
+                    callId = callId,
+                    callerKey = svc.store.username,
+                    callerName = svc.store.displayName,
+                    calleeKey = convKey,
+                    isVideo = isVideoEnabled
+                )
                 startOutgoingOfferRetryLoop(svc)
                 startUnansweredTimeout(svc, targetWireId)
             } else {
@@ -342,7 +367,6 @@ class CallActivity : AppCompatActivity() {
                             if (!matchesThisCall(svc, event.convKey, event.callId)) return@collect
                             lastRemoteActivityMs = System.currentTimeMillis()
                             remoteRingingAcked = true
-                            offerRetryJob?.cancel()
                             routeBadgeLabel = routeLabelFor(event.route)
                             iceDiagLabel = if (callConnected) iceDiagLabel else "ICE: Connecting"
                             if (!callConnected) setCallStatusText("Connecting…")
@@ -379,7 +403,7 @@ class CallActivity : AppCompatActivity() {
 
         val action = obj.optString("action")
         when (action) {
-            "CALL_OFFER", "invite" -> {
+            "CALL_OFFER", "invite", "CALL_INVITE" -> {
                 val sdpText = obj.optString("sdp")
                 val videoWanted = obj.optBoolean("video", isVideoEnabled)
                 if (videoWanted && !isVideoEnabled) {
@@ -390,6 +414,7 @@ class CallActivity : AppCompatActivity() {
                     }
                 }
                 if (sdpText.isNotEmpty() && isIncoming) {
+                    intentOfferSdp = sdpText
                     if (webrtcStarted.get() && peerConnection != null) {
                         applyRemoteOfferAndSendAnswer(svc, sdpText)
                     } else {
@@ -397,18 +422,28 @@ class CallActivity : AppCompatActivity() {
                     }
                 }
             }
+            "CALL_OFFER_REQ" -> {
+                if (!isIncoming && localOfferCreated.get()) {
+                    localOfferJsonCached?.let { cachedOffer ->
+                        cleanupScope.launch { svc.sendCallSignalAllTransports(convKey, cachedOffer) }
+                    }
+                }
+            }
             "CALL_ANSWER", "CALL_ACCEPT", "accept" -> {
                 val sdpText = obj.optString("sdp")
                 if (!isIncoming) {
                     remoteRingingAcked = true
-                    offerRetryJob?.cancel()
+                    if (sdpText.isNotEmpty() || action == "CALL_ANSWER") {
+                        remoteAnswered.set(true)
+                        offerRetryJob?.cancel()
+                    }
                     if (!callConnected) setCallStatusText("Connecting…")
                 }
                 activateWebRtcAudioPath()
                 if (sdpText.isNotEmpty() && !isIncoming) {
                     applyRemoteAnswer(sdpText)
                 } else if (!isIncoming && !callConnected) {
-                    // Notification "Answer" action arrived before receiver parsed offer SDP; re-emit offer once
+                    // Notification "Answer" action arrived before receiver parsed offer SDP; re-emit offer immediately
                     localOfferJsonCached?.let { cachedOffer ->
                         cleanupScope.launch { svc.sendCallSignalAllTransports(convKey, cachedOffer) }
                     }
@@ -431,8 +466,8 @@ class CallActivity : AppCompatActivity() {
     }
 
     private fun startFirestoreCallSignaling(svc: RelayService) {
-        if (firestoreCallRegs.isNotEmpty() || isEnding.get()) return
-        firestoreCallRegs = FirebaseSyncManager.listenFirestoreCallSession(
+        if (firestoreCallSub != null || isEnding.get()) return
+        firestoreCallSub = FirebaseSyncManager.listenFirestoreCallSession(
             context = this,
             callId = callId,
             isCaller = !isIncoming,
@@ -440,7 +475,10 @@ class CallActivity : AppCompatActivity() {
                 if (isEnding.get()) return@listenFirestoreCallSession
                 lastRemoteActivityMs = System.currentTimeMillis()
                 if (type == "OFFER" && isIncoming) {
-                    if (remoteOfferAppliedSeq.getAndSet(seq) == seq) return@listenFirestoreCallSession
+                    if (remoteOfferAppliedSeq.getAndSet(seq) == seq && sdp == lastAppliedOfferSdp) {
+                        return@listenFirestoreCallSession
+                    }
+                    intentOfferSdp = sdp
                     if (video && !isVideoEnabled) {
                         runOnUiThread {
                             if (!isEnding.get() && hasAnswered) {
@@ -455,6 +493,7 @@ class CallActivity : AppCompatActivity() {
                     }
                 } else if (type == "ANSWER" && !isIncoming) {
                     remoteRingingAcked = true
+                    remoteAnswered.set(true)
                     offerRetryJob?.cancel()
                     runOnUiThread {
                         if (!callConnected) setCallStatusText("Connecting…")
@@ -468,7 +507,6 @@ class CallActivity : AppCompatActivity() {
                 when (status.lowercase()) {
                     "accepted" -> if (!isIncoming) {
                         remoteRingingAcked = true
-                        offerRetryJob?.cancel()
                         runOnUiThread {
                             if (!callConnected) setCallStatusText("Connecting…")
                             activateWebRtcAudioPath()
@@ -677,10 +715,37 @@ class CallActivity : AppCompatActivity() {
 
             override fun onIceConnectionReceivingChange(receiving: Boolean) {}
 
-            override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) {}
+            override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) {
+                when (state) {
+                    PeerConnection.IceGatheringState.GATHERING -> {
+                        if (!callConnected && !iceDiagLabel.startsWith("ICE: Connected")) {
+                            iceDiagLabel = "ICE: Gathering"
+                            runOnUiThread { updateRouteDiagnostic() }
+                        }
+                    }
+                    PeerConnection.IceGatheringState.COMPLETE -> {
+                        if (!callConnected &&
+                            !iceDiagLabel.startsWith("ICE: Connected") &&
+                            !iceDiagLabel.startsWith("ICE: Checking")
+                        ) {
+                            iceDiagLabel = if (localOfferCreated.get() || remoteDescriptionSet) {
+                                "ICE: Ready"
+                            } else {
+                                "ICE: Gathered"
+                            }
+                            runOnUiThread { updateRouteDiagnostic() }
+                        }
+                    }
+                    else -> Unit
+                }
+            }
 
             override fun onIceCandidate(candidate: IceCandidate?) {
                 if (candidate == null || isEnding.get()) return
+                if (!callConnected && (iceDiagLabel == "ICE: Starting" || iceDiagLabel == "ICE: Initializing")) {
+                    iceDiagLabel = "ICE: Gathering"
+                    runOnUiThread { updateRouteDiagnostic() }
+                }
                 val payload = JSONObject().apply {
                     put("action", "ICE_CANDIDATE")
                     put("callId", callId)
@@ -776,8 +841,8 @@ class CallActivity : AppCompatActivity() {
         if (!isIncoming) {
             createAndSendOfferLocked(svc, pc, iceRestart = false)
         } else {
-            // Apply any offer SDP & ICE candidates that arrived before CallActivity opened
-            val bufferedOfferJson = svc.consumePendingOfferSignal(callId)
+            // Read any offer SDP & ICE candidates that arrived before CallActivity opened
+            val bufferedOfferJson = svc.peekPendingOfferSignal(callId)
             val bufferedCandidates = svc.consumePendingIceCandidates(callId)
             bufferedCandidates.forEach { candJson ->
                 val obj = runCatching { JSONObject(candJson) }.getOrNull() ?: return@forEach
@@ -794,12 +859,17 @@ class CallActivity : AppCompatActivity() {
                 }
             }
             val offerSdp = pendingRemoteOfferSdp?.takeIf { it.isNotBlank() }
+                ?: intentOfferSdp.takeIf { it.isNotBlank() }
                 ?: bufferedOfferJson?.let {
                     runCatching { JSONObject(it).optString("sdp") }.getOrNull().orEmpty()
                 }.orEmpty()
             pendingRemoteOfferSdp = null
             if (offerSdp.isNotEmpty()) {
                 setRemoteOfferAndAnswerLocked(svc, pc, offerSdp)
+            } else {
+                iceDiagLabel = "ICE: Awaiting Offer"
+                runOnUiThread { updateRouteDiagnostic() }
+                startOfferRecoveryPoll(svc)
             }
         }
     }
@@ -897,51 +967,65 @@ class CallActivity : AppCompatActivity() {
         pc.createOffer(object : SdpObserver {
             override fun onCreateSuccess(desc: SessionDescription?) {
                 if (desc == null || isEnding.get()) return
+                val rawDesc = desc
                 val tuned = SessionDescription(desc.type, tuneOpusSdp(desc.description))
-                webrtcExecutor.execute {
-                    if (isEnding.get()) return@execute
-                    pc.setLocalDescription(object : SdpObserver {
-                        override fun onSetSuccess() {
-                            if (isEnding.get()) return
-                            localOfferCreated.set(true)
-                            val json = JSONObject().apply {
-                                put("action", "CALL_OFFER")
-                                put("callId", callId)
-                                put("convKey", convKey)
-                                put("video", isVideoEnabled)
-                                put("sdp", tuned.description)
-                                put("iceRestart", iceRestart)
-                                put("ts", System.currentTimeMillis())
-                            }.toString()
-                            localOfferJsonCached = json
-                            Log.d(TAG, "SENDING_OFFER callId=$callId conv=$convKey iceRestart=$iceRestart")
-                            cleanupScope.launch {
-                                svc.sendCallSignalAllTransports(convKey, json)
-                            }
-                            FirebaseSyncManager.publishFirestoreCallOffer(
-                                context = this@CallActivity,
-                                callId = callId,
-                                callerKey = svc.store.username,
-                                calleeKey = convKey,
-                                isVideo = isVideoEnabled,
-                                offerSdp = tuned.description,
-                                iceRestart = iceRestart
-                            )
-                            val earlyAns = pendingRemoteAnswerSdp
-                            if (!earlyAns.isNullOrBlank()) {
-                                pendingRemoteAnswerSdp = null
-                                applyRemoteAnswer(earlyAns)
-                            }
-                        }
 
-                        override fun onSetFailure(err: String?) {
-                            Log.w(TAG, "setLocalDescription offer failed: $err")
-                        }
+                fun applyLocalOffer(chosen: SessionDescription, allowRawFallback: Boolean) {
+                    webrtcExecutor.execute {
+                        if (isEnding.get()) return@execute
+                        pc.setLocalDescription(object : SdpObserver {
+                            override fun onSetSuccess() {
+                                if (isEnding.get()) return
+                                localOfferCreated.set(true)
+                                if (!callConnected && !iceDiagLabel.startsWith("ICE: Connected")) {
+                                    iceDiagLabel = "ICE: Offer Sent"
+                                    runOnUiThread { updateRouteDiagnostic() }
+                                }
+                                val json = JSONObject().apply {
+                                    put("action", "CALL_OFFER")
+                                    put("callId", callId)
+                                    put("convKey", convKey)
+                                    put("video", isVideoEnabled)
+                                    put("sdp", chosen.description)
+                                    put("iceRestart", iceRestart)
+                                    put("ts", System.currentTimeMillis())
+                                }.toString()
+                                localOfferJsonCached = json
+                                Log.d(TAG, "SENDING_OFFER callId=$callId conv=$convKey iceRestart=$iceRestart")
+                                cleanupScope.launch {
+                                    svc.sendCallSignalAllTransports(convKey, json)
+                                }
+                                FirebaseSyncManager.publishFirestoreCallOffer(
+                                    context = this@CallActivity,
+                                    callId = callId,
+                                    callerKey = svc.store.username,
+                                    callerName = svc.store.displayName,
+                                    calleeKey = convKey,
+                                    isVideo = isVideoEnabled,
+                                    offerSdp = chosen.description,
+                                    iceRestart = iceRestart
+                                )
+                                val earlyAns = pendingRemoteAnswerSdp
+                                if (!earlyAns.isNullOrBlank()) {
+                                    pendingRemoteAnswerSdp = null
+                                    applyRemoteAnswer(earlyAns)
+                                }
+                            }
 
-                        override fun onCreateSuccess(p0: SessionDescription?) {}
-                        override fun onCreateFailure(p0: String?) {}
-                    }, tuned)
+                            override fun onSetFailure(err: String?) {
+                                Log.w(TAG, "setLocalDescription offer failed: $err")
+                                if (allowRawFallback && chosen.description != rawDesc.description && !isEnding.get()) {
+                                    applyLocalOffer(rawDesc, false)
+                                }
+                            }
+
+                            override fun onCreateSuccess(p0: SessionDescription?) {}
+                            override fun onCreateFailure(p0: String?) {}
+                        }, chosen)
+                    }
                 }
+
+                applyLocalOffer(tuned, true)
             }
 
             override fun onCreateFailure(err: String?) {
@@ -962,82 +1046,111 @@ class CallActivity : AppCompatActivity() {
     }
 
     private fun setRemoteOfferAndAnswerLocked(svc: RelayService, pc: PeerConnection, rawOfferSdp: String) {
-        if (isEnding.get()) return
+        if (isEnding.get() || rawOfferSdp.isBlank()) return
+        if (rawOfferSdp == lastAppliedOfferSdp && remoteDescriptionSet) return
+        val rawOffer = SessionDescription(SessionDescription.Type.OFFER, rawOfferSdp)
         val tunedOffer = SessionDescription(SessionDescription.Type.OFFER, tuneOpusSdp(rawOfferSdp))
-        pc.setRemoteDescription(object : SdpObserver {
-            override fun onSetSuccess() {
-                webrtcExecutor.execute {
-                    if (isEnding.get()) return@execute
-                    synchronized(pendingOfferLock) {
-                        remoteDescriptionSet = true
-                        drainQueuedRemoteCandidatesLocked(pc)
-                    }
-                    val ansConstraints = MediaConstraints().apply {
-                        mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
-                        mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", if (isVideoEnabled) "true" else "false"))
-                    }
-                    pc.createAnswer(object : SdpObserver {
-                        override fun onCreateSuccess(ans: SessionDescription?) {
-                            if (ans == null || isEnding.get()) return
-                            val tunedAns = SessionDescription(ans.type, tuneOpusSdp(ans.description))
-                            webrtcExecutor.execute {
-                                if (isEnding.get()) return@execute
-                                pc.setLocalDescription(object : SdpObserver {
-                                    override fun onSetSuccess() {
-                                        if (isEnding.get()) return
-                                        val ansJson = JSONObject().apply {
-                                            put("action", "CALL_ANSWER")
-                                            put("callId", callId)
-                                            put("convKey", convKey)
-                                            put("video", isVideoEnabled)
-                                            put("sdp", tunedAns.description)
-                                            put("ts", System.currentTimeMillis())
-                                        }.toString()
-                                        cleanupScope.launch {
-                                            svc.sendCallSignalAllTransports(convKey, ansJson)
-                                        }
-                                        FirebaseSyncManager.publishFirestoreCallAnswer(
-                                            context = this@CallActivity,
-                                            callId = callId,
-                                            isVideo = isVideoEnabled,
-                                            answerSdp = tunedAns.description
-                                        )
-                                        runOnUiThread { activateWebRtcAudioPath() }
-                                    }
 
-                                    override fun onSetFailure(err: String?) {
-                                        Log.w(TAG, "setLocalDescription answer failed: $err")
-                                    }
+        fun applyOfferSdp(chosenOffer: SessionDescription, allowRawFallback: Boolean) {
+            pc.setRemoteDescription(object : SdpObserver {
+                override fun onSetSuccess() {
+                    lastAppliedOfferSdp = rawOfferSdp
+                    offerPollJob?.cancel()
+                    svc.clearPendingOfferSignal(callId)
+                    webrtcExecutor.execute {
+                        if (isEnding.get()) return@execute
+                        synchronized(pendingOfferLock) {
+                            remoteDescriptionSet = true
+                            drainQueuedRemoteCandidatesLocked(pc)
+                        }
+                        val ansConstraints = MediaConstraints().apply {
+                            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
+                            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", if (isVideoEnabled) "true" else "false"))
+                        }
+                        pc.createAnswer(object : SdpObserver {
+                            override fun onCreateSuccess(ans: SessionDescription?) {
+                                if (ans == null || isEnding.get()) return
+                                val rawAns = ans
+                                val tunedAns = SessionDescription(ans.type, tuneOpusSdp(ans.description))
 
-                                    override fun onCreateSuccess(p0: SessionDescription?) {}
-                                    override fun onCreateFailure(p0: String?) {}
-                                }, tunedAns)
+                                fun applyLocalAnswer(chosenAns: SessionDescription, allowAnsRawFallback: Boolean) {
+                                    webrtcExecutor.execute {
+                                        if (isEnding.get()) return@execute
+                                        pc.setLocalDescription(object : SdpObserver {
+                                            override fun onSetSuccess() {
+                                                if (isEnding.get()) return
+                                                if (!callConnected && !iceDiagLabel.startsWith("ICE: Connected")) {
+                                                    iceDiagLabel = "ICE: Answer Sent"
+                                                    runOnUiThread { updateRouteDiagnostic() }
+                                                }
+                                                val ansJson = JSONObject().apply {
+                                                    put("action", "CALL_ANSWER")
+                                                    put("callId", callId)
+                                                    put("convKey", convKey)
+                                                    put("video", isVideoEnabled)
+                                                    put("sdp", chosenAns.description)
+                                                    put("ts", System.currentTimeMillis())
+                                                }.toString()
+                                                cleanupScope.launch {
+                                                    svc.sendCallSignalAllTransports(convKey, ansJson)
+                                                }
+                                                FirebaseSyncManager.publishFirestoreCallAnswer(
+                                                    context = this@CallActivity,
+                                                    callId = callId,
+                                                    isVideo = isVideoEnabled,
+                                                    answerSdp = chosenAns.description
+                                                )
+                                                runOnUiThread { activateWebRtcAudioPath() }
+                                            }
+
+                                            override fun onSetFailure(err: String?) {
+                                                Log.w(TAG, "setLocalDescription answer failed: $err")
+                                                if (allowAnsRawFallback && chosenAns.description != rawAns.description && !isEnding.get()) {
+                                                    applyLocalAnswer(rawAns, false)
+                                                }
+                                            }
+
+                                            override fun onCreateSuccess(p0: SessionDescription?) {}
+                                            override fun onCreateFailure(p0: String?) {}
+                                        }, chosenAns)
+                                    }
+                                }
+
+                                applyLocalAnswer(tunedAns, true)
                             }
-                        }
 
-                        override fun onCreateFailure(err: String?) {
-                            Log.w(TAG, "createAnswer failed: $err")
-                        }
+                            override fun onCreateFailure(err: String?) {
+                                Log.w(TAG, "createAnswer failed: $err")
+                            }
 
-                        override fun onSetSuccess() {}
-                        override fun onSetFailure(p0: String?) {}
-                    }, ansConstraints)
+                            override fun onSetSuccess() {}
+                            override fun onSetFailure(p0: String?) {}
+                        }, ansConstraints)
+                    }
                 }
-            }
 
-            override fun onSetFailure(err: String?) {
-                Log.w(TAG, "setRemoteDescription offer failed: $err")
-            }
+                override fun onSetFailure(err: String?) {
+                    Log.w(TAG, "setRemoteDescription offer failed: $err")
+                    if (allowRawFallback && chosenOffer.description != rawOffer.description && !isEnding.get()) {
+                        webrtcExecutor.execute {
+                            if (!isEnding.get()) applyOfferSdp(rawOffer, false)
+                        }
+                    }
+                }
 
-            override fun onCreateSuccess(p0: SessionDescription?) {}
-            override fun onCreateFailure(p0: String?) {}
-        }, tunedOffer)
+                override fun onCreateSuccess(p0: SessionDescription?) {}
+                override fun onCreateFailure(p0: String?) {}
+            }, chosenOffer)
+        }
+
+        applyOfferSdp(tunedOffer, true)
     }
 
     private fun applyRemoteAnswer(rawAnswerSdp: String) {
         if (rawAnswerSdp.isBlank() || isEnding.get()) return
         webrtcExecutor.execute {
             if (isEnding.get()) return@execute
+            if (rawAnswerSdp == lastAppliedAnswerSdp && remoteDescriptionSet) return@execute
             val pc = peerConnection
             if (pc == null || !localOfferCreated.get()) {
                 pendingRemoteAnswerSdp = rawAnswerSdp
@@ -1052,26 +1165,39 @@ class CallActivity : AppCompatActivity() {
                 }
                 return@execute
             }
+            val rawAns = SessionDescription(SessionDescription.Type.ANSWER, rawAnswerSdp)
             val tunedAnswer = SessionDescription(SessionDescription.Type.ANSWER, tuneOpusSdp(rawAnswerSdp))
-            pc.setRemoteDescription(object : SdpObserver {
-                override fun onSetSuccess() {
-                    webrtcExecutor.execute {
-                        if (isEnding.get()) return@execute
-                        synchronized(pendingOfferLock) {
-                            remoteDescriptionSet = true
-                            drainQueuedRemoteCandidatesLocked(pc)
+
+            fun applyAnswerSdp(chosenAns: SessionDescription, allowRawFallback: Boolean) {
+                pc.setRemoteDescription(object : SdpObserver {
+                    override fun onSetSuccess() {
+                        lastAppliedAnswerSdp = rawAnswerSdp
+                        answerPollJob?.cancel()
+                        webrtcExecutor.execute {
+                            if (isEnding.get()) return@execute
+                            synchronized(pendingOfferLock) {
+                                remoteDescriptionSet = true
+                                drainQueuedRemoteCandidatesLocked(pc)
+                            }
+                            runOnUiThread { activateWebRtcAudioPath() }
                         }
-                        runOnUiThread { activateWebRtcAudioPath() }
                     }
-                }
 
-                override fun onSetFailure(err: String?) {
-                    Log.w(TAG, "setRemoteDescription answer failed: $err")
-                }
+                    override fun onSetFailure(err: String?) {
+                        Log.w(TAG, "setRemoteDescription answer failed: $err")
+                        if (allowRawFallback && chosenAns.description != rawAns.description && !isEnding.get()) {
+                            webrtcExecutor.execute {
+                                if (!isEnding.get()) applyAnswerSdp(rawAns, false)
+                            }
+                        }
+                    }
 
-                override fun onCreateSuccess(p0: SessionDescription?) {}
-                override fun onCreateFailure(p0: String?) {}
-            }, tunedAnswer)
+                    override fun onCreateSuccess(p0: SessionDescription?) {}
+                    override fun onCreateFailure(p0: String?) {}
+                }, chosenAns)
+            }
+
+            applyAnswerSdp(tunedAnswer, true)
         }
     }
 
@@ -1173,7 +1299,7 @@ class CallActivity : AppCompatActivity() {
         val pt = opusPt ?: return sdp
         val targetFmtpPrefix = "a=fmtp:$pt "
         val desiredParams =
-            "minptime=10;ptime=10;maxptime=20;useinbandfec=1;usedtx=0;stereo=0;maxaveragebitrate=32000"
+            "minptime=10;useinbandfec=1;usedtx=0;stereo=0;maxaveragebitrate=32000"
 
         var replaced = false
         var rtpmapIndex = -1
@@ -1264,18 +1390,95 @@ class CallActivity : AppCompatActivity() {
         }
     }
 
+    private fun startOfferRecoveryPoll(svc: RelayService) {
+        offerPollJob?.cancel()
+        offerPollJob = lifecycleScope.launch {
+            val reqJson = JSONObject().apply {
+                put("action", "CALL_OFFER_REQ")
+                put("callId", callId)
+                put("convKey", convKey)
+                put("ts", System.currentTimeMillis())
+            }.toString()
+            repeat(18) {
+                if (remoteDescriptionSet || isEnding.get()) return@launch
+                if (it == 0 || it % 2 == 1) {
+                    cleanupScope.launch { svc.sendCallSignalAllTransports(convKey, reqJson) }
+                }
+                val doc = FirebaseSyncManager.fetchFirestoreCallDoc(this@CallActivity, callId)
+                if (doc != null) {
+                    if (doc.status.equals("ended", true) || doc.status.equals("rejected", true)) {
+                        endCall(sendRemoteSignal = false, toast = "Call ended")
+                        return@launch
+                    }
+                    if (doc.offerSdp.isNotBlank()) {
+                        intentOfferSdp = doc.offerSdp
+                        FirebaseSyncManager.fetchFirestoreIceCandidates(this@CallActivity, callId, isCaller = false)
+                            .forEach { (mid, idx, cand) ->
+                                addOrQueueRemoteIceCandidate(IceCandidate(mid, idx, cand))
+                            }
+                        applyRemoteOfferAndSendAnswer(svc, doc.offerSdp)
+                        return@launch
+                    }
+                }
+                delay(900L)
+            }
+        }
+    }
+
     private fun startOutgoingOfferRetryLoop(svc: RelayService) {
         offerRetryJob?.cancel()
         offerRetryJob = lifecycleScope.launch {
-            repeat(6) {
+            repeat(14) { step ->
                 delay(1200L)
-                if (remoteRingingAcked || callConnected || isEnding.get()) return@launch
+                if (remoteAnswered.get() || remoteDescriptionSet || callConnected || isEnding.get()) return@launch
                 val cached = localOfferJsonCached
                 if (!cached.isNullOrBlank()) {
-                    Log.d(TAG, "RETRY_OFFER callId=$callId conv=$convKey")
+                    Log.d(TAG, "RETRY_OFFER step=$step callId=$callId conv=$convKey")
                     svc.sendCallSignalAllTransports(convKey, cached)
                 }
+                // Direct server poll fallback ensures cellular NAT / delayed snapshot still catches Answer + ICE
+                val doc = FirebaseSyncManager.fetchFirestoreCallDoc(this@CallActivity, callId)
+                if (doc != null) {
+                    if (doc.status.equals("rejected", true) || doc.status.equals("ended", true)) {
+                        endCall(sendRemoteSignal = false, toast = "Call ended")
+                        return@launch
+                    }
+                    if (doc.status.equals("accepted", true)) {
+                        remoteRingingAcked = true
+                        runOnUiThread {
+                            if (!callConnected) setCallStatusText("Connecting…")
+                            activateWebRtcAudioPath()
+                        }
+                    }
+                    if (doc.answerSdp.isNotBlank()) {
+                        remoteAnswered.set(true)
+                        FirebaseSyncManager.fetchFirestoreIceCandidates(this@CallActivity, callId, isCaller = true)
+                            .forEach { (mid, idx, cand) ->
+                                addOrQueueRemoteIceCandidate(IceCandidate(mid, idx, cand))
+                            }
+                        applyRemoteAnswer(doc.answerSdp)
+                        return@launch
+                    }
+                }
             }
+        }
+    }
+
+    override fun onNewIntent(newIntent: Intent) {
+        super.onNewIntent(newIntent)
+        setIntent(newIntent)
+        val incomingOffer = newIntent.getStringExtra(EXTRA_OFFER_SDP).orEmpty()
+        if (incomingOffer.isNotBlank()) {
+            intentOfferSdp = incomingOffer
+            val svc = relayService
+            if (svc != null && webrtcStarted.get() && peerConnection != null && !remoteDescriptionSet) {
+                applyRemoteOfferAndSendAnswer(svc, incomingOffer)
+            }
+        }
+        val wantsAutoAnswer = newIntent.getBooleanExtra(EXTRA_AUTO_ANSWER, false)
+        val newCid = newIntent.getStringExtra(EXTRA_CALL_ID).orEmpty()
+        if (wantsAutoAnswer && isIncoming && !hasAnswered && (newCid.isBlank() || newCid == callId)) {
+            answerIncomingCall()
         }
     }
 
@@ -1290,10 +1493,13 @@ class CallActivity : AppCompatActivity() {
         peerId = intent.getStringExtra(EXTRA_PEER_ID).orEmpty()
         val rawConv = intent.getStringExtra(EXTRA_CONV_KEY).orEmpty()
         convKey = rawConv.ifBlank { store.resolveConversationKey(peerId) }
-        callId = intent.getStringExtra(EXTRA_CALL_ID).orEmpty().ifBlank { UUID.randomUUID().toString() }
+        callId = intent.getStringExtra(EXTRA_CALL_ID).orEmpty().ifBlank {
+            "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}"
+        }
         peerName = intent.getStringExtra(EXTRA_PEER_NAME).orEmpty().ifBlank { peerId.take(8) }
         peerAvatarPath = intent.getStringExtra(EXTRA_PEER_AVATAR_PATH).orEmpty()
             .ifBlank { (store.getPeerByAnyId(convKey) ?: store.getPeerByAnyId(peerId))?.avatarPath.orEmpty() }
+        intentOfferSdp = intent.getStringExtra(EXTRA_OFFER_SDP).orEmpty()
         isVideoEnabled = intent.getBooleanExtra(EXTRA_IS_VIDEO, false)
         isIncoming = intent.getBooleanExtra(EXTRA_IS_INCOMING, false)
         autoAnswer = intent.getBooleanExtra(EXTRA_AUTO_ANSWER, false)
@@ -1579,6 +1785,8 @@ class CallActivity : AppCompatActivity() {
 
     private fun releaseAllMediaAndUi() {
         offerRetryJob?.cancel()
+        offerPollJob?.cancel()
+        answerPollJob?.cancel()
         pingHeartbeatJob?.cancel()
         timeoutJob?.cancel()
         timerJob?.cancel()
@@ -1587,6 +1795,8 @@ class CallActivity : AppCompatActivity() {
         callEventsJob?.cancel()
         networkEventsJob?.cancel()
         offerRetryJob = null
+        offerPollJob = null
+        answerPollJob = null
         pingHeartbeatJob = null
         timeoutJob = null
         timerJob = null
@@ -1594,8 +1804,8 @@ class CallActivity : AppCompatActivity() {
         iceDisconnectedJob = null
         callEventsJob = null
         networkEventsJob = null
-        firestoreCallRegs.forEach { runCatching { it.remove() } }
-        firestoreCallRegs = emptyList()
+        firestoreCallSub?.cancel()
+        firestoreCallSub = null
 
         mediaEngine.stopRingbackTone()
         mediaEngine.endCall()
@@ -2016,8 +2226,9 @@ class CallActivity : AppCompatActivity() {
         const val EXTRA_IS_INCOMING = "is_incoming"
         const val EXTRA_AUTO_ANSWER = "auto_answer"
         const val EXTRA_FROM_NOTIFICATION = "from_notification"
-        private const val NO_RESPONSE_TIMEOUT_MS = 24_000L
-        private const val CALL_TIMEOUT_MS = 40_000L
+        const val EXTRA_OFFER_SDP = "offer_sdp"
+        private const val NO_RESPONSE_TIMEOUT_MS = 45_000L
+        private const val CALL_TIMEOUT_MS = 60_000L
         private const val PING_HEARTBEAT_INTERVAL_MS = 4_000L
         private const val ICE_RECOVERY_SILENCE_MS = 14_000L
         private const val ACTIVE_SILENCE_TIMEOUT_MS = 30_000L
@@ -2028,9 +2239,10 @@ class CallActivity : AppCompatActivity() {
             peerName: String,
             isVideo: Boolean,
             isIncoming: Boolean,
-            callId: String = UUID.randomUUID().toString(),
+            callId: String = "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}",
             autoAnswer: Boolean = false,
-            avatarPath: String = ""
+            avatarPath: String = "",
+            offerSdp: String = ""
         ) {
             val store = AppStore.getInstance(context)
             val convKey = store.resolveConversationKey(peerId)
@@ -2046,6 +2258,7 @@ class CallActivity : AppCompatActivity() {
                 putExtra(EXTRA_IS_VIDEO, isVideo)
                 putExtra(EXTRA_IS_INCOMING, isIncoming)
                 putExtra(EXTRA_AUTO_ANSWER, autoAnswer)
+                if (offerSdp.isNotBlank()) putExtra(EXTRA_OFFER_SDP, offerSdp)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             }
             context.startActivity(intent)

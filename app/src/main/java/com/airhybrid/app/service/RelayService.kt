@@ -418,6 +418,7 @@ class RelayService : Service() {
                 val convKey = intent.getStringExtra(CallActivity.EXTRA_CONV_KEY).orEmpty()
                 val callId = intent.getStringExtra(CallActivity.EXTRA_CALL_ID).orEmpty()
                 val peerName = intent.getStringExtra(CallActivity.EXTRA_PEER_NAME).orEmpty()
+                val offerSdp = intent.getStringExtra(CallActivity.EXTRA_OFFER_SDP).orEmpty()
                 val isVideo = intent.getBooleanExtra(CallActivity.EXTRA_IS_VIDEO, false)
                 stopIncomingCallAlert()
                 val target = convKey.ifBlank { peerId }
@@ -432,7 +433,8 @@ class RelayService : Service() {
                         isVideo = isVideo,
                         isIncoming = true,
                         callId = callId,
-                        autoAnswer = true
+                        autoAnswer = true,
+                        offerSdp = offerSdp
                     )
                 }
             }
@@ -673,7 +675,79 @@ class RelayService : Service() {
                         openChatInstead = false
                     )
                 }
+            },
+            onIncomingCloudCall = { callId, callerKey, callerName, isVideo, offerSdp ->
+                handleIncomingCloudCallNotification(
+                    callId = callId,
+                    callerKey = callerKey,
+                    callerName = callerName,
+                    isVideo = isVideo,
+                    offerSdp = offerSdp
+                )
             }
+        )
+    }
+
+    fun handleIncomingCloudCallNotification(
+        callId: String,
+        callerKey: String,
+        callerName: String,
+        isVideo: Boolean,
+        offerSdp: String = ""
+    ) {
+        if (!store.isSignedIn || store.isAccountRestricted()) return
+        val convKey = store.resolveConversationKey(callerKey).ifBlank { callerKey.trim().lowercase() }
+        if (convKey.isBlank() || store.isBlocked(convKey) || wasCallEnded(callId)) return
+
+        if (offerSdp.isNotBlank() && callId.isNotBlank()) {
+            val offerJson = org.json.JSONObject().apply {
+                put("action", "CALL_OFFER")
+                put("callId", callId)
+                put("convKey", convKey)
+                put("video", isVideo)
+                put("sdp", offerSdp)
+                put("ts", System.currentTimeMillis())
+            }.toString()
+            pendingOfferSignalsByCallId[callId] = offerJson
+            _callSignals.tryEmit(convKey to offerJson)
+        }
+
+        val dedupKey = callId.ifBlank { "cloud:$convKey" }
+        val now = System.currentTimeMillis()
+        val prevTs = seenCallOfferIds.putIfAbsent(dedupKey, now)
+        if (prevTs != null && now - prevTs < 45_000L) {
+            return
+        }
+
+        runCatching { relayWakeLock?.acquire(15_000L) }
+        val latestPeer = store.getPeerByAnyId(convKey)
+        val displayTitle = latestPeer?.displayTitle()?.ifBlank { callerName } ?: callerName.ifBlank { convKey }
+        val wireId = latestPeer?.id?.ifBlank { convKey } ?: convKey
+
+        store.addCallLog(
+            com.airhybrid.app.core.CallLogEntry(
+                id = java.util.UUID.randomUUID().toString(),
+                peerId = convKey,
+                peerName = displayTitle,
+                isVideo = isVideo,
+                isOutgoing = false,
+                routeMode = RouteMode.ONLINE
+            )
+        )
+        store.recordCallActivityTimestamp(convKey, isVideo = isVideo, isOutgoing = false)
+
+        serviceScope.launch {
+            sendCallControlAllTransports(convKey, "CALL_RINGING", isVideo, callId)
+        }
+
+        showIncomingCallFullScreenNotification(
+            wirePeerId = wireId,
+            convKey = convKey,
+            peerName = displayTitle,
+            isVideo = isVideo,
+            callId = callId,
+            avatarPath = latestPeer?.avatarPath.orEmpty(),
+            offerSdp = offerSdp
         )
     }
 
@@ -1539,6 +1613,13 @@ class RelayService : Service() {
 
     fun consumePendingOfferSignal(callId: String): String? =
         if (callId.isBlank()) null else pendingOfferSignalsByCallId.remove(callId)
+
+    fun peekPendingOfferSignal(callId: String): String? =
+        if (callId.isBlank()) null else pendingOfferSignalsByCallId[callId]
+
+    fun clearPendingOfferSignal(callId: String) {
+        if (callId.isNotBlank()) pendingOfferSignalsByCallId.remove(callId)
+    }
 
     fun consumePendingAnswerSignal(callId: String): String? =
         if (callId.isBlank()) null else pendingAnswerSignalsByCallId.remove(callId)
@@ -2425,14 +2506,15 @@ class RelayService : Service() {
                 Log.d(TAG_CALL, "SIGNAL_IN action=$action peer=$convKey callId=$callId route=$route")
 
                 when (action) {
-                    "invite", "CALL_OFFER" -> {
-                        if (store.isAccountRestricted()) return
+                    "invite", "CALL_INVITE", "CALL_OFFER" -> {
+                        if (store.isAccountRestricted() || wasCallEnded(callId)) return
                         val pubIp = obj?.optString("publicIp").orEmpty()
                         val pubPort = obj?.optInt("publicPort", 0) ?: 0
                         if (pubIp.isNotBlank() && pubPort > 0) {
                             _callEvents.tryEmit(CallEvent.P2pEndpoint(convKey, callId, pubIp, pubPort))
                         }
-                        val hasSdp = obj?.optString("sdp")?.isNotEmpty() == true
+                        val offerSdp = obj?.optString("sdp").orEmpty()
+                        val hasSdp = offerSdp.isNotEmpty()
                         val isRestart = obj?.optBoolean("iceRestart", false) == true
                         if (hasSdp && callId.isNotBlank()) {
                             pendingOfferSignalsByCallId[callId] = json
@@ -2476,7 +2558,8 @@ class RelayService : Service() {
                             peerName = latestPeer.displayTitle(),
                             isVideo = isVideo,
                             callId = callId,
-                            avatarPath = latestPeer.avatarPath
+                            avatarPath = latestPeer.avatarPath,
+                            offerSdp = offerSdp
                         )
                     }
                     "ICE_CANDIDATE", "CALL_ICE_CANDIDATE" -> {
@@ -2842,7 +2925,8 @@ class RelayService : Service() {
         peerName: String,
         isVideo: Boolean,
         callId: String = "",
-        avatarPath: String = ""
+        avatarPath: String = "",
+        offerSdp: String = ""
     ) {
         stopIncomingCallAlert()
         val callIntent = Intent(this, CallActivity::class.java).apply {
@@ -2855,6 +2939,7 @@ class RelayService : Service() {
             putExtra(CallActivity.EXTRA_IS_INCOMING, true)
             putExtra(CallActivity.EXTRA_AUTO_ANSWER, false)
             putExtra(CallActivity.EXTRA_FROM_NOTIFICATION, true)
+            if (offerSdp.isNotBlank()) putExtra(CallActivity.EXTRA_OFFER_SDP, offerSdp)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
         val fullScreenPi = PendingIntent.getActivity(
@@ -2874,6 +2959,7 @@ class RelayService : Service() {
                 putExtra(CallActivity.EXTRA_PEER_NAME, peerName)
                 putExtra(CallActivity.EXTRA_PEER_AVATAR_PATH, avatarPath)
                 putExtra(CallActivity.EXTRA_IS_VIDEO, isVideo)
+                if (offerSdp.isNotBlank()) putExtra(CallActivity.EXTRA_OFFER_SDP, offerSdp)
             },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
@@ -2900,6 +2986,7 @@ class RelayService : Service() {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setAutoCancel(true)
+            .setTimeoutAfter(60_000L)
             .setContentIntent(fullScreenPi)
             .addAction(R.drawable.ic_call_end, "Decline", declinePi)
             .addAction(R.drawable.ic_call, "Answer", acceptPi)
@@ -2908,10 +2995,10 @@ class RelayService : Service() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
         runCatching { nm?.notify(NOTIF_ID_INCOMING_CALL, builder.build()) }
 
-        // Start default ringtone + vibration until answered, declined, or 45s timeout
+        // Start default ringtone + vibration until answered, declined, or 60s timeout
         startIncomingCallAlert()
         incomingRingTimeoutJob = serviceScope.launch {
-            delay(45_000L)
+            delay(60_000L)
             stopIncomingCallAlert()
         }
 
@@ -3067,7 +3154,7 @@ class RelayService : Service() {
         private const val TAG_CALL = "AMAirSmsCall"
         private const val CHANNEL_RELAY = "airhybrid_relay"
         private const val CHANNEL_MESSAGES = "airhybrid_messages"
-        private const val CHANNEL_CALLS = "airhybrid_calls"
+        private const val CHANNEL_CALLS = "airhybrid_calls_v2"
         private const val CHANNEL_REQUESTS = "airhybrid_requests"
         private const val CHANNEL_SOS = "airhybrid_sos"
         private const val NOTIF_ID_RELAY = 1001

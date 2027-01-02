@@ -1,14 +1,18 @@
 # AM Air sms — Global Messaging, Community & WebRTC Calling 🚀
 
-[![Latest Release](https://img.shields.io/badge/Latest%20Release-v4.9.0-25D366?style=for-the-badge)](https://github.com/mamavagne082-wq/air-sms/releases/latest)
+[![Latest Release](https://img.shields.io/badge/Latest%20Release-v4.10.0-25D366?style=for-the-badge)](https://github.com/mamavagne082-wq/air-sms/releases/latest)
 [![Platform](https://img.shields.io/badge/Android-7.0%2B%20(API%2024%E2%80%9334)-1877F2?style=for-the-badge)](https://github.com/mamavagne082-wq/air-sms/releases/latest)
 
 **AM Air sms** একটি WhatsApp / Messenger / Telegram / Discord-হাইব্রিড প্রাইভেসি-ফার্স্ট মেসেজিং, কমিউনিটি ও কলিং অ্যাপ। এটি **Firebase (Firestore + Auth + FCM) + MQTT-over-WSS + Cloudflare Realtime TURN** এবং Bluetooth-মুক্ত **Wi-Fi Direct / NSD MeshRelayManager (Offline-to-Online Bridge)**-এর মাধ্যমে **Android 7.0 থেকে 15** পর্যন্ত সব ফোনে দ্রুত কাজ করে।
 
 ---
 
-## ✨ মূল ফিচারসমূহ (`v4.9.0`)
+## ✨ মূল ফিচারসমূহ (`v4.10.0`)
 
+- **Wi-Fi <-> Mobile Data ও Mobile Data <-> Mobile Data ইনস্ট্যান্ট কলিং (`v4.10.0`):**
+  - উভয় ফোনে `ICE: Starting`-এ আটকে থাকা বন্ধ করতে Firestore `calls/{callId}` লিসেনার শুরু করার আগে Firebase Auth সেশন নিশ্চিত করা হয়েছে, এবং সরাসরি `Source.SERVER` Offer/Answer/ICE রিকভারি পোলিং + স্ট্যান্ডার্ড Opus SDP (স্বয়ংক্রিয় raw fallback সহ) যুক্ত করা হয়েছে।
+  - `CloudflareTurnProvider`-এ STUN ও `turn.cloudflare.com:443/80/5349/3478` TURN/TURNS রুট আলাদাভাবে কনফিগার করায় Robi/Banglalink/GP মোবাইল ডাটা CGNAT-এর ভেতর দিয়েও কানেক্ট হয়।
+  - কল দেওয়ার সাথে সাথে তাৎক্ষণিক `CALL_INVITE` ও সরাসরি Firestore ইনকামিং কল লিসেনার + `airhybrid_calls_v2` হাই-প্রায়োরিটি ফুল-স্ক্রিন ওয়েকআপ নোটিফিকেশনের মাধ্যমে WhatsApp/Messenger-এর মতো `< ১ সেকেন্ডে` রিং শুরু হয় ও ৬০ সেকেন্ড পর্যন্ত স্থায়ী থাকে।
 - **WhatsApp/Messenger-এর মতো স্থির Chat List অর্ডারিং (`v4.9.0`):**
   - চ্যাট লিস্ট এখন কেবল প্রকৃত `lastMessageTime` (নতুন মেসেজ বা কল লগ) ও `isPinned` অনুসারে সাজানো হয় — কোনো ইউজার অনলাইন এলে, `lastSeen` বদলালে বা প্রোফাইল/রিড রিসিপ্ট আপডেট হলে চ্যাট একা একা আর উপরে-নিচে লাফাবে না।
   - Firestore `FieldValue.serverTimestamp()` + ক্লক-স্কিউ ক্ল্যাম্পিং এবং `DiffUtil` পার্শিয়াল পে-লোড আপডেটের ফলে অনলাইন ডট/টিক বদলালেও কোনো ফ্লিকার বা পজিশন জাম্প হবে না। দীর্ঘক্ষণ চেপে ধরে `Pin chat` / `Unpin chat` করা যাবে।
@@ -23,9 +27,9 @@
 
 ---
 
-## 📥 Download Dual ABI APKs (`v4.9.0`)
+## 📥 Download Dual ABI APKs (`v4.10.0`)
 
-👉 **[ডাউনলোড করুন: AM Air sms Latest Release (v4.9.0)](https://github.com/mamavagne082-wq/air-sms/releases/latest)**
+👉 **[ডাউনলোড করুন: AM Air sms Latest Release (v4.10.0)](https://github.com/mamavagne082-wq/air-sms/releases/latest)**
 
 - **নতুন 64-bit ফোন (Android 10–15):** [`app-arm64-v8a-release.apk`](https://github.com/mamavagne082-wq/air-sms/releases/latest/download/app-arm64-v8a-release.apk)
 - **পুরোনো 32-bit ফোন (Android 7/8/9):** [`app-armeabi-v7a-release.apk`](https://github.com/mamavagne082-wq/air-sms/releases/latest/download/app-armeabi-v7a-release.apk)

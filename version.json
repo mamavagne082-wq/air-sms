@@ -1,8 +1,8 @@
 {
-  "versionCode": 490,
-  "versionName": "4.9.0",
-  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.9.0/app-arm64-v8a-release.apk",
-  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.9.0/app-armeabi-v7a-release.apk",
-  "changelog": "Stable WhatsApp/Messenger Chat List Ordering (v4.9.0): Fixed random chat list jumping/reordering by removing lastSeen from chat sorting and sorting strictly by isPinned -> lastMessageTimestamp (0L inactive chats anchored cleanly at bottom) -> canonical deterministic tie-breaker; normalized incoming message timestamps using Firestore FieldValue.serverTimestamp() and future-clock clamping; added Pin/Unpin chat option and partial-payload DiffUtil updates so online dot changes never cause scroll jumps or row flicker.",
+  "versionCode": 500,
+  "versionName": "4.10.0",
+  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.10.0/app-arm64-v8a-release.apk",
+  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.10.0/app-armeabi-v7a-release.apk",
+  "changelog": "Instant Cross-Network Calling & ICE Fix (v4.10.0): Fixed Wi-Fi <-> Mobile Data and Mobile Data <-> Mobile Data calls getting stuck on ICE: Starting by awaiting Firebase Auth before Firestore signaling listeners, adding Source.SERVER Offer/Answer/ICE recovery polling, separating STUN and port 443/80 TLS/TCP TURN servers in CloudflareTurnProvider, wiring live onIceGatheringChange states, raw-SDP fallback on SDP munging failure, and singleTop onNewIntent handling; added immediate CALL_INVITE + direct Firestore incoming-call listener + airhybrid_calls_v2 high-priority full-screen wakeup channel so incoming calls ring instantly in <1s without disappearing.",
   "apkSizeBytes": 15642227
 }

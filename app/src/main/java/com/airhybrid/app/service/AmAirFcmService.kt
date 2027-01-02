@@ -9,6 +9,7 @@ import android.content.Intent
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.os.Build
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.airhybrid.app.CallActivity
 import com.airhybrid.app.MainActivity
@@ -53,44 +54,102 @@ class AmAirFcmService : FirebaseMessagingService() {
         val store = AppStore.getInstance(applicationContext)
         if (!store.isSignedIn) return
 
-        val runningSvc = RelayService.activeInstance
-        val packetJson = remoteMessage.data["packet"].orEmpty()
-
-        if (runningSvc != null) {
-            if (packetJson.isNotBlank()) {
-                HybridPacket.fromJson(packetJson)?.let { pkt ->
-                    runningSvc.onCloudMailboxPacket(pkt)
-                }
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val wakeLock = runCatching {
+            pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AMAirSms::FcmWake")?.apply {
+                setReferenceCounted(false)
+                acquire(15_000L)
             }
-            runningSvc.onlineTransport.triggerReconnect()
-            runBlocking {
-                runCatching {
-                    FirebaseSyncManager.pullCloudMailboxNow(applicationContext, store) { pkt, isDirect ->
-                        runningSvc.onCloudMailboxPacket(pkt, isDirect)
+        }.getOrNull()
+
+        try {
+            val runningSvc = RelayService.activeInstance
+            val packetJson = remoteMessage.data["packet"].orEmpty()
+            val pushType = remoteMessage.data["type"].orEmpty().uppercase()
+
+            if (pushType == "INCOMING_CALL" || pushType == "CALL_OFFER") {
+                val callId = remoteMessage.data["callId"].orEmpty()
+                val callerKey = store.resolveConversationKey(
+                    remoteMessage.data["callerKey"].orEmpty()
+                        .ifBlank { remoteMessage.data["senderId"].orEmpty() }
+                )
+                val callerName = remoteMessage.data["callerName"].orEmpty().ifBlank { callerKey }
+                val isVideo = remoteMessage.data["video"].equals("true", ignoreCase = true)
+                var offerSdp = remoteMessage.data["offerSdp"].orEmpty()
+                if (offerSdp.isBlank() && callId.isNotBlank()) {
+                    val snap = runBlocking {
+                        runCatching { FirebaseSyncManager.fetchFirestoreCallDoc(applicationContext, callId) }.getOrNull()
+                    }
+                    if (snap != null) {
+                        if (snap.status.equals("ended", true) || snap.status.equals("rejected", true)) {
+                            return
+                        }
+                        offerSdp = snap.offerSdp
+                    }
+                }
+                if (callerKey.isNotBlank() && !store.isBlocked(callerKey)) {
+                    if (runningSvc != null) {
+                        runningSvc.handleIncomingCloudCallNotification(
+                            callId = callId,
+                            callerKey = callerKey,
+                            callerName = callerName,
+                            isVideo = isVideo,
+                            offerSdp = offerSdp
+                        )
+                    } else {
+                        ensureWakeupNotificationChannels()
+                        val known = store.getPeerByAnyId(callerKey)
+                        notifyIncomingCall(
+                            wirePeerId = known?.id ?: callerKey,
+                            convKey = callerKey,
+                            peerName = known?.displayTitle() ?: callerName,
+                            isVideo = isVideo,
+                            callId = callId,
+                            avatarPath = known?.avatarPath.orEmpty(),
+                            offerSdp = offerSdp
+                        )
                     }
                 }
             }
-            return
-        }
 
-        // App process was asleep with sticky notification OFF: process packet + Firestore mailbox directly
-        val dtn = DtnRelayBuffer(applicationContext)
-        if (packetJson.isNotBlank()) {
-            HybridPacket.fromJson(packetJson)?.let { pkt ->
-                processWakeupPacketOfflineService(store, dtn, pkt)
+            if (runningSvc != null) {
+                if (packetJson.isNotBlank()) {
+                    HybridPacket.fromJson(packetJson)?.let { pkt ->
+                        runningSvc.onCloudMailboxPacket(pkt)
+                    }
+                }
+                runningSvc.onlineTransport.triggerReconnect()
+                runBlocking {
+                    runCatching {
+                        FirebaseSyncManager.pullCloudMailboxNow(applicationContext, store) { pkt, isDirect ->
+                            runningSvc.onCloudMailboxPacket(pkt, isDirect)
+                        }
+                    }
+                }
+                return
             }
-        }
-        runBlocking {
-            runCatching {
-                FirebaseSyncManager.pullCloudMailboxNow(applicationContext, store) { pkt, _ ->
+
+            // App process was asleep with sticky notification OFF: process packet + Firestore mailbox directly
+            val dtn = DtnRelayBuffer(applicationContext)
+            if (packetJson.isNotBlank()) {
+                HybridPacket.fromJson(packetJson)?.let { pkt ->
                     processWakeupPacketOfflineService(store, dtn, pkt)
                 }
             }
-        }
+            runBlocking {
+                runCatching {
+                    FirebaseSyncManager.pullCloudMailboxNow(applicationContext, store) { pkt, _ ->
+                        processWakeupPacketOfflineService(store, dtn, pkt)
+                    }
+                }
+            }
 
-        // If user opted in to sticky background service, wake RelayService
-        if (store.stickyBackgroundEnabled) {
-            RelayService.start(applicationContext)
+            // If user opted in to sticky background service, wake RelayService
+            if (store.stickyBackgroundEnabled) {
+                RelayService.start(applicationContext)
+            }
+        } finally {
+            runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
         }
     }
 
@@ -300,10 +359,32 @@ class AmAirFcmService : FirebaseMessagingService() {
             PacketType.CALL_SIGNAL -> {
                 val obj = runCatching { JSONObject(String(plainBytes, Charsets.UTF_8)) }.getOrNull() ?: return
                 val action = obj.optString("action")
-                if (action == "invite" || action == "CALL_OFFER") {
-                    val callId = obj.optString("callId")
-                    val isVideo = obj.optBoolean("video", false)
-                    notifyIncomingCall(packet.senderId, convKey, peer.displayTitle(), isVideo, callId, peer.avatarPath)
+                val callId = obj.optString("callId")
+                when (action) {
+                    "invite", "CALL_INVITE", "CALL_OFFER" -> {
+                        if (store.isBlocked(convKey) || store.isAccountRestricted()) return
+                        val isVideo = obj.optBoolean("video", false)
+                        var offerSdp = obj.optString("sdp")
+                        if (offerSdp.isBlank() && callId.isNotBlank()) {
+                            offerSdp = runBlocking {
+                                runCatching {
+                                    FirebaseSyncManager.fetchFirestoreCallDoc(applicationContext, callId)?.offerSdp.orEmpty()
+                                }.getOrNull().orEmpty()
+                            }
+                        }
+                        notifyIncomingCall(
+                            wirePeerId = packet.senderId,
+                            convKey = convKey,
+                            peerName = peer.displayTitle(),
+                            isVideo = isVideo,
+                            callId = callId,
+                            avatarPath = peer.avatarPath,
+                            offerSdp = offerSdp
+                        )
+                    }
+                    "hangup", "reject", "CALL_END", "CALL_REJECT" -> {
+                        (getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.cancel(2001)
+                    }
                 }
             }
             else -> Unit
@@ -323,12 +404,14 @@ class AmAirFcmService : FirebaseMessagingService() {
                 NotificationChannel("airhybrid_requests", "Friend Requests", NotificationManager.IMPORTANCE_HIGH)
             )
         }
-        if (nm.getNotificationChannel("airhybrid_calls") == null) {
+        if (nm.getNotificationChannel("airhybrid_calls_v2") == null) {
             val callSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
             nm.createNotificationChannel(
-                NotificationChannel("airhybrid_calls", "Incoming Calls", NotificationManager.IMPORTANCE_HIGH).apply {
+                NotificationChannel("airhybrid_calls_v2", "Incoming Calls", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "Full-screen ringing alerts for incoming audio and video calls"
                     lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                     enableVibration(true)
+                    vibrationPattern = longArrayOf(0, 700, 500, 700)
                     setSound(
                         callSound,
                         AudioAttributes.Builder()
@@ -390,7 +473,8 @@ class AmAirFcmService : FirebaseMessagingService() {
         peerName: String,
         isVideo: Boolean,
         callId: String,
-        avatarPath: String
+        avatarPath: String,
+        offerSdp: String = ""
     ) {
         val callIntent = Intent(this, CallActivity::class.java).apply {
             putExtra(CallActivity.EXTRA_PEER_ID, wirePeerId)
@@ -402,6 +486,7 @@ class AmAirFcmService : FirebaseMessagingService() {
             putExtra(CallActivity.EXTRA_IS_INCOMING, true)
             putExtra(CallActivity.EXTRA_AUTO_ANSWER, false)
             putExtra(CallActivity.EXTRA_FROM_NOTIFICATION, true)
+            if (offerSdp.isNotBlank()) putExtra(CallActivity.EXTRA_OFFER_SDP, offerSdp)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
         val fullScreenPi = PendingIntent.getActivity(
@@ -411,7 +496,7 @@ class AmAirFcmService : FirebaseMessagingService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val label = if (isVideo) "Incoming video call" else "Incoming voice call"
-        val n = NotificationCompat.Builder(this, "airhybrid_calls")
+        val n = NotificationCompat.Builder(this, "airhybrid_calls_v2")
             .setSmallIcon(R.drawable.ic_call)
             .setContentTitle(peerName)
             .setContentText(label)
@@ -420,6 +505,7 @@ class AmAirFcmService : FirebaseMessagingService() {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setAutoCancel(true)
+            .setTimeoutAfter(60_000L)
             .setContentIntent(fullScreenPi)
             .setFullScreenIntent(fullScreenPi, true)
             .build()

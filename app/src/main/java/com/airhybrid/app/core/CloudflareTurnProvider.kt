@@ -23,7 +23,7 @@ object CloudflareTurnProvider {
     private const val TAG = "CloudflareTurn"
     private const val CACHE_TTL_MS = 45L * 60L * 1000L // 45 minutes
     private const val CREDENTIAL_TTL_SEC = 86400
-    private const val HTTP_TIMEOUT_MS = 6500
+    private const val HTTP_TIMEOUT_MS = 4500
 
     data class TurnFetchResult(
         val iceServers: List<PeerConnection.IceServer>,
@@ -185,11 +185,46 @@ object CloudflareTurnProvider {
             if (urls.isEmpty()) continue
             val username = obj.optString("username", "").trim()
             val credential = obj.optString("credential", "").trim()
-            // Separate STUN/UDP/TCP/TLS URLs or grouped URLs; register one IceServer per group plus explicit TLS/TCP guarantee
-            val builder = PeerConnection.IceServer.builder(urls)
-            if (username.isNotEmpty()) builder.setUsername(username)
-            if (credential.isNotEmpty()) builder.setPassword(credential)
-            out.add(builder.createIceServer())
+
+            // Keep STUN URLs separate from TURN/TURNS URLs with credentials so WebRTC parser
+            // never rejects mixed schemes, and guarantee 443 TLS / 80 TCP cellular fallbacks.
+            val stunUrls = urls.filter { it.startsWith("stun:", ignoreCase = true) }
+            val turnUrls = urls.filter {
+                it.startsWith("turn:", ignoreCase = true) || it.startsWith("turns:", ignoreCase = true)
+            }.toMutableList()
+
+            if (stunUrls.isNotEmpty()) {
+                out.add(PeerConnection.IceServer.builder(stunUrls).createIceServer())
+            }
+            if (turnUrls.isNotEmpty() && username.isNotEmpty() && credential.isNotEmpty()) {
+                val hasCloudflareHost = turnUrls.any { it.contains("turn.cloudflare.com", ignoreCase = true) }
+                if (hasCloudflareHost) {
+                    val extras = listOf(
+                        "turns:turn.cloudflare.com:443?transport=tcp",
+                        "turn:turn.cloudflare.com:80?transport=tcp",
+                        "turns:turn.cloudflare.com:5349?transport=tcp",
+                        "turn:turn.cloudflare.com:3478?transport=tcp",
+                        "turn:turn.cloudflare.com:3478?transport=udp"
+                    )
+                    extras.forEach { extra ->
+                        if (turnUrls.none { it.equals(extra, ignoreCase = true) }) {
+                            turnUrls.add(extra)
+                        }
+                    }
+                }
+                // Register UDP, TCP, and TLS 443 individually/cleanly for fastest ICE pair nomination
+                turnUrls.forEach { url ->
+                    val b = PeerConnection.IceServer.builder(url)
+                        .setUsername(username)
+                        .setPassword(credential)
+                    out.add(b.createIceServer())
+                }
+            } else if (stunUrls.isEmpty()) {
+                val builder = PeerConnection.IceServer.builder(urls)
+                if (username.isNotEmpty()) builder.setUsername(username)
+                if (credential.isNotEmpty()) builder.setPassword(credential)
+                out.add(builder.createIceServer())
+            }
         }
         return out
     }
