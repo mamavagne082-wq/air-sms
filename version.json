@@ -4,5 +4,5 @@
   "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.1.0/app-arm64-v8a-release.apk",
   "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.1.0/app-armeabi-v7a-release.apk",
   "changelog": "Unified Community Hub (v4.1.0): Discord-style Servers (Announcements, Text Channels, Cloudflare TURN WebRTC Voice Rooms), Telegram-style Broadcast Channels, WhatsApp/Messenger Group Chats, Firebase Firestore sync + default rooms (AM Air Global Rooms, Bangla Adda, Tech & AI, Gaming Zone, Study & Help), removed Stranger Chat spinner, zero startup popups & Bluetooth-free Wi-Fi+Location Mesh Relay.",
-  "apkSizeBytes": 15443167
+  "apkSizeBytes": 15456855
 }
