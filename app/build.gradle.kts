@@ -11,8 +11,8 @@ val localProps = Properties().apply {
 }
 
 fun readTurnConfig(name: String): String {
-    val raw = localProps.getProperty(name)?.trim()
-        ?: System.getenv(name)?.trim()
+    val raw = localProps.getProperty(name)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: System.getenv(name)?.trim()?.takeIf { it.isNotEmpty() }
         ?: ""
     return raw.replace("\\", "\\\\").replace("\"", "\\\"")
 }
@@ -25,8 +25,8 @@ android {
         applicationId = "com.airhybrid.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 390
-        versionName = "3.9.0"
+        versionCode = 391
+        versionName = "3.9.1"
 
         buildConfigField("String", "CLOUDFLARE_TURN_KEY_ID", "\"${readTurnConfig("CLOUDFLARE_TURN_KEY_ID")}\"")
         buildConfigField("String", "CLOUDFLARE_TURN_API_TOKEN", "\"${readTurnConfig("CLOUDFLARE_TURN_API_TOKEN")}\"")

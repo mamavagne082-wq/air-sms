@@ -1,8 +1,7 @@
 {
-  "versionCode": 390,
-  "versionName": "3.9.0",
-  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v3.9.0/app-arm64-v8a-release.apk",
-  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v3.9.0/app-armeabi-v7a-release.apk",
-  "changelog": "All-In-One Master Update (v3.9.0): Full WebRTC calling engine with Cloudflare Realtime TURN (turn.cloudflare.com) + STUN/TURN fallback, 48kHz hardware AEC/NS JavaAudioDeviceModule + tuned Opus SDP (usedtx=0, FEC, 10-20ms ptime), auto ICE Restart across Wi-Fi <-> Cellular handoffs, Anti-Tamper SecurityGuard, live RBAC/Verified Badges, and automated README/version.json release sync.",
-  "apkSizeBytes": 14442374
+  "versionCode": 391,
+  "versionName": "3.9.1",
+  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v3.9.1/app-arm64-v8a-release.apk",
+  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v3.9.1/app-armeabi-v7a-release.apk",
+  "changelog": "Cloudflare Realtime TURN activated (v3.9.1): live turn.cloudflare.com credentials baked securely via encrypted Secrets, WebRTC fast-accelerate jitter buffer (maxPackets=25) + DSCP QoS, Android 7/8/9 armeabi-v7a + arm64-v8a tuned bitrates for zero-lag calling."
 }

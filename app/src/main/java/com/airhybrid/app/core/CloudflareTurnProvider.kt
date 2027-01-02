@@ -104,6 +104,7 @@ object CloudflareTurnProvider {
                 readTimeout = HTTP_TIMEOUT_MS
                 setRequestProperty("Authorization", "Bearer $token")
                 setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("User-Agent", "AM-Air-sms-Android")
             }
             val body = """{"ttl":$CREDENTIAL_TTL_SEC}""".toByteArray(Charsets.UTF_8)
             conn.outputStream.use { it.write(body) }

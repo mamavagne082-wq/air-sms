@@ -366,7 +366,7 @@ class CallActivity : AppCompatActivity() {
                 if (videoWanted && !isVideoEnabled) {
                     runOnUiThread {
                         if (!isEnding.get() && hasAnswered) {
-                            enableVideoMidCallIfPermitted()
+                            enableVideoMidCallIfPermitted(sendOfferAfter = false)
                         }
                     }
                 }
@@ -455,7 +455,7 @@ class CallActivity : AppCompatActivity() {
             .setUseHardwareAcousticEchoCanceler(true)
             .setUseHardwareNoiseSuppressor(true)
             .setAudioAttributes(audioAttrs)
-            .setUseLowLatency(true)
+            .setUseLowLatency(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
             .createAudioDeviceModule()
         audioDeviceModule = adm
 
@@ -479,6 +479,9 @@ class CallActivity : AppCompatActivity() {
             rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
             iceCandidatePoolSize = 8
+            audioJitterBufferMaxPackets = 25
+            audioJitterBufferFastAccelerate = true
+            enableDscp = true
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
         }
 
@@ -658,10 +661,10 @@ class CallActivity : AppCompatActivity() {
         val vSource = factory.createVideoSource(capturer.isScreencast)
         capturer.initialize(texHelper, applicationContext, vSource.capturerObserver)
 
-        val isCell = cellularMode.get()
-        val width = if (isCell) 360 else 480
-        val height = if (isCell) 480 else 640
-        val fps = if (isCell) 20 else 24
+        val lowPower = cellularMode.get() || isLegacy32BitDevice()
+        val width = if (lowPower) 360 else 480
+        val height = if (lowPower) 480 else 640
+        val fps = if (lowPower) 20 else 24
         runCatching { capturer.startCapture(width, height, fps) }
 
         val vTrack = factory.createVideoTrack("ARDAMSv0", vSource).apply {
@@ -680,11 +683,20 @@ class CallActivity : AppCompatActivity() {
         }
     }
 
+    private fun isLegacy32BitDevice(): Boolean =
+        Build.SUPPORTED_ABIS.none { it.contains("arm64") }
+
     private fun applyVideoSenderBitrateAndFramerate() {
         val sender = videoSender ?: return
         val isCell = cellularMode.get()
-        val maxBitrate = if (isCell) 300_000 else 450_000
-        val maxFps = if (isCell) 20 else 24
+        val is32Bit = isLegacy32BitDevice()
+        val maxBitrate = when {
+            is32Bit -> 280_000
+            isCell -> 300_000
+            else -> 450_000
+        }
+        val lowPower = isCell || is32Bit
+        val maxFps = if (lowPower) 20 else 24
         webrtcExecutor.execute {
             if (isEnding.get()) return@execute
             runCatching {
@@ -697,8 +709,8 @@ class CallActivity : AppCompatActivity() {
                 }
                 sender.parameters = params
                 videoCapturer?.changeCaptureFormat(
-                    if (isCell) 360 else 480,
-                    if (isCell) 480 else 640,
+                    if (lowPower) 360 else 480,
+                    if (lowPower) 480 else 640,
                     maxFps
                 )
             }
@@ -1597,7 +1609,7 @@ class CallActivity : AppCompatActivity() {
         }
     }
 
-    private fun enableVideoMidCallIfPermitted() {
+    private fun enableVideoMidCallIfPermitted(sendOfferAfter: Boolean = true) {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
             != PackageManager.PERMISSION_GRANTED
         ) {
@@ -1615,15 +1627,15 @@ class CallActivity : AppCompatActivity() {
             if (factory != null && pc != null && localEgl != null) {
                 if (videoCapturer == null) {
                     startLocalCameraCaptureLocked(factory, pc, localEgl)
-                    if (svc != null) createAndSendOfferLocked(svc, pc, iceRestart = false)
+                    if (sendOfferAfter && svc != null) createAndSendOfferLocked(svc, pc, iceRestart = false)
                 } else {
                     localVideoTrack?.setEnabled(true)
-                    val isCell = cellularMode.get()
+                    val lowPower = cellularMode.get() || isLegacy32BitDevice()
                     runCatching {
                         videoCapturer?.startCapture(
-                            if (isCell) 360 else 480,
-                            if (isCell) 480 else 640,
-                            if (isCell) 20 else 24
+                            if (lowPower) 360 else 480,
+                            if (lowPower) 480 else 640,
+                            if (lowPower) 20 else 24
                         )
                     }
                 }
