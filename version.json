@@ -1,8 +1,8 @@
 {
-  "versionCode": 530,
-  "versionName": "4.13.0",
-  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.13.0/app-arm64-v8a-release.apk",
-  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.13.0/app-armeabi-v7a-release.apk",
-  "changelog": "Bulletproof Bidirectional WebRTC Calling & Lock-Screen / Background Full-Screen Ringing (v4.13.0): Prioritized Cloudflare TURN TCP/TLS (443/5349/3478) relays ahead of UDP with automatic 4-second ICE Checking -> IceTransportsType.RELAY + restartIce() escalation across both MQTT and Firestore calls/{callId}; enforced monotonic call status progression, duplicate setRemoteDescription() guards, candidate draining inside onSetSuccess(), MODE_IN_COMMUNICATION audio focus on start/answer, Connected (00:00) timer & remote video overlay cleanup; enabled always-on background RelayService + FOREGROUND_SERVICE_PHONE_CALL + CallStyle full-screen incoming call notifications with Answer/Decline actions & lock-screen wakeup.",
+  "versionCode": 540,
+  "versionName": "4.14.0",
+  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.14.0/app-arm64-v8a-release.apk",
+  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.14.0/app-armeabi-v7a-release.apk",
+  "changelog": "Clean WhatsApp/Messenger Call Screen & Instant Bidirectional Offer/Answer Fix (v4.14.0): Removed all technical debug badges (TURN: OK, ICE: Checking/Gathering/Offer Sent/ID) from CallActivity so the UI cleanly displays only Calling... -> Ringing... -> Connecting... -> live 00:01 timer; standardized calls/{callId} signaling format (calling -> ringing -> answered -> ended/declined, offerSdp/offerType, answerSdp/answerType), fixed attachIncomingCallsListener & authUid backfill so every user receives calls immediately without Firestore transaction contention, synchronized pendingRemoteOfferSdp auto-answer race, and preserved Cloudflare TURN TCP/TLS + 4s RELAY recovery & full-screen lock-screen ringing.",
   "apkSizeBytes": 15689631
 }

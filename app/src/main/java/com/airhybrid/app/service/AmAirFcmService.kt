@@ -103,6 +103,9 @@ class AmAirFcmService : FirebaseMessagingService() {
                         )
                     } else {
                         ensureWakeupNotificationChannels()
+                        if (callId.isNotBlank()) {
+                            FirebaseSyncManager.publishFirestoreCallStatus(applicationContext, callId, "ringing")
+                        }
                         val known = store.getPeerByAnyId(callerKey)
                         val displayTitle = known?.displayTitle() ?: callerName
                         val wireId = known?.id ?: callerKey

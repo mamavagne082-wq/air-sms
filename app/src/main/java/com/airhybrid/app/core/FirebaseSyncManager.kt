@@ -493,7 +493,8 @@ object FirebaseSyncManager {
         onMasterRosterJson: (String) -> Unit,
         onVerifiedGrantsJson: (String) -> Unit = {},
         onSocialAlert: (kind: String, senderKey: String, senderName: String, preview: String) -> Unit = { _, _, _, _ -> },
-        onIncomingCloudCall: (callId: String, callerKey: String, callerName: String, isVideo: Boolean, offerSdp: String) -> Unit = { _, _, _, _, _ -> }
+        onIncomingCloudCall: (callId: String, callerKey: String, callerName: String, isVideo: Boolean, offerSdp: String) -> Unit = { _, _, _, _, _ -> },
+        onCloudCallEnded: (callId: String) -> Unit = {}
     ) {
         if (!store.isSignedIn || !initIfConfigured(context)) return
         stopListeners()
@@ -502,6 +503,14 @@ object FirebaseSyncManager {
             ensureFirebaseSession(context)
             backfillMySocialGraphToCloud(context, store)
             val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return@launch
+            val unameSelf = normalizeKey(store.username)
+            val authUidSelf = runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull().orEmpty()
+            if (unameSelf.isNotEmpty() && authUidSelf.isNotBlank()) {
+                runCatching {
+                    db.collection(COL_USERS).document(unameSelf)
+                        .set(hashMapOf("authUid" to authUidSelf), SetOptions.merge())
+                }
+            }
 
             // 1. Live Discover Directory sync (every newly registered user in real time)
             usersReg = runCatching {
@@ -603,7 +612,7 @@ object FirebaseSyncManager {
             if (uname.isNotEmpty()) {
                 mailboxUsernameReg = attachMailboxListener(db, uname, onPacketReceived)
                 attachSocialListeners(db, store, uname, onSocialAlert)
-                attachIncomingCallsListener(db, uname, onIncomingCloudCall)
+                attachIncomingCallsListener(db, uname, onIncomingCloudCall, onCloudCallEnded)
             }
             val uid = normalizeKey(store.userId)
             if (uid.isNotEmpty() && uid != uname) {
@@ -615,18 +624,23 @@ object FirebaseSyncManager {
     private fun attachIncomingCallsListener(
         db: FirebaseFirestore,
         myKey: String,
-        onIncomingCloudCall: (callId: String, callerKey: String, callerName: String, isVideo: Boolean, offerSdp: String) -> Unit
+        onIncomingCloudCall: (callId: String, callerKey: String, callerName: String, isVideo: Boolean, offerSdp: String) -> Unit,
+        onCloudCallEnded: (callId: String) -> Unit = {}
     ) {
         val myAuthUid = runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull().orEmpty()
         fun processSnapshot(snap: com.google.firebase.firestore.QuerySnapshot?) {
             if (snap == null) return
             val now = System.currentTimeMillis()
             for (doc in snap.documents) {
+                val cid = doc.getString("callId").orEmpty().ifBlank { doc.id }
                 val status = doc.getString("status").orEmpty().lowercase()
-                if (status != "ringing") continue
+                if (status == "ended" || status == "declined" || status == "rejected") {
+                    if (cid.isNotBlank()) onCloudCallEnded(cid)
+                    continue
+                }
+                if (status != "calling" && status != "ringing") continue
                 val updatedAt = doc.getLong("updatedAt") ?: doc.getLong("createdAt") ?: 0L
                 if (updatedAt > 0L && now - updatedAt > 70_000L) continue
-                val cid = doc.getString("callId").orEmpty().ifBlank { doc.id }
                 val callerKey = normalizeKey(doc.getString("callerKey").orEmpty())
                 val callerUid = doc.getString("callerUid").orEmpty()
                 if (cid.isBlank() || callerKey.isBlank()) continue
@@ -1707,11 +1721,14 @@ object FirebaseSyncManager {
         val updatedAt: Long
     )
 
+    private val callDocInitLock = ConcurrentHashMap<String, Boolean>()
+
     private fun callStatusRank(status: String): Int = when (status.trim().lowercase()) {
-        "ringing" -> 1
-        "accepted" -> 2
-        "answered" -> 3
-        "ended", "declined", "rejected" -> 4
+        "calling" -> 1
+        "ringing" -> 2
+        "accepted" -> 3
+        "answered" -> 4
+        "ended", "declined", "rejected" -> 5
         else -> 0
     }
 
@@ -1741,13 +1758,17 @@ object FirebaseSyncManager {
     }
 
     private fun extractOfferSdpFromDoc(doc: com.google.firebase.firestore.DocumentSnapshot): String {
+        val direct = doc.getString("offerSdp").orEmpty()
+        if (direct.isNotBlank()) return direct
         val mapSdp = (doc.get("offer") as? Map<*, *>)?.get("sdp") as? String
-        return mapSdp?.takeIf { it.isNotBlank() } ?: doc.getString("offerSdp").orEmpty()
+        return mapSdp.orEmpty()
     }
 
     private fun extractAnswerSdpFromDoc(doc: com.google.firebase.firestore.DocumentSnapshot): String {
+        val direct = doc.getString("answerSdp").orEmpty()
+        if (direct.isNotBlank()) return direct
         val mapSdp = (doc.get("answer") as? Map<*, *>)?.get("sdp") as? String
-        return mapSdp?.takeIf { it.isNotBlank() } ?: doc.getString("answerSdp").orEmpty()
+        return mapSdp.orEmpty()
     }
 
     private suspend fun resolveCallTargetIdentity(
@@ -1784,27 +1805,24 @@ object FirebaseSyncManager {
             val (resolvedCalleeKey, calleeUid) = resolveCallTargetIdentity(db, store, calleeKey)
             val now = System.currentTimeMillis()
             val docRef = db.collection(COL_CALLS).document(callId)
-            db.runTransaction { tx ->
-                val snap = tx.get(docRef)
-                val curStatus = snap.getString("status").orEmpty()
-                val data = hashMapOf<String, Any>(
-                    "callId" to callId,
-                    "callerUid" to callerUid,
-                    "calleeUid" to calleeUid,
-                    "callerKey" to normalizeKey(callerKey),
-                    "callerName" to callerName.ifBlank { normalizeKey(callerKey) },
-                    "calleeKey" to resolvedCalleeKey.ifBlank { normalizeKey(calleeKey) },
-                    "isVideo" to isVideo,
-                    "video" to isVideo,
-                    "updatedAt" to now
-                )
-                if (!snap.exists()) data["createdAt"] = now
-                if (callStatusRank(curStatus) < callStatusRank("ringing")) {
-                    data["status"] = "ringing"
-                }
-                tx.set(docRef, data, SetOptions.merge())
-                Unit
-            }.addOnFailureListener { e -> Log.w(TAG, "Call invite Firestore write failed: ${e.message}") }
+            val data = hashMapOf<String, Any>(
+                "callId" to callId,
+                "callerUid" to callerUid,
+                "calleeUid" to calleeUid,
+                "callerKey" to normalizeKey(callerKey),
+                "callerName" to callerName.ifBlank { normalizeKey(callerKey) },
+                "calleeKey" to resolvedCalleeKey.ifBlank { normalizeKey(calleeKey) },
+                "isVideo" to isVideo,
+                "video" to isVideo,
+                "createdAt" to now,
+                "updatedAt" to now
+            )
+            // Only mark initial status = "calling" once so we never overwrite ringing / answered / ended
+            if (callDocInitLock.putIfAbsent(callId, true) == null) {
+                data["status"] = "calling"
+            }
+            docRef.set(data, SetOptions.merge())
+                .addOnFailureListener { e -> Log.w(TAG, "Call invite Firestore write failed: ${e.message}") }
         }
     }
 
@@ -1828,33 +1846,29 @@ object FirebaseSyncManager {
             val (resolvedCalleeKey, calleeUid) = resolveCallTargetIdentity(db, store, calleeKey)
             val docRef = db.collection(COL_CALLS).document(callId)
             val now = System.currentTimeMillis()
-            db.runTransaction { tx ->
-                val snap = tx.get(docRef)
-                val curStatus = snap.getString("status").orEmpty()
-                val data = hashMapOf<String, Any>(
-                    "callId" to callId,
-                    "callerUid" to callerUid,
-                    "calleeUid" to calleeUid,
-                    "callerKey" to normalizeKey(callerKey),
-                    "callerName" to callerName.ifBlank { normalizeKey(callerKey) },
-                    "calleeKey" to resolvedCalleeKey.ifBlank { normalizeKey(calleeKey) },
-                    "isVideo" to isVideo,
-                    "video" to isVideo,
-                    "offer" to hashMapOf("type" to "offer", "sdp" to offerSdp),
-                    "offerSdp" to offerSdp,
-                    "offerSeq" to now,
-                    "iceRestart" to iceRestart,
-                    "forceRelay" to (forceRelay || (snap.getBoolean("forceRelay") == true)),
-                    "updatedAt" to now
-                )
-                if (!snap.exists()) data["createdAt"] = now
-                // Monotonic status guard: NEVER downgrade accepted / answered / ended / declined back to ringing
-                if (!iceRestart && callStatusRank(curStatus) < callStatusRank("ringing")) {
-                    data["status"] = "ringing"
-                }
-                tx.set(docRef, data, SetOptions.merge())
-                Unit
-            }.addOnFailureListener { e -> Log.w(TAG, "Call offer Firestore write failed: ${e.message}") }
+            val data = hashMapOf<String, Any>(
+                "callId" to callId,
+                "callerUid" to callerUid,
+                "calleeUid" to calleeUid,
+                "callerKey" to normalizeKey(callerKey),
+                "callerName" to callerName.ifBlank { normalizeKey(callerKey) },
+                "calleeKey" to resolvedCalleeKey.ifBlank { normalizeKey(calleeKey) },
+                "isVideo" to isVideo,
+                "video" to isVideo,
+                "offerSdp" to offerSdp,
+                "offerType" to "offer",
+                "offerSeq" to now,
+                "iceRestart" to iceRestart,
+                "updatedAt" to now
+            )
+            if (forceRelay) data["forceRelay"] = true
+            // Guarantee initial status = "calling" if offer arrives before invite write completes
+            if (!iceRestart && callDocInitLock.putIfAbsent(callId, true) == null) {
+                data["status"] = "calling"
+                data["createdAt"] = now
+            }
+            docRef.set(data, SetOptions.merge())
+                .addOnFailureListener { e -> Log.w(TAG, "Call offer Firestore write failed: ${e.message}") }
         }
     }
 
@@ -1894,25 +1908,19 @@ object FirebaseSyncManager {
             val calleeUid = runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull().orEmpty()
             val now = System.currentTimeMillis()
             val docRef = db.collection(COL_CALLS).document(callId)
-            db.runTransaction { tx ->
-                val snap = tx.get(docRef)
-                val curStatus = snap.getString("status").orEmpty()
-                val data = hashMapOf<String, Any>(
-                    "callId" to callId,
-                    "isVideo" to isVideo,
-                    "video" to isVideo,
-                    "answer" to hashMapOf("type" to "answer", "sdp" to answerSdp),
-                    "answerSdp" to answerSdp,
-                    "answerSeq" to now,
-                    "updatedAt" to now
-                )
-                if (calleeUid.isNotBlank()) data["calleeUid"] = calleeUid
-                if (callStatusRank(curStatus) < callStatusRank("ended")) {
-                    data["status"] = "answered"
-                }
-                tx.set(docRef, data, SetOptions.merge())
-                Unit
-            }.addOnFailureListener { e -> Log.w(TAG, "Call answer Firestore write failed: ${e.message}") }
+            val data = hashMapOf<String, Any>(
+                "callId" to callId,
+                "isVideo" to isVideo,
+                "video" to isVideo,
+                "answerSdp" to answerSdp,
+                "answerType" to "answer",
+                "answerSeq" to now,
+                "status" to "answered",
+                "updatedAt" to now
+            )
+            if (calleeUid.isNotBlank()) data["calleeUid"] = calleeUid
+            docRef.set(data, SetOptions.merge())
+                .addOnFailureListener { e -> Log.w(TAG, "Call answer Firestore write failed: ${e.message}") }
         }
     }
 
@@ -2126,7 +2134,7 @@ object FirebaseSyncManager {
                 db.runTransaction { tx ->
                     val snap = tx.get(callDoc)
                     val curStatus = snap.getString("status").orEmpty()
-                    val nextStatus = if (callStatusRank(curStatus) >= 4) curStatus else resolvedStatus
+                    val nextStatus = if (callStatusRank(curStatus) >= 5) curStatus else resolvedStatus
                     tx.set(
                         callDoc,
                         hashMapOf("status" to nextStatus, "updatedAt" to System.currentTimeMillis()),

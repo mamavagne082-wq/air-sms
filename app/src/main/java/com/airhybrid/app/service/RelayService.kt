@@ -723,6 +723,20 @@ class RelayService : Service() {
                     isVideo = isVideo,
                     offerSdp = offerSdp
                 )
+            },
+            onCloudCallEnded = { callId ->
+                if (callId.isNotBlank() && endedCallIds.putIfAbsent(callId, System.currentTimeMillis()) == null) {
+                    val active = _activeCall.value
+                    stopIncomingCallAlert()
+                    if (active != null && active.callId == callId) {
+                        _activeCall.value = null
+                    }
+                    pendingOfferSignalsByCallId.remove(callId)
+                    pendingAnswerSignalsByCallId.remove(callId)
+                    pendingIceCandidatesByCallId.remove(callId)
+                    val key = active?.let { store.resolveConversationKey(it.peerId) }.orEmpty()
+                    _callEvents.tryEmit(CallEvent.Ended(key, callId, "CALL_END"))
+                }
             }
         )
     }
@@ -797,6 +811,9 @@ class RelayService : Service() {
         )
         store.recordCallActivityTimestamp(convKey, isVideo = isVideo, isOutgoing = false)
 
+        if (callId.isNotBlank()) {
+            FirebaseSyncManager.publishFirestoreCallStatus(this, callId, "ringing")
+        }
         serviceScope.launch {
             sendCallControlAllTransports(convKey, "CALL_RINGING", isVideo, callId)
         }
@@ -2614,7 +2631,10 @@ class RelayService : Service() {
                             )
                         )
                         store.recordCallActivityTimestamp(convKey, isVideo = isVideo, isOutgoing = false)
-                        // Immediately ACK ringing back across ALL channels with full wire targets
+                        // Immediately ACK ringing back across ALL channels (Firestore + MQTT)
+                        if (callId.isNotBlank()) {
+                            FirebaseSyncManager.publishFirestoreCallStatus(this, callId, "ringing")
+                        }
                         serviceScope.launch {
                             sendCallControlAllTransports(convKey, "CALL_RINGING", isVideo, callId)
                         }
