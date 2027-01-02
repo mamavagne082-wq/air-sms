@@ -33,6 +33,7 @@ import com.airhybrid.app.core.CloudflareTurnProvider
 import com.airhybrid.app.core.CryptoManager
 import com.airhybrid.app.core.DtnRelayBuffer
 import com.airhybrid.app.core.EnforcementAction
+import com.airhybrid.app.core.FirebaseSyncManager
 import com.airhybrid.app.core.FriendRequestEntry
 import com.airhybrid.app.core.HybridPacket
 import com.airhybrid.app.core.MessageStatus
@@ -205,6 +206,7 @@ class RelayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         store = AppStore.getInstance(this)
         store.runStartupMigrationIfNeeded()
         dtnBuffer = DtnRelayBuffer(this)
@@ -249,6 +251,12 @@ class RelayService : Service() {
                         syncMasterStaffRosterIfOwner()
                     }
                     CloudflareTurnProvider.prefetchAsync(serviceScope)
+                    if (store.isSignedIn) {
+                        FirebaseSyncManager.syncProfileToCloud(this@RelayService, store)
+                        FirebaseSyncManager.pullCloudMailboxNow(this@RelayService, store) { pkt, isDirect ->
+                            routingEngine.onIncomingPacket(pkt, RouteMode.ONLINE, isDirect)
+                        }
+                    }
                     flushPendingAndDtnQueue()
                     runCatching {
                         onlineTransport.fetchCustomRelayUsers().forEach { store.upsertDiscoverUser(it) }
@@ -344,6 +352,9 @@ class RelayService : Service() {
             },
             onBlindRelayPacket = { packet ->
                 handleBlindRelay(packet)
+            },
+            onCloudMirrorPacket = { packet, targets ->
+                FirebaseSyncManager.pushPacketToCloudMailbox(this@RelayService, targets, packet)
             }
         )
 
@@ -353,12 +364,21 @@ class RelayService : Service() {
         }
 
         createNotificationChannels()
-        startForegroundSafely()
+        if (store.stickyBackgroundEnabled) {
+            startForegroundSafely()
+        } else {
+            disableStickyForegroundNotification()
+        }
         startEngine()
+        startFirebaseCloudSync()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForegroundSafely()
+        if (store.stickyBackgroundEnabled) {
+            startForegroundSafely()
+        } else {
+            disableStickyForegroundNotification()
+        }
         if (!started) startEngine()
         when (intent?.action) {
             ACTION_DECLINE_CALL -> {
@@ -401,13 +421,15 @@ class RelayService : Service() {
                 }
             }
         }
-        return START_STICKY
+        return if (store.stickyBackgroundEnabled) START_STICKY else START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onDestroy() {
+        activeInstance = null
         started = false
+        FirebaseSyncManager.stopListeners()
         stopIncomingCallAlert()
         ephemeralRelayCache.clear()
         runCatching {
@@ -597,7 +619,38 @@ class RelayService : Service() {
             put("sig", sig)
         }.toString()
         val allTargets = (admins + moderators + extraTargets).distinct()
+        FirebaseSyncManager.publishMasterStaffRoster(this, masterJson)
         return onlineTransport.publishMasterStaffRoster(masterJson, allTargets)
+    }
+
+    fun startFirebaseCloudSync() {
+        if (!store.isSignedIn) return
+        FirebaseSyncManager.fetchAndRegisterFcmToken(this, store)
+        FirebaseSyncManager.syncProfileToCloud(this, store)
+        FirebaseSyncManager.startCloudSyncListeners(
+            context = this,
+            store = store,
+            onPacketReceived = { pkt, isDirect ->
+                routingEngine.onIncomingPacket(pkt, RouteMode.ONLINE, isDirect)
+            },
+            onMasterRosterJson = { masterJson ->
+                handleIncomingAdminRolePacket(masterJson)
+            }
+        )
+    }
+
+    fun onCloudMailboxPacket(pkt: HybridPacket, isDirect: Boolean = true) {
+        routingEngine.onIncomingPacket(pkt, RouteMode.ONLINE, isDirect)
+    }
+
+    fun applyStickyBackgroundEnabled(enabled: Boolean) {
+        store.stickyBackgroundEnabled = enabled
+        if (enabled) {
+            start(this)
+            startForegroundSafely()
+        } else {
+            disableStickyForegroundNotification()
+        }
     }
 
     fun publishOwnerRoleUpdate(
@@ -2449,6 +2502,17 @@ class RelayService : Service() {
         runCatching { nm?.cancel(NOTIF_ID_INCOMING_CALL) }
     }
 
+    private fun disableStickyForegroundNotification() {
+        runCatching {
+            androidx.core.app.ServiceCompat.stopForeground(
+                this,
+                androidx.core.app.ServiceCompat.STOP_FOREGROUND_REMOVE
+            )
+        }
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        runCatching { nm?.cancel(NOTIF_ID_RELAY) }
+    }
+
     private fun startForegroundSafely() {
         val notification = buildSilentRelayNotification()
         try {
@@ -2532,7 +2596,17 @@ class RelayService : Service() {
         private const val RELAY_EXPIRY_MS = 5 * 60 * 1000L
         private const val MAX_RELAY_CACHE = 150
 
+        @Volatile
+        var activeInstance: RelayService? = null
+            private set
+
         fun start(context: Context) {
+            val store = AppStore.getInstance(context)
+            if (!store.stickyBackgroundEnabled) {
+                // Sticky background notification is OFF by default; MainActivity binds via BIND_AUTO_CREATE
+                // and FCM handles wakeups silently when the app is closed.
+                return
+            }
             val intent = Intent(context, RelayService::class.java)
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

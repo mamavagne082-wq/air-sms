@@ -6,8 +6,8 @@ import android.content.Intent
 import com.airhybrid.app.core.AppStore
 
 /**
- * Restarts the silent RelayService background call & message listener after device reboot
- * or app update — only when the user is already signed in.
+ * Restarts RelayService after device reboot or app update ONLY if the user explicitly enabled
+ * Sticky Background Mode. When OFF (default), FCM handles background wakeups without any sticky notification.
  */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
@@ -17,7 +17,7 @@ class BootReceiver : BroadcastReceiver() {
             action == "android.intent.action.QUICKBOOT_POWERON"
         ) {
             val store = AppStore.getInstance(context)
-            if (store.isSignedIn) {
+            if (store.isSignedIn && store.stickyBackgroundEnabled) {
                 RelayService.start(context)
             }
         }

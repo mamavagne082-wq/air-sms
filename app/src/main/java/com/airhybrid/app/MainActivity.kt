@@ -58,6 +58,7 @@ import com.airhybrid.app.core.DiscoverUser
 import com.airhybrid.app.core.DriveBackupManager
 import com.airhybrid.app.core.DriveOpResult
 import com.airhybrid.app.core.EnforcementAction
+import com.airhybrid.app.core.FirebaseSyncManager
 import com.airhybrid.app.core.ImageCacheHelper
 import com.airhybrid.app.core.MediaSaveHelper
 import com.airhybrid.app.core.ModerationReport
@@ -524,7 +525,10 @@ class MainActivity : AppCompatActivity() {
                 appUnlocked = true
             }
             requestRuntimePermissions()
-            checkBatteryOptimization()
+            if (store.stickyBackgroundEnabled || store.offlineModeEnabled) {
+                checkBatteryOptimization()
+            }
+            FirebaseSyncManager.fetchAndRegisterFcmToken(this, store)
             startRelayAnchor()
             checkForAppUpdateSilently()
         } else {
@@ -1303,7 +1307,7 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<View>(R.id.rowSettingChats).setOnClickListener { showThemePicker() }
         findViewById<View>(R.id.rowSettingNotifications).setOnClickListener {
-            Toast.makeText(this, "Notifications active for personal messages only", Toast.LENGTH_SHORT).show()
+            showNotificationsAndWakeupDialog()
         }
         findViewById<View>(R.id.rowSettingBackup).setOnClickListener {
             startActivity(Intent(this, ChatBackupActivity::class.java))
@@ -1467,7 +1471,9 @@ class MainActivity : AppCompatActivity() {
             if (res.success) {
                 resendTimerJob?.cancel()
                 store.signInWithGmail(pendingAuthEmail, pendingAuthName, pendingAuthUsername)
+                FirebaseSyncManager.fetchAndRegisterFcmToken(this@MainActivity, store)
                 relayService?.onlineTransport?.updateSubscriptions()
+                relayService?.startFirebaseCloudSync()
                 runPostLoginDriveRestore(isRetryAfterConsent = false)
             } else {
                 etOtpCode.error = res.message
@@ -1520,7 +1526,10 @@ class MainActivity : AppCompatActivity() {
     private fun finishPostLoginFlow(offerBackupSetup: Boolean) {
         showHomeScreen()
         requestRuntimePermissions()
-        checkBatteryOptimization()
+        if (store.stickyBackgroundEnabled || store.offlineModeEnabled) {
+            checkBatteryOptimization()
+        }
+        FirebaseSyncManager.fetchAndRegisterFcmToken(this, store)
         startRelayAnchor()
         checkForAppUpdateSilently()
         if (offerBackupSetup && !store.backupPromptShown) {
@@ -1970,10 +1979,12 @@ class MainActivity : AppCompatActivity() {
             .setTitle("Network Mode")
             .setMessage(
                 "$desc\n\n" +
+                    "• Cloud Push Wakeup (FCM): Active\n" +
+                    "• Sticky Background Notification: ${if (store.stickyBackgroundEnabled) "ON" else "OFF (Default)"}\n" +
                     "• Offline Mesh Mode: ${if (offlineOn) "ON" else "OFF (Recommended)"}\n" +
                     "• Nearby P2P links: $nearbyCount\n" +
                     "• Pending queue / DTN buffer: $dtnCount packets\n\n" +
-                    "Keeping Offline Mode OFF avoids unwanted Bluetooth popups and saves battery."
+                    "FCM wakes AM Air sms silently for new messages & calls without any sticky notification bar icon."
             )
             .setPositiveButton("OK", null)
             .setNeutralButton(toggleLabel) { _, _ ->
@@ -1993,6 +2004,45 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun showNotificationsAndWakeupDialog() {
+        val stickySwitch = androidx.appcompat.widget.SwitchCompat(this).apply {
+            text = "Sticky Background Notification (Always-On)"
+            isChecked = store.stickyBackgroundEnabled
+            setPadding(0, 12, 0, 8)
+            setOnCheckedChangeListener { _, isChecked ->
+                val svc = relayService
+                if (svc != null) {
+                    svc.applyStickyBackgroundEnabled(isChecked)
+                } else {
+                    store.stickyBackgroundEnabled = isChecked
+                    if (isChecked) RelayService.start(this@MainActivity)
+                }
+                Toast.makeText(
+                    this@MainActivity,
+                    if (isChecked) "Sticky background service enabled" else "Sticky notification OFF (FCM wakeup active)",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+        val fcmState = if (store.fcmToken.isNotBlank()) "Registered & Ready" else "Syncing…"
+        val box = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(52, 24, 52, 12)
+            addView(TextView(this@MainActivity).apply {
+                text = "Personal messages, friend requests, and calls alert you immediately via Firebase Cloud Messaging (FCM).\n\n" +
+                    "• FCM Wakeup: $fcmState\n" +
+                    "• Sticky Notification: OFF by default\n"
+                textSize = 14f
+            })
+            addView(stickySwitch)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Notifications & Cloud Wakeup")
+            .setView(box)
+            .setPositiveButton("OK", null)
+            .show()
+    }
+
     private fun showAccountDialog() {
         AlertDialog.Builder(this)
             .setTitle("Account")
@@ -2003,6 +2053,7 @@ class MainActivity : AppCompatActivity() {
                     .setMessage("Are you sure you want to log out? You will need a Gmail OTP code to sign in again.")
                     .setPositiveButton("Log Out") { _, _ ->
                         resendTimerJob?.cancel()
+                        FirebaseSyncManager.stopListeners()
                         store.signOut()
                         stopAndUnbindRelayService()
                         currentPeer = null

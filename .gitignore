@@ -3,8 +3,9 @@
 build/
 app/build/
 
-# Local configuration (contains machine-specific SDK path)
+# Local configuration & API configs (never exposed on public GitHub)
 local.properties
+app/google-services.json
 
 # Android Studio / IntelliJ
 .idea/

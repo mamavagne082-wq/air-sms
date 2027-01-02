@@ -379,6 +379,19 @@ class AppStore private constructor(context: Context) {
             prefs.edit().putBoolean(KEY_OFFLINE_MODE_ENABLED, value).apply()
         }
 
+    /** Sticky background foreground notification is strictly OFF by default (FCM wakes app silently). */
+    var stickyBackgroundEnabled: Boolean
+        get() = prefs.getBoolean(KEY_STICKY_BG_ENABLED, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_STICKY_BG_ENABLED, value).apply()
+        }
+
+    var fcmToken: String
+        get() = prefs.getString(KEY_FCM_TOKEN, "").orEmpty()
+        set(value) {
+            prefs.edit().putString(KEY_FCM_TOKEN, value.trim()).apply()
+        }
+
     @Synchronized
     fun exportBackupJson(): JSONObject {
         val now = System.currentTimeMillis()
@@ -2422,6 +2435,8 @@ class AppStore private constructor(context: Context) {
         private const val KEY_DRIVE_ACCOUNT_EMAIL = "drive_account_email"
         private const val KEY_BACKUP_PROMPT_SHOWN = "backup_prompt_shown"
         private const val KEY_OFFLINE_MODE_ENABLED = "offline_mode_enabled"
+        private const val KEY_STICKY_BG_ENABLED = "sticky_background_enabled"
+        private const val KEY_FCM_TOKEN = "fcm_token"
         private const val KEY_ACCOUNT_CREATED_AT = "account_created_at_ms"
         private const val KEY_STAFF_ROSTER = "rbac_staff_roster_json"
         private const val KEY_MY_ENFORCEMENT = "rbac_my_enforcement_json"

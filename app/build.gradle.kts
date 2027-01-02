@@ -3,6 +3,7 @@ import java.util.Properties
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("com.google.gms.google-services")
 }
 
 val localProps = Properties().apply {
@@ -25,8 +26,8 @@ android {
         applicationId = "com.airhybrid.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 391
-        versionName = "3.9.1"
+        versionCode = 392
+        versionName = "3.9.2"
 
         buildConfigField("String", "CLOUDFLARE_TURN_KEY_ID", "\"${readTurnConfig("CLOUDFLARE_TURN_KEY_ID")}\"")
         buildConfigField("String", "CLOUDFLARE_TURN_API_TOKEN", "\"${readTurnConfig("CLOUDFLARE_TURN_API_TOKEN")}\"")
@@ -113,7 +114,12 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
-    // Low-latency WebRTC audio/video + Cloudflare Realtime TURN (per-ABI split keeps APKs ~8 MB)
+    // Firebase Cloud Sync + Auth + FCM Wakeup
+    implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
+    implementation("com.google.firebase:firebase-firestore-ktx")
+    implementation("com.google.firebase:firebase-auth-ktx")
+    implementation("com.google.firebase:firebase-messaging-ktx")
+    // Low-latency WebRTC audio/video + Cloudflare Realtime TURN (per-ABI split keeps APKs <20 MB)
     implementation("io.getstream:stream-webrtc-android:1.3.10")
     // Offline Google Nearby Connections API (P2P_CLUSTER, zero API key required, Kotlin 1.9 compatible)
     implementation("com.google.android.gms:play-services-nearby:19.3.0")

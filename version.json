@@ -1,8 +1,7 @@
 {
-  "versionCode": 391,
-  "versionName": "3.9.1",
-  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v3.9.1/app-arm64-v8a-release.apk",
-  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v3.9.1/app-armeabi-v7a-release.apk",
-  "changelog": "Cloudflare Realtime TURN activated (v3.9.1): live turn.cloudflare.com credentials baked securely via encrypted Secrets, WebRTC fast-accelerate jitter buffer (maxPackets=25) + DSCP QoS, Android 7/8/9 armeabi-v7a + arm64-v8a tuned bitrates for zero-lag calling.",
-  "apkSizeBytes": 14442374
+  "versionCode": 392,
+  "versionName": "3.9.2",
+  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v3.9.2/app-arm64-v8a-release.apk",
+  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v3.9.2/app-armeabi-v7a-release.apk",
+  "changelog": "Firebase Cloud Sync + FCM Wakeup (v3.9.2): Firestore directory/RBAC/encrypted mailbox cloud sync, Firebase Auth & FCM high-priority wakeup (sticky background notification OFF by default), Cloudflare TURN WebRTC calling, and dual-ABI signed APKs."
 }

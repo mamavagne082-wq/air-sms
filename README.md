@@ -1,13 +1,13 @@
 # AM Air sms — Global Messaging, Community & WebRTC Calling 🚀
 
-[![Latest Release](https://img.shields.io/badge/Latest%20Release-v3.9.1-25D366?style=for-the-badge)](https://github.com/mamavagne082-wq/air-sms/releases/latest)
+[![Latest Release](https://img.shields.io/badge/Latest%20Release-v3.9.2-25D366?style=for-the-badge)](https://github.com/mamavagne082-wq/air-sms/releases/latest)
 [![Platform](https://img.shields.io/badge/Android-7.0%2B%20(API%2024%E2%80%9334)-1877F2?style=for-the-badge)](https://github.com/mamavagne082-wq/air-sms/releases/latest)
 
 **AM Air sms** একটি WhatsApp / Messenger / Telegram-হাইব্রিড প্রাইভেসি-ফার্স্ট মেসেজিং ও কলিং অ্যাপ। এটি **Online-First (MQTT-over-WSS গ্লোবাল সিগন্যালিং + WebRTC / Cloudflare Realtime TURN)** এবং ঐচ্ছিক **LAN / Nearby Mesh / DTN (TTL = 25)**-এর মাধ্যমে **Android 7.0 থেকে 15** পর্যন্ত সব ফোনে দ্রুত কাজ করে।
 
 ---
 
-## ✨ মূল ফিচারসমূহ (`v3.9.1`)
+## ✨ মূল ফিচারসমূহ (`v3.9.2`)
 
 - **আল্ট্রা-লো-ল্যাটেন্সি WebRTC + Cloudflare TURN (`turn.cloudflare.com`):** ৩০–৬০ ms লো-ল্যাটেন্সি **Opus (48 kHz, FEC, DTX অফ)** ভয়েস ও নেটওয়ার্ক-অ্যাডাপ্টিভ **HD ভিডিও কল** (`Wi-Fi <-> Mobile Data` হ্যান্ডঅফে অটো ICE Restart সহ)।
 - **গ্লোবাল `"online"` প্রেজেন্স ও তাৎক্ষণিক ডেলিভারি (`✓✓`):** Robi / Banglalink / GP / Wi-Fi সব নেটওয়ার্কে MQTT **LWT + Retained Presence** এবং `NetworkCallback` অটো-রিকানেক্ট।
@@ -18,9 +18,9 @@
 
 ---
 
-## 📥 Download Dual ABI APKs (`v3.9.1`)
+## 📥 Download Dual ABI APKs (`v3.9.2`)
 
-👉 **[ডাউনলোড করুন: AM Air sms Latest Release (v3.9.1)](https://github.com/mamavagne082-wq/air-sms/releases/latest)**
+👉 **[ডাউনলোড করুন: AM Air sms Latest Release (v3.9.2)](https://github.com/mamavagne082-wq/air-sms/releases/latest)**
 
 - **নতুন 64-bit ফোন (Android 10–15):** [`app-arm64-v8a-release.apk`](https://github.com/mamavagne082-wq/air-sms/releases/latest/download/app-arm64-v8a-release.apk)
 - **পুরোনো 32-bit ফোন (Android 7/8/9):** [`app-armeabi-v7a-release.apk`](https://github.com/mamavagne082-wq/air-sms/releases/latest/download/app-armeabi-v7a-release.apk)

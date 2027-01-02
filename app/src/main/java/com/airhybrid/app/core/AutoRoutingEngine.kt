@@ -37,7 +37,8 @@ class AutoRoutingEngine(
     private val isPeerBlocked: (String) -> Boolean,
     private val keyProvider: (String, String) -> ByteArray,
     private val onPacketForMe: (HybridPacket, ByteArray, RouteMode) -> Unit,
-    private val onBlindRelayPacket: (HybridPacket) -> Unit
+    private val onBlindRelayPacket: (HybridPacket) -> Unit,
+    private val onCloudMirrorPacket: (HybridPacket, List<String>) -> Unit = { _, _ -> }
 ) {
 
     data class DispatchResult(
@@ -238,6 +239,7 @@ class AutoRoutingEngine(
             dtnBuffer.put(packet)
         }
         if (networkMonitor.hasInternet()) {
+            onCloudMirrorPacket(packet, (listOf(receiverId) + onlineTargets).distinct())
             val wsReady = onlineTransport.isConnected() || onlineTransport.awaitConnected(1800L)
             val ok = if (wsReady) {
                 runCatching { onlineTransport.sendViaWebSocketOnly(packet, onlineTargets) }.getOrDefault(false)
@@ -337,6 +339,7 @@ class AutoRoutingEngine(
 
             // 1. STRICT ONLINE-FIRST: always try MQTT-over-WSS first when internet exists (await quick wake if needed)
             if (networkMonitor.hasInternet()) {
+                onCloudMirrorPacket(packet, (listOf(packet.receiverId) + onlineTargets).distinct())
                 val ready = onlineTransport.isConnected() || onlineTransport.awaitConnected(2000L)
                 val ok = if (ready) {
                     runCatching { onlineTransport.sendViaWebSocketOnly(packet, onlineTargets) }.getOrDefault(false)
