@@ -55,9 +55,16 @@ object CommunityHubRepository {
     private val _messages = MutableStateFlow<List<ChannelPost>>(emptyList())
     val messagesFlow: StateFlow<List<ChannelPost>> = _messages.asStateFlow()
 
+    private val _voiceParticipantsByChannel = MutableStateFlow<Map<String, List<VoiceRoomParticipant>>>(emptyMap())
+    val voiceParticipantsByChannelFlow: StateFlow<Map<String, List<VoiceRoomParticipant>>> = _voiceParticipantsByChannel.asStateFlow()
+
+    private val _activeVoiceServers = MutableStateFlow<Set<String>>(emptySet())
+    val activeVoiceServersFlow: StateFlow<Set<String>> = _activeVoiceServers.asStateFlow()
+
     private var communitiesReg: ListenerRegistration? = null
     private var channelsReg: ListenerRegistration? = null
     private var messagesReg: ListenerRegistration? = null
+    private val voiceParticipantRegs = mutableMapOf<String, ListenerRegistration>()
 
     @Volatile
     private var seedAttempted = false
@@ -138,11 +145,58 @@ object CommunityHubRepository {
                             doc.data?.let { CommunityChannel.fromMap(it) }
                         }
                         if (list.isNotEmpty()) {
-                            _channels.value = list.sortedWith(compareBy({ it.kind.ordinal }, { it.order }, { it.createdAtMs }))
+                            val sorted = list.sortedWith(
+                                compareBy({ it.category.ordinal }, { it.kind.ordinal }, { it.order }, { it.createdAtMs })
+                            )
+                            _channels.value = sorted
+                            listenVoiceParticipantsForChannels(db, communityId, sorted.filter { it.kind == ChannelKind.VOICE })
                         }
                     }
             }.getOrNull()
         }
+    }
+
+    private fun listenVoiceParticipantsForChannels(
+        db: FirebaseFirestore,
+        communityId: String,
+        voiceChannels: List<CommunityChannel>
+    ) {
+        val activeIds = voiceChannels.map { it.id }.toSet()
+        voiceParticipantRegs.keys.filter { it !in activeIds }.forEach { gone ->
+            runCatching { voiceParticipantRegs.remove(gone)?.remove() }
+        }
+        if (voiceChannels.isEmpty()) {
+            _voiceParticipantsByChannel.value = emptyMap()
+            return
+        }
+        voiceChannels.forEach { ch ->
+            if (voiceParticipantRegs.containsKey(ch.id)) return@forEach
+            val reg = runCatching {
+                db.collection(COL_COMMUNITIES).document(communityId)
+                    .collection(SUBCOL_CHANNELS).document(ch.id)
+                    .collection(SUBCOL_VOICE_PARTICIPANTS)
+                    .addSnapshotListener { snap, err ->
+                        if (err != null || snap == null) return@addSnapshotListener
+                        val parts = snap.documents.mapNotNull { it.data?.let(VoiceRoomParticipant::fromMap) }
+                            .sortedBy { it.joinedAtMs }
+                        val nextMap = _voiceParticipantsByChannel.value.toMutableMap()
+                        nextMap[ch.id] = parts
+                        _voiceParticipantsByChannel.value = nextMap
+                        val servers = _activeVoiceServers.value.toMutableSet()
+                        if (nextMap.values.any { it.isNotEmpty() }) servers.add(communityId) else servers.remove(communityId)
+                        _activeVoiceServers.value = servers
+                    }
+            }.getOrNull()
+            if (reg != null) voiceParticipantRegs[ch.id] = reg
+        }
+    }
+
+    fun stopChannelListenersOnly() {
+        runCatching { channelsReg?.remove() }
+        channelsReg = null
+        voiceParticipantRegs.values.forEach { runCatching { it.remove() } }
+        voiceParticipantRegs.clear()
+        _voiceParticipantsByChannel.value = emptyMap()
     }
 
     fun listenChannelMessages(context: Context, communityId: String, channelId: String) {
@@ -173,9 +227,8 @@ object CommunityHubRepository {
     }
 
     fun stopRoomListeners() {
-        runCatching { channelsReg?.remove() }
+        stopChannelListenersOnly()
         runCatching { messagesReg?.remove() }
-        channelsReg = null
         messagesReg = null
     }
 
@@ -235,17 +288,20 @@ object CommunityHubRepository {
 
         val defaultChannels = when (type) {
             CommunityHubType.SERVER -> listOf(
-                CommunityChannel("announcements", id, "announcements", ChannelKind.ANNOUNCEMENT, order = 0, createdAtMs = now),
-                CommunityChannel("general", id, "general", ChannelKind.TEXT, order = 1, createdAtMs = now),
-                CommunityChannel("media", id, "media", ChannelKind.TEXT, order = 2, createdAtMs = now),
-                CommunityChannel("general_voice", id, "General Voice", ChannelKind.VOICE, order = 3, createdAtMs = now)
+                CommunityChannel("welcome", id, "welcome", ChannelKind.TEXT, ChannelCategory.WELCOME, "✨", order = 0, createdAtMs = now),
+                CommunityChannel("rules", id, "rules", ChannelKind.ANNOUNCEMENT, ChannelCategory.WELCOME, "📜", order = 1, createdAtMs = now),
+                CommunityChannel("announcements", id, "announcements", ChannelKind.ANNOUNCEMENT, ChannelCategory.ENTRANCE, "📢", order = 2, createdAtMs = now),
+                CommunityChannel("general", id, "general", ChannelKind.TEXT, ChannelCategory.CHAT, "", order = 3, createdAtMs = now),
+                CommunityChannel("help", id, "help", ChannelKind.TEXT, ChannelCategory.CHAT, "❓", order = 4, createdAtMs = now),
+                CommunityChannel("general_voice", id, "General Voice", ChannelKind.VOICE, ChannelCategory.VOICE, "🔊", order = 5, createdAtMs = now),
+                CommunityChannel("hangout_room", id, "Hangout Room", ChannelKind.VOICE, ChannelCategory.VOICE, "🎧", order = 6, createdAtMs = now)
             )
             CommunityHubType.CHANNEL -> listOf(
-                CommunityChannel("broadcast", id, "broadcast", ChannelKind.ANNOUNCEMENT, order = 0, createdAtMs = now)
+                CommunityChannel("broadcast", id, "broadcast", ChannelKind.ANNOUNCEMENT, ChannelCategory.ENTRANCE, "📣", order = 0, createdAtMs = now)
             )
             CommunityHubType.GROUP -> listOf(
-                CommunityChannel("general", id, "general", ChannelKind.TEXT, order = 0, createdAtMs = now),
-                CommunityChannel("voice_call", id, "Group Voice Room", ChannelKind.VOICE, order = 1, createdAtMs = now)
+                CommunityChannel("general", id, "general", ChannelKind.TEXT, ChannelCategory.CHAT, "", order = 0, createdAtMs = now),
+                CommunityChannel("voice_call", id, "Group Voice Room", ChannelKind.VOICE, ChannelCategory.VOICE, "🔊", order = 1, createdAtMs = now)
             )
         }
 
@@ -536,7 +592,12 @@ object CommunityHubRepository {
                 val snap = docRef.get().awaitTask() ?: return@runCatching
                 if (!snap.exists()) {
                     docRef.set(hub.toMap(), SetOptions.merge()).awaitTask()
-                    defaultChannelsForSeed(hub.id).forEach { ch ->
+                }
+                // Idempotently ensure new Discord-style categories & channels exist without overwriting messages
+                val existingChSnap = docRef.collection(SUBCOL_CHANNELS).get().awaitTask()
+                val existingChIds = existingChSnap?.documents?.map { it.id }?.toSet().orEmpty()
+                defaultChannelsForSeed(hub.id).forEach { ch ->
+                    if (ch.id !in existingChIds) {
                         docRef.collection(SUBCOL_CHANNELS).document(ch.id)
                             .set(ch.toMap(), SetOptions.merge())
                             .awaitTask()
@@ -682,19 +743,23 @@ object CommunityHubRepository {
 
     fun defaultChannelsForSeed(communityId: String): List<CommunityChannel> = when (communityId) {
         "channel_tech_ai" -> listOf(
-            CommunityChannel("broadcast", communityId, "announcements", ChannelKind.ANNOUNCEMENT, order = 0)
+            CommunityChannel("broadcast", communityId, "announcements", ChannelKind.ANNOUNCEMENT, ChannelCategory.ENTRANCE, "📣", order = 0)
         )
         "group_study_help" -> listOf(
-            CommunityChannel("general", communityId, "general", ChannelKind.TEXT, order = 0),
-            CommunityChannel("study_voice", communityId, "Study Voice", ChannelKind.VOICE, order = 1)
+            CommunityChannel("general", communityId, "general", ChannelKind.TEXT, ChannelCategory.CHAT, "", order = 0),
+            CommunityChannel("study_voice", communityId, "Study Voice", ChannelKind.VOICE, ChannelCategory.VOICE, "🔊", order = 1)
         )
         else -> listOf(
-            CommunityChannel("announcements", communityId, "announcements", ChannelKind.ANNOUNCEMENT, order = 0),
-            CommunityChannel("general", communityId, "general", ChannelKind.TEXT, order = 1),
-            CommunityChannel("media", communityId, "media", ChannelKind.TEXT, order = 2),
-            CommunityChannel("help", communityId, "help", ChannelKind.TEXT, order = 3),
-            CommunityChannel("general_voice", communityId, "General Voice", ChannelKind.VOICE, order = 4),
-            CommunityChannel("hangout_room", communityId, "Hangout Room", ChannelKind.VOICE, order = 5)
+            CommunityChannel("welcome", communityId, "welcome", ChannelKind.TEXT, ChannelCategory.WELCOME, "✨", order = 0),
+            CommunityChannel("about_us", communityId, "about-us", ChannelKind.ANNOUNCEMENT, ChannelCategory.WELCOME, "🌐", order = 1),
+            CommunityChannel("rules", communityId, "rules", ChannelKind.ANNOUNCEMENT, ChannelCategory.WELCOME, "📜", order = 2),
+            CommunityChannel("announcements", communityId, "announcements", ChannelKind.ANNOUNCEMENT, ChannelCategory.ENTRANCE, "📢", order = 3),
+            CommunityChannel("updates_log", communityId, "updates-log", ChannelKind.ANNOUNCEMENT, ChannelCategory.ENTRANCE, "🚀", order = 4),
+            CommunityChannel("media", communityId, "media", ChannelKind.TEXT, ChannelCategory.ENTRANCE, "🎬", order = 5),
+            CommunityChannel("general", communityId, "general", ChannelKind.TEXT, ChannelCategory.CHAT, "", order = 6),
+            CommunityChannel("help", communityId, "help", ChannelKind.TEXT, ChannelCategory.CHAT, "❓", order = 7),
+            CommunityChannel("general_voice", communityId, "General Voice", ChannelKind.VOICE, ChannelCategory.VOICE, "🔊", order = 8),
+            CommunityChannel("hangout_room", communityId, "Hangout Room", ChannelKind.VOICE, ChannelCategory.VOICE, "🎧", order = 9)
         )
     }
 }

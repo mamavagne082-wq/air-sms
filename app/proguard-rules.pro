@@ -17,6 +17,7 @@
 -keep class com.airhybrid.app.core.CommunityMessage { *; }
 -keep class com.airhybrid.app.core.CommunitySubRoom { *; }
 -keep class com.airhybrid.app.core.CommunityHubType { *; }
+-keep class com.airhybrid.app.core.ChannelCategory { *; }
 -keep class com.airhybrid.app.core.ChannelKind { *; }
 -keep class com.airhybrid.app.core.CommunityChannel { *; }
 -keep class com.airhybrid.app.core.CommunityHubItem { *; }

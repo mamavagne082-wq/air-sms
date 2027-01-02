@@ -15,6 +15,27 @@ enum class CommunityHubType(val code: String, val badgeLabel: String) {
     }
 }
 
+enum class ChannelCategory(val code: String, val headerTitle: String) {
+    WELCOME("WELCOME", "👋 | WELCOME"),
+    ENTRANCE("ENTRANCE", "📢 | ENTRANCE"),
+    CHAT("CHAT", "💬 | CHAT"),
+    VOICE("VOICE", "🔊 | VOICE ROOMS");
+
+    companion object {
+        fun fromCode(raw: String?, kind: ChannelKind, id: String): ChannelCategory {
+            val match = entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) }
+            if (match != null) return match
+            val cleanId = id.lowercase()
+            return when {
+                kind == ChannelKind.VOICE -> VOICE
+                cleanId in setOf("welcome", "about_us", "about-us", "rules", "verify") -> WELCOME
+                kind == ChannelKind.ANNOUNCEMENT || cleanId in setOf("announcements", "announcement", "updates_log", "updates-log", "media") -> ENTRANCE
+                else -> CHAT
+            }
+        }
+    }
+}
+
 enum class ChannelKind(val code: String, val categoryLabel: String, val prefix: String) {
     ANNOUNCEMENT("ANNOUNCEMENT", "ANNOUNCEMENTS", "📢"),
     TEXT("TEXT", "TEXT CHANNELS", "#"),
@@ -31,14 +52,17 @@ data class CommunityChannel(
     val communityId: String,
     val name: String,
     val kind: ChannelKind = ChannelKind.TEXT,
+    val category: ChannelCategory = ChannelCategory.fromCode(null, kind, id),
+    val iconEmoji: String = "",
     val locked: Boolean = false,
+    val unreadCount: Int = 0,
     val order: Int = 0,
     val createdAtMs: Long = System.currentTimeMillis()
 ) {
     fun displayTitle(): String = when (kind) {
-        ChannelKind.ANNOUNCEMENT -> "📢 $name"
-        ChannelKind.TEXT -> "#$name"
-        ChannelKind.VOICE -> "🔊 $name"
+        ChannelKind.ANNOUNCEMENT -> "${iconEmoji.ifBlank { "📢" }} | $name"
+        ChannelKind.TEXT -> "# ${if (iconEmoji.isNotBlank()) "$iconEmoji | " else ""}$name"
+        ChannelKind.VOICE -> "${iconEmoji.ifBlank { "🔊" }} $name"
     }
 
     fun toMap(): Map<String, Any> = hashMapOf(
@@ -46,7 +70,10 @@ data class CommunityChannel(
         "communityId" to communityId,
         "name" to name,
         "kind" to kind.name,
+        "category" to category.name,
+        "iconEmoji" to iconEmoji,
         "locked" to locked,
+        "unreadCount" to unreadCount,
         "order" to order,
         "createdAtMs" to createdAtMs
     )
@@ -56,7 +83,10 @@ data class CommunityChannel(
         put("communityId", communityId)
         put("name", name)
         put("kind", kind.name)
+        put("category", category.name)
+        put("iconEmoji", iconEmoji)
         put("locked", locked)
+        put("unreadCount", unreadCount)
         put("order", order)
         put("createdAtMs", createdAtMs)
     }
@@ -67,12 +97,17 @@ data class CommunityChannel(
             val cid = (map["communityId"] as? String)?.trim().orEmpty()
             val name = (map["name"] as? String)?.trim().orEmpty()
             if (id.isEmpty() || name.isEmpty()) return null
+            val kind = ChannelKind.fromCode(map["kind"] as? String)
+            val cat = ChannelCategory.fromCode(map["category"] as? String, kind, id)
             return CommunityChannel(
                 id = id,
                 communityId = cid,
                 name = name,
-                kind = ChannelKind.fromCode(map["kind"] as? String),
+                kind = kind,
+                category = cat,
+                iconEmoji = (map["iconEmoji"] as? String).orEmpty(),
                 locked = map["locked"] as? Boolean ?: false,
+                unreadCount = (map["unreadCount"] as? Number)?.toInt() ?: 0,
                 order = (map["order"] as? Number)?.toInt() ?: 0,
                 createdAtMs = (map["createdAtMs"] as? Number)?.toLong() ?: System.currentTimeMillis()
             )
@@ -82,12 +117,17 @@ data class CommunityChannel(
             val id = o.optString("id").trim()
             val name = o.optString("name").trim()
             if (id.isEmpty() || name.isEmpty()) return null
+            val kind = ChannelKind.fromCode(o.optString("kind"))
+            val cat = ChannelCategory.fromCode(o.optString("category"), kind, id)
             CommunityChannel(
                 id = id,
                 communityId = o.optString("communityId"),
                 name = name,
-                kind = ChannelKind.fromCode(o.optString("kind")),
+                kind = kind,
+                category = cat,
+                iconEmoji = o.optString("iconEmoji"),
                 locked = o.optBoolean("locked", false),
+                unreadCount = o.optInt("unreadCount", 0),
                 order = o.optInt("order", 0),
                 createdAtMs = o.optLong("createdAtMs", System.currentTimeMillis())
             )

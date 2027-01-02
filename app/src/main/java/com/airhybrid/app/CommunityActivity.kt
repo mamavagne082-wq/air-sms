@@ -27,6 +27,7 @@ import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.airhybrid.app.core.AppStore
+import com.airhybrid.app.core.ChannelCategory
 import com.airhybrid.app.core.ChannelKind
 import com.airhybrid.app.core.ChannelPost
 import com.airhybrid.app.core.CommunityChannel
@@ -66,13 +67,16 @@ class CommunityActivity : AppCompatActivity() {
     private lateinit var voiceEngine: CommunityVoiceEngine
 
     private var communityId: String = CommunityHubItem.GLOBAL_SERVER_ID
+    private var requestedChannelId: String = ""
+    private var autoJoinVoice: Boolean = false
     private var currentHub: CommunityHubItem? = null
     private var channels: List<CommunityChannel> = emptyList()
     private var activeChannel: CommunityChannel? = null
     private var categoryExpandedState = mutableMapOf(
-        ChannelKind.ANNOUNCEMENT to true,
-        ChannelKind.TEXT to true,
-        ChannelKind.VOICE to true
+        ChannelCategory.WELCOME to true,
+        ChannelCategory.ENTRANCE to true,
+        ChannelCategory.CHAT to true,
+        ChannelCategory.VOICE to true
     )
 
     private var replyTarget: ChannelPost? = null
@@ -146,6 +150,8 @@ class CommunityActivity : AppCompatActivity() {
         communityId = intent.getStringExtra(EXTRA_COMMUNITY_ID)
             ?.takeIf { it.isNotBlank() }
             ?: CommunityHubItem.GLOBAL_SERVER_ID
+        requestedChannelId = intent.getStringExtra(EXTRA_CHANNEL_ID).orEmpty()
+        autoJoinVoice = intent.getBooleanExtra(EXTRA_AUTO_JOIN_VOICE, false)
 
         bindViews()
         setupListeners()
@@ -266,12 +272,19 @@ class CommunityActivity : AppCompatActivity() {
             CommunityHubRepository.channelsFlow.collect { chList ->
                 channels = chList
                 if (chList.isNotEmpty()) {
-                    val currentId = activeChannel?.id
-                    val matched = chList.firstOrNull { it.id == currentId }
+                    val targetId = if (activeChannel == null && requestedChannelId.isNotBlank()) {
+                        requestedChannelId
+                    } else {
+                        activeChannel?.id
+                    }
+                    val matched = chList.firstOrNull { it.id == targetId }
                         ?: chList.firstOrNull { it.kind == ChannelKind.TEXT }
                         ?: chList.first()
                     if (activeChannel?.id != matched.id) {
-                        selectChannel(matched)
+                        val shouldJoinVoice = matched.kind == ChannelKind.VOICE &&
+                            (autoJoinVoice || requestedChannelId == matched.id)
+                        autoJoinVoice = false
+                        selectChannel(matched, joinVoiceIfRoom = shouldJoinVoice)
                     } else {
                         activeChannel = matched
                         updateComposerPermissions()
@@ -354,48 +367,54 @@ class CommunityActivity : AppCompatActivity() {
 
         // Expandable Discord Categories Drawer
         containerCategoryDrawer.removeAllViews()
-        listOf(ChannelKind.ANNOUNCEMENT, ChannelKind.TEXT, ChannelKind.VOICE).forEach { kind ->
-            val listForKind = channels.filter { it.kind == kind }
-            val expanded = categoryExpandedState[kind] != false
+        ChannelCategory.entries.forEach { cat ->
+            val listForCat = channels.filter { it.category == cat }
+            if (listForCat.isEmpty() && myHubRole().rank < StaffRole.ADMIN.rank) return@forEach
+            val expanded = categoryExpandedState[cat] != false
             val catHeader = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(8, 12, 8, 8)
             }
             val titleTv = TextView(this).apply {
-                text = "${if (expanded) "▼" else "▶"}  ${kind.categoryLabel} (${listForKind.size})"
-                setTextColor(Color.parseColor("#94A3B8"))
-                textSize = 11f
+                text = "${cat.headerTitle}  ${if (expanded) "⌄" else "›"}"
+                setTextColor(Color.parseColor("#949BA4"))
+                textSize = 11.5f
                 setTypeface(null, android.graphics.Typeface.BOLD)
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 setOnClickListener {
-                    categoryExpandedState[kind] = !expanded
+                    categoryExpandedState[cat] = !expanded
                     renderChannelControls()
                 }
             }
             catHeader.addView(titleTv)
             if (myHubRole().rank >= StaffRole.ADMIN.rank) {
+                val defaultKind = when (cat) {
+                    ChannelCategory.ENTRANCE -> ChannelKind.ANNOUNCEMENT
+                    ChannelCategory.VOICE -> ChannelKind.VOICE
+                    else -> ChannelKind.TEXT
+                }
                 val addBtn = TextView(this).apply {
                     text = "+ Add"
-                    setTextColor(Color.parseColor("#25D366"))
+                    setTextColor(Color.parseColor("#23A55A"))
                     textSize = 11f
                     setTypeface(null, android.graphics.Typeface.BOLD)
                     setPadding(16, 4, 8, 4)
-                    setOnClickListener { showCreateChannelDialog(kind) }
+                    setOnClickListener { showCreateChannelDialog(defaultKind) }
                 }
                 catHeader.addView(addBtn)
             }
             containerCategoryDrawer.addView(catHeader)
 
             if (expanded) {
-                listForKind.forEach { ch ->
+                listForCat.forEach { ch ->
                     val isSel = ch.id == activeId
                     val row = TextView(this).apply {
                         text = if (ch.locked) "   ${ch.displayTitle()}  🔒" else "   ${ch.displayTitle()}"
-                        setTextColor(Color.parseColor(if (isSel) "#25D366" else "#E2E8F0"))
+                        setTextColor(Color.parseColor(if (isSel) "#FFFFFF" else "#B5BAC1"))
                         setBackgroundResource(if (isSel) R.drawable.bg_input_bar else 0)
                         setPadding(16, 14, 16, 14)
-                        textSize = 13f
+                        textSize = 13.5f
                         setOnClickListener {
                             selectChannel(ch)
                             panelCategoryDrawer.visibility = View.GONE
@@ -413,8 +432,9 @@ class CommunityActivity : AppCompatActivity() {
         }
     }
 
-    private fun selectChannel(ch: CommunityChannel) {
+    private fun selectChannel(ch: CommunityChannel, joinVoiceIfRoom: Boolean = ch.kind == ChannelKind.VOICE) {
         activeChannel = ch
+        requestedChannelId = ch.id
         renderChannelControls()
         currentHub?.let { renderHubHeader(it) }
         updateComposerPermissions()
@@ -422,7 +442,7 @@ class CommunityActivity : AppCompatActivity() {
         if (ch.kind == ChannelKind.VOICE) {
             layoutVoiceStage.visibility = View.VISIBLE
             tvVoiceStageTitle.text = "🔊 ${ch.name} • Cloudflare TURN"
-            requestMicAndJoinVoice(ch)
+            if (joinVoiceIfRoom) requestMicAndJoinVoice(ch)
         } else {
             if (voiceEngine.joinedRoom.value == null) {
                 layoutVoiceStage.visibility = View.GONE
@@ -1209,10 +1229,19 @@ class CommunityActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_COMMUNITY_ID = "community_id"
+        const val EXTRA_CHANNEL_ID = "channel_id"
+        const val EXTRA_AUTO_JOIN_VOICE = "auto_join_voice"
 
-        fun start(context: Context, communityId: String = CommunityHubItem.GLOBAL_SERVER_ID) {
+        fun start(
+            context: Context,
+            communityId: String = CommunityHubItem.GLOBAL_SERVER_ID,
+            channelId: String = "",
+            autoJoinVoice: Boolean = false
+        ) {
             val intent = Intent(context, CommunityActivity::class.java).apply {
                 putExtra(EXTRA_COMMUNITY_ID, communityId)
+                if (channelId.isNotBlank()) putExtra(EXTRA_CHANNEL_ID, channelId)
+                if (autoJoinVoice) putExtra(EXTRA_AUTO_JOIN_VOICE, true)
             }
             context.startActivity(intent)
         }

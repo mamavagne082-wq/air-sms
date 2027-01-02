@@ -50,11 +50,15 @@ import com.airhybrid.app.core.AppStore
 import com.airhybrid.app.core.AppTheme
 import com.airhybrid.app.core.AppUpdater
 import com.airhybrid.app.core.CallLogEntry
+import com.airhybrid.app.core.ChannelCategory
+import com.airhybrid.app.core.ChannelKind
 import com.airhybrid.app.core.ChatMessage
+import com.airhybrid.app.core.CommunityChannel
 import com.airhybrid.app.core.CommunityHubItem
 import com.airhybrid.app.core.CommunityHubRepository
 import com.airhybrid.app.core.CommunityHubType
 import com.airhybrid.app.core.CryptoManager
+import com.airhybrid.app.core.VoiceRoomParticipant
 import com.airhybrid.app.core.DiscoverUser
 import com.airhybrid.app.core.DriveBackupManager
 import com.airhybrid.app.core.DriveOpResult
@@ -232,15 +236,40 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvSuspendedMessage: TextView
     private lateinit var tvSuspendedDetails: TextView
 
-    // Unified Community Hub (Discord Servers + Telegram Channels + Groups)
+    // Authentic Discord 2-Column Community Hub
+    private lateinit var layoutHomeTopBar: View
+    private lateinit var pillDiscordHomeActive: View
+    private lateinit var btnDiscordHome: TextView
+    private lateinit var containerDiscordServerRail: android.widget.LinearLayout
+    private lateinit var panelDiscordRightMain: View
+    private lateinit var layoutDiscordServerPanel: View
+    private lateinit var tvDiscordServerName: TextView
+    private lateinit var etDiscordChannelSearch: EditText
+    private lateinit var containerDiscordChannelTree: android.widget.LinearLayout
+    private lateinit var layoutDiscordMessagesPanel: View
+    private lateinit var btnDiscordMsgRequests: TextView
+    private lateinit var etDiscordMsgSearch: EditText
     private lateinit var chipHubAll: TextView
-    private lateinit var chipHubServers: TextView
     private lateinit var chipHubChannels: TextView
     private lateinit var chipHubGroups: TextView
     private lateinit var containerCommunityHubs: android.widget.LinearLayout
     private lateinit var btnFabNewChat: ImageButton
+
     private var hubFilterType: CommunityHubType? = null
     private var allHubItems: List<CommunityHubItem> = emptyList()
+    private var discordSelectedServerId: String? = CommunityHubItem.GLOBAL_SERVER_ID
+    private var discordPreviewChannels: List<CommunityChannel> =
+        CommunityHubRepository.defaultChannelsForSeed(CommunityHubItem.GLOBAL_SERVER_ID)
+    private var discordVoiceParticipantsByChannel: Map<String, List<VoiceRoomParticipant>> = emptyMap()
+    private var discordActiveVoiceServers: Set<String> = emptySet()
+    private var discordCategoryExpanded = mutableMapOf(
+        ChannelCategory.WELCOME to true,
+        ChannelCategory.ENTRANCE to true,
+        ChannelCategory.CHAT to true,
+        ChannelCategory.VOICE to true
+    )
+    private var discordChannelQuery: String = ""
+    private var discordMsgQuery: String = ""
 
     // App Lock views
     private lateinit var layoutAppLockScreen: View
@@ -597,6 +626,9 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     tvNavRequestsBadge.visibility = View.GONE
                 }
+                if (::btnDiscordMsgRequests.isInitialized) {
+                    btnDiscordMsgRequests.text = "✉ $count"
+                }
                 refreshDiscoverDirectory(store.getDiscoverUsers())
             }
         }
@@ -619,7 +651,32 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             CommunityHubRepository.communitiesFlow.collect { list ->
                 allHubItems = list
-                renderCommunityHubList()
+                val servers = list.filter { it.type == CommunityHubType.SERVER }
+                if (discordSelectedServerId != null && servers.none { it.id == discordSelectedServerId }) {
+                    discordSelectedServerId = servers.firstOrNull()?.id
+                    discordSelectedServerId?.let {
+                        CommunityHubRepository.listenCommunityChannels(this@MainActivity, it)
+                    }
+                }
+                renderDiscordCommunityUi()
+            }
+        }
+        lifecycleScope.launch {
+            CommunityHubRepository.channelsFlow.collect { chList ->
+                discordPreviewChannels = chList
+                renderDiscordRightPanel()
+            }
+        }
+        lifecycleScope.launch {
+            CommunityHubRepository.voiceParticipantsByChannelFlow.collect { map ->
+                discordVoiceParticipantsByChannel = map
+                renderDiscordRightPanel()
+            }
+        }
+        lifecycleScope.launch {
+            CommunityHubRepository.activeVoiceServersFlow.collect { set ->
+                discordActiveVoiceServers = set
+                renderDiscordServerRail()
             }
         }
         lifecycleScope.launch {
@@ -692,52 +749,430 @@ class MainActivity : AppCompatActivity() {
         hubFilterType = type
         listOf(
             chipHubAll to null,
-            chipHubServers to CommunityHubType.SERVER,
             chipHubChannels to CommunityHubType.CHANNEL,
             chipHubGroups to CommunityHubType.GROUP
         ).forEach { (tv, t) ->
             val sel = t == type
             tv.setBackgroundResource(if (sel) R.drawable.bg_chip_active else R.drawable.bg_chip_inactive)
-            tv.setTextColor(android.graphics.Color.parseColor(if (sel) "#0B141A" else "#8696A0"))
+            tv.backgroundTintList = ColorStateList.valueOf(
+                android.graphics.Color.parseColor(if (sel) "#5865F2" else "#1E1F22")
+            )
+            tv.setTextColor(android.graphics.Color.parseColor(if (sel) "#FFFFFF" else "#B5BAC1"))
         }
-        renderCommunityHubList()
+        renderDiscordMessagesList()
     }
 
-    private fun renderCommunityHubList() {
-        if (!::containerCommunityHubs.isInitialized) return
-        val items = when (val f = hubFilterType) {
-            null -> allHubItems
-            else -> allHubItems.filter { it.type == f }
+    private fun renderDiscordCommunityUi() {
+        renderDiscordServerRail()
+        renderDiscordRightPanel()
+    }
+
+    private fun makeDiscordPanelBg(): android.graphics.drawable.GradientDrawable {
+        val r = 16f * resources.displayMetrics.density
+        return android.graphics.drawable.GradientDrawable().apply {
+            setColor(android.graphics.Color.parseColor("#2B2D31"))
+            cornerRadii = floatArrayOf(r, r, 0f, 0f, 0f, 0f, 0f, 0f)
         }
+    }
+
+    private fun selectDiscordHomeMode() {
+        discordSelectedServerId = null
+        renderDiscordCommunityUi()
+    }
+
+    private fun selectDiscordServer(serverId: String) {
+        discordSelectedServerId = serverId
+        discordChannelQuery = ""
+        getSharedPreferences("am_hub_read", Context.MODE_PRIVATE)
+            .edit().putLong("srv_$serverId", System.currentTimeMillis()).apply()
+        if (::etDiscordChannelSearch.isInitialized) etDiscordChannelSearch.setText("")
+        discordPreviewChannels = CommunityHubRepository.defaultChannelsForSeed(serverId)
+        CommunityHubRepository.listenCommunityChannels(this, serverId)
+        renderDiscordCommunityUi()
+    }
+
+    private fun renderDiscordServerRail() {
+        if (!::containerDiscordServerRail.isInitialized || !::btnDiscordHome.isInitialized) return
+        val density = resources.displayMetrics.density
+        val homeActive = discordSelectedServerId == null
+
+        pillDiscordHomeActive.visibility = if (homeActive) View.VISIBLE else View.GONE
+        btnDiscordHome.background = android.graphics.drawable.GradientDrawable().apply {
+            setColor(android.graphics.Color.parseColor(if (homeActive) "#5865F2" else "#313338"))
+            cornerRadius = (if (homeActive) 15f else 24f) * density
+        }
+
+        containerDiscordServerRail.removeAllViews()
+        val servers = allHubItems.filter { it.type == CommunityHubType.SERVER }
+        servers.forEach { srv ->
+            val selected = srv.id == discordSelectedServerId
+            val isPinnedGlobal = srv.pinned || srv.id == CommunityHubItem.GLOBAL_SERVER_ID
+            val hasVoice = discordActiveVoiceServers.contains(srv.id)
+
+            val rowFrame = android.widget.FrameLayout(this).apply {
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                    (56 * density).toInt()
+                )
+                setOnClickListener { selectDiscordServer(srv.id) }
+            }
+
+            if (selected) {
+                val pill = View(this).apply {
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        setColor(android.graphics.Color.WHITE)
+                        val pr = 4f * density
+                        cornerRadii = floatArrayOf(0f, 0f, pr, pr, pr, pr, 0f, 0f)
+                    }
+                    layoutParams = android.widget.FrameLayout.LayoutParams(
+                        (4 * density).toInt(),
+                        (36 * density).toInt(),
+                        android.view.Gravity.CENTER_VERTICAL or android.view.Gravity.START
+                    )
+                }
+                rowFrame.addView(pill)
+            }
+
+            val iconBgColor = when {
+                selected -> "#5865F2"
+                isPinnedGlobal -> "#23A55A"
+                else -> "#313338"
+            }
+            val iconTv = TextView(this).apply {
+                text = srv.iconEmoji.ifBlank { srv.name.take(1).uppercase() }
+                gravity = android.view.Gravity.CENTER
+                textSize = 21f
+                setTextColor(android.graphics.Color.WHITE)
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(android.graphics.Color.parseColor(iconBgColor))
+                    cornerRadius = (if (selected) 15f else 24f) * density
+                }
+                layoutParams = android.widget.FrameLayout.LayoutParams(
+                    (48 * density).toInt(),
+                    (48 * density).toInt(),
+                    android.view.Gravity.CENTER
+                )
+            }
+            rowFrame.addView(iconTv)
+
+            if (hasVoice) {
+                val voiceBadge = TextView(this).apply {
+                    text = "🔊"
+                    textSize = 9f
+                    gravity = android.view.Gravity.CENTER
+                    setTextColor(android.graphics.Color.WHITE)
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        setColor(android.graphics.Color.parseColor("#1E1F22"))
+                        setStroke((2 * density).toInt(), android.graphics.Color.parseColor("#23A55A"))
+                        cornerRadius = 99f * density
+                    }
+                    layoutParams = android.widget.FrameLayout.LayoutParams(
+                        (20 * density).toInt(),
+                        (20 * density).toInt(),
+                        android.view.Gravity.TOP or android.view.Gravity.END
+                    ).apply {
+                        topMargin = (2 * density).toInt()
+                        marginEnd = (6 * density).toInt()
+                    }
+                }
+                rowFrame.addView(voiceBadge)
+            }
+
+            val seenAt = getSharedPreferences("am_hub_read", Context.MODE_PRIVATE)
+                .getLong("srv_${srv.id}", 0L)
+            val unreadCnt = if (!selected && srv.lastActivityMs > seenAt) 1 else 0
+            if (unreadCnt > 0 || srv.verified) {
+                val badge = TextView(this).apply {
+                    text = if (unreadCnt > 0) unreadCnt.toString() else "✓"
+                    textSize = 9.5f
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                    gravity = android.view.Gravity.CENTER
+                    setTextColor(android.graphics.Color.WHITE)
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        setColor(android.graphics.Color.parseColor(if (unreadCnt > 0) "#DA373C" else "#1877F2"))
+                        setStroke((2 * density).toInt(), android.graphics.Color.parseColor("#1E1F22"))
+                        cornerRadius = 99f * density
+                    }
+                    layoutParams = android.widget.FrameLayout.LayoutParams(
+                        (18 * density).toInt(),
+                        (18 * density).toInt(),
+                        android.view.Gravity.BOTTOM or android.view.Gravity.END
+                    ).apply {
+                        bottomMargin = (2 * density).toInt()
+                        marginEnd = (6 * density).toInt()
+                    }
+                }
+                rowFrame.addView(badge)
+            }
+
+            containerDiscordServerRail.addView(rowFrame)
+        }
+    }
+
+    private fun renderDiscordRightPanel() {
+        if (!::layoutDiscordServerPanel.isInitialized || !::layoutDiscordMessagesPanel.isInitialized) return
+        val serverId = discordSelectedServerId
+        val selectedServer = if (serverId != null) {
+            allHubItems.firstOrNull { it.id == serverId && it.type == CommunityHubType.SERVER }
+        } else null
+
+        if (selectedServer == null) {
+            layoutDiscordServerPanel.visibility = View.GONE
+            layoutDiscordMessagesPanel.visibility = View.VISIBLE
+            renderDiscordMessagesList()
+        } else {
+            layoutDiscordMessagesPanel.visibility = View.GONE
+            layoutDiscordServerPanel.visibility = View.VISIBLE
+            renderDiscordServerChannelTree(selectedServer)
+        }
+    }
+
+    private fun renderDiscordServerChannelTree(server: CommunityHubItem) {
+        if (!::tvDiscordServerName.isInitialized || !::containerDiscordChannelTree.isInitialized) return
+        val density = resources.displayMetrics.density
+        val badgeRole = if (server.verified) StaffRole.ADMIN else StaffRole.USER
+        val crownPrefix = if (server.pinned || server.id == CommunityHubItem.GLOBAL_SERVER_ID) "👑 " else ""
+        VerifiedBadgeHelper.bindNameWithBadge(tvDiscordServerName, "$crownPrefix${server.name}", badgeRole)
+
+        containerDiscordChannelTree.removeAllViews()
+        val query = discordChannelQuery.trim().lowercase()
+        val myHubRole = server.roleFor(store.username, store.userId, store)
+        val channelsList = discordPreviewChannels.ifEmpty {
+            CommunityHubRepository.defaultChannelsForSeed(server.id)
+        }
+
+        ChannelCategory.entries.forEach { cat ->
+            val rawCatChannels = channelsList.filter { it.category == cat }
+            val filteredChannels = if (query.isEmpty()) rawCatChannels else {
+                rawCatChannels.filter { it.name.contains(query, ignoreCase = true) }
+            }
+            if (filteredChannels.isEmpty() && query.isNotEmpty()) return@forEach
+            if (filteredChannels.isEmpty() && myHubRole.rank < StaffRole.ADMIN.rank) return@forEach
+
+            val expanded = if (query.isNotEmpty()) true else (discordCategoryExpanded[cat] != false)
+            val catRow = android.widget.LinearLayout(this).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setPadding((8 * density).toInt(), (14 * density).toInt(), (8 * density).toInt(), (6 * density).toInt())
+                setOnClickListener {
+                    discordCategoryExpanded[cat] = !expanded
+                    renderDiscordServerChannelTree(server)
+                }
+            }
+            catRow.addView(TextView(this).apply {
+                text = "${cat.headerTitle}  ${if (expanded) "⌄" else "›"}"
+                setTextColor(android.graphics.Color.parseColor("#949BA4"))
+                textSize = 11.5f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    0,
+                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+                    1f
+                )
+            })
+            if (myHubRole.rank >= StaffRole.ADMIN.rank) {
+                catRow.addView(TextView(this).apply {
+                    text = "＋"
+                    setTextColor(android.graphics.Color.parseColor("#B5BAC1"))
+                    textSize = 15f
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                    setPadding((10 * density).toInt(), 0, (4 * density).toInt(), 0)
+                    setOnClickListener { showQuickCreateChannelInServer(server) }
+                })
+            }
+            containerDiscordChannelTree.addView(catRow)
+
+            if (expanded) {
+                filteredChannels.forEach { ch ->
+                    val isFirstDefault = ch.id == "welcome" || ch.id == "general"
+                    val row = android.widget.LinearLayout(this).apply {
+                        orientation = android.widget.LinearLayout.HORIZONTAL
+                        gravity = android.view.Gravity.CENTER_VERTICAL
+                        if (isFirstDefault) {
+                            background = android.graphics.drawable.GradientDrawable().apply {
+                                setColor(android.graphics.Color.parseColor("#35373C"))
+                                cornerRadius = 8f * density
+                            }
+                        }
+                        setPadding((10 * density).toInt(), (10 * density).toInt(), (10 * density).toInt(), (10 * density).toInt())
+                        layoutParams = android.widget.LinearLayout.LayoutParams(
+                            android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                            android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = (2 * density).toInt() }
+                        setOnClickListener {
+                            if (server.isBanned(store.username, store.userId, store)) {
+                                Toast.makeText(this@MainActivity, "You are banned from ${server.name}", Toast.LENGTH_SHORT).show()
+                                return@setOnClickListener
+                            }
+                            getSharedPreferences("am_hub_read", Context.MODE_PRIVATE).edit()
+                                .putLong("srv_${server.id}", System.currentTimeMillis())
+                                .putLong("ch_${server.id}_${ch.id}", System.currentTimeMillis())
+                                .apply()
+                            renderDiscordRightPanel()
+                            CommunityActivity.start(
+                                context = this@MainActivity,
+                                communityId = server.id,
+                                channelId = ch.id,
+                                autoJoinVoice = ch.kind == ChannelKind.VOICE
+                            )
+                        }
+                        setOnLongClickListener {
+                            if (myHubRole.rank >= StaffRole.ADMIN.rank) {
+                                showChannelQuickActionsDialog(server, ch)
+                            }
+                            true
+                        }
+                    }
+
+                    val prefixStr = when (ch.kind) {
+                        ChannelKind.VOICE -> "🔊"
+                        ChannelKind.ANNOUNCEMENT -> "#"
+                        ChannelKind.TEXT -> "#"
+                    }
+                    row.addView(TextView(this).apply {
+                        text = prefixStr
+                        setTextColor(android.graphics.Color.parseColor("#80848E"))
+                        textSize = if (ch.kind == ChannelKind.VOICE) 15f else 18f
+                        setTypeface(null, android.graphics.Typeface.BOLD)
+                        layoutParams = android.widget.LinearLayout.LayoutParams(
+                            (22 * density).toInt(),
+                            android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
+                        )
+                    })
+
+                    val emojiLead = if (ch.iconEmoji.isNotBlank() && ch.kind != ChannelKind.VOICE) {
+                        "${ch.iconEmoji} | "
+                    } else ""
+                    val lockSuffix = if (ch.locked || server.isLocked) " 🔒" else ""
+                    val titleLabel = if (ch.kind == ChannelKind.VOICE) ch.name else ch.name.uppercase(Locale.getDefault())
+                    row.addView(TextView(this).apply {
+                        text = "$emojiLead$titleLabel$lockSuffix"
+                        setTextColor(android.graphics.Color.parseColor(if (isFirstDefault) "#FFFFFF" else "#DBDEE1"))
+                        textSize = 14f
+                        setTypeface(null, android.graphics.Typeface.BOLD)
+                        maxLines = 1
+                        layoutParams = android.widget.LinearLayout.LayoutParams(
+                            0,
+                            android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+                            1f
+                        )
+                    })
+
+                    if (ch.kind == ChannelKind.ANNOUNCEMENT || ch.id == "welcome") {
+                        val chSeenAt = getSharedPreferences("am_hub_read", Context.MODE_PRIVATE)
+                            .getLong("ch_${server.id}_${ch.id}", 0L)
+                        val badgeNum = if (ch.unreadCount > 0) {
+                            ch.unreadCount
+                        } else if (server.lastActivityMs > chSeenAt) {
+                            1
+                        } else 0
+                        if (badgeNum > 0) {
+                            row.addView(TextView(this).apply {
+                                text = badgeNum.toString()
+                                textSize = 10.5f
+                                setTypeface(null, android.graphics.Typeface.BOLD)
+                                setTextColor(android.graphics.Color.WHITE)
+                                gravity = android.view.Gravity.CENTER
+                                background = android.graphics.drawable.GradientDrawable().apply {
+                                    setColor(android.graphics.Color.parseColor("#DA373C"))
+                                    cornerRadius = 99f * density
+                                }
+                                setPadding((7 * density).toInt(), (2 * density).toInt(), (7 * density).toInt(), (2 * density).toInt())
+                            })
+                        }
+                    }
+
+                    containerDiscordChannelTree.addView(row)
+
+                    // Show active live speakers directly underneath Voice Rooms (Discord style)
+                    if (ch.kind == ChannelKind.VOICE) {
+                        val speakers = discordVoiceParticipantsByChannel[ch.id].orEmpty()
+                        speakers.forEach { sp ->
+                            val spRow = android.widget.LinearLayout(this).apply {
+                                orientation = android.widget.LinearLayout.HORIZONTAL
+                                gravity = android.view.Gravity.CENTER_VERTICAL
+                                setPadding((30 * density).toInt(), (5 * density).toInt(), (10 * density).toInt(), (5 * density).toInt())
+                                setOnClickListener {
+                                    CommunityActivity.start(
+                                        context = this@MainActivity,
+                                        communityId = server.id,
+                                        channelId = ch.id,
+                                        autoJoinVoice = true
+                                    )
+                                }
+                            }
+                            spRow.addView(TextView(this).apply {
+                                text = sp.displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "U"
+                                textSize = 10.5f
+                                setTypeface(null, android.graphics.Typeface.BOLD)
+                                setTextColor(android.graphics.Color.WHITE)
+                                gravity = android.view.Gravity.CENTER
+                                background = android.graphics.drawable.GradientDrawable().apply {
+                                    setColor(android.graphics.Color.parseColor("#5865F2"))
+                                    cornerRadius = 99f * density
+                                }
+                                layoutParams = android.widget.LinearLayout.LayoutParams(
+                                    (22 * density).toInt(),
+                                    (22 * density).toInt()
+                                )
+                            })
+                            spRow.addView(TextView(this).apply {
+                                val badgeR = store.badgeRoleFor(sp.userId, sp.username, "")
+                                val micIcon = if (sp.effectiveMuted()) "🔇" else "🎙"
+                                VerifiedBadgeHelper.bindNameWithBadge(this, " ${sp.displayName} $micIcon", badgeR)
+                                setTextColor(android.graphics.Color.parseColor(if (sp.effectiveMuted()) "#949BA4" else "#23A55A"))
+                                textSize = 12.5f
+                                layoutParams = android.widget.LinearLayout.LayoutParams(
+                                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+                                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
+                                ).apply { marginStart = (6 * density).toInt() }
+                            })
+                            containerDiscordChannelTree.addView(spRow)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun renderDiscordMessagesList() {
+        if (!::containerCommunityHubs.isInitialized) return
+        val items = allHubItems.filter { it.type != CommunityHubType.SERVER }
+            .let { list ->
+                val f = hubFilterType
+                if (f == null) list else list.filter { it.type == f }
+            }
+            .let { list ->
+                val q = discordMsgQuery.trim()
+                if (q.isEmpty()) list else list.filter {
+                    it.name.contains(q, ignoreCase = true) ||
+                        it.description.contains(q, ignoreCase = true) ||
+                        it.lastMessagePreview.contains(q, ignoreCase = true)
+                }
+            }
+
         containerCommunityHubs.removeAllViews()
         val density = resources.displayMetrics.density
-
         if (items.isEmpty()) {
-            val tv = TextView(this).apply {
-                text = "No rooms in this filter yet.\nTap + below to create a Server, Broadcast Channel, or Group!"
-                setTextColor(android.graphics.Color.parseColor("#8696A0"))
-                textSize = 13.5f
+            containerCommunityHubs.addView(TextView(this).apply {
+                text = "No Broadcast Channels or Group Chats match.\nTap ＋ above or in the left rail to create one!"
+                setTextColor(android.graphics.Color.parseColor("#949BA4"))
+                textSize = 13f
                 gravity = android.view.Gravity.CENTER
-                setPadding(24, (56 * density).toInt(), 24, 24)
-            }
-            containerCommunityHubs.addView(tv)
+                setPadding(24, (48 * density).toInt(), 24, 24)
+            })
             return
         }
 
         items.forEach { hub ->
-            val isPinnedGlobal = hub.pinned || hub.id == CommunityHubItem.GLOBAL_SERVER_ID
-            val card = android.widget.LinearLayout(this).apply {
+            val row = android.widget.LinearLayout(this).apply {
                 orientation = android.widget.LinearLayout.HORIZONTAL
                 gravity = android.view.Gravity.CENTER_VERTICAL
-                setBackgroundResource(R.drawable.bg_input_bar)
-                backgroundTintList = ColorStateList.valueOf(
-                    android.graphics.Color.parseColor(if (isPinnedGlobal) "#103529" else "#162026")
-                )
-                setPadding((14 * density).toInt(), (13 * density).toInt(), (14 * density).toInt(), (13 * density).toInt())
+                setPadding((8 * density).toInt(), (10 * density).toInt(), (8 * density).toInt(), (10 * density).toInt())
                 layoutParams = android.widget.LinearLayout.LayoutParams(
                     android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
                     android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = (10 * density).toInt() }
+                ).apply { bottomMargin = (2 * density).toInt() }
                 setOnClickListener {
                     if (hub.isBanned(store.username, store.userId, store)) {
                         Toast.makeText(this@MainActivity, "You are banned from ${hub.name}", Toast.LENGTH_SHORT).show()
@@ -747,26 +1182,43 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            val iconTv = TextView(this).apply {
-                text = hub.iconEmoji.ifBlank { "💬" }
-                gravity = android.view.Gravity.CENTER
-                textSize = 20f
-                setBackgroundResource(R.drawable.bg_avatar_circle)
-                backgroundTintList = ColorStateList.valueOf(
-                    android.graphics.Color.parseColor(
-                        when (hub.type) {
-                            CommunityHubType.SERVER -> if (isPinnedGlobal) "#25D366" else "#1E293B"
-                            CommunityHubType.CHANNEL -> "#1E3A5F"
-                            CommunityHubType.GROUP -> "#2A2438"
-                        }
-                    )
-                )
+            val avatarBox = android.widget.FrameLayout(this).apply {
                 layoutParams = android.widget.LinearLayout.LayoutParams(
                     (46 * density).toInt(),
                     (46 * density).toInt()
                 )
             }
-            card.addView(iconTv)
+            avatarBox.addView(TextView(this).apply {
+                text = hub.iconEmoji.ifBlank { "💬" }
+                textSize = 20f
+                gravity = android.view.Gravity.CENTER
+                setTextColor(android.graphics.Color.WHITE)
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(
+                        android.graphics.Color.parseColor(
+                            if (hub.type == CommunityHubType.CHANNEL) "#5865F2" else "#23A55A"
+                        )
+                    )
+                    cornerRadius = 99f * density
+                }
+                layoutParams = android.widget.FrameLayout.LayoutParams(
+                    (44 * density).toInt(),
+                    (44 * density).toInt()
+                )
+            })
+            avatarBox.addView(View(this).apply {
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(android.graphics.Color.parseColor("#23A55A"))
+                    setStroke((2 * density).toInt(), android.graphics.Color.parseColor("#2B2D31"))
+                    cornerRadius = 99f * density
+                }
+                layoutParams = android.widget.FrameLayout.LayoutParams(
+                    (12 * density).toInt(),
+                    (12 * density).toInt(),
+                    android.view.Gravity.BOTTOM or android.view.Gravity.END
+                )
+            })
+            row.addView(avatarBox)
 
             val col = android.widget.LinearLayout(this).apply {
                 orientation = android.widget.LinearLayout.VERTICAL
@@ -774,49 +1226,179 @@ class MainActivity : AppCompatActivity() {
                     0,
                     android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
                     1f
-                ).apply { marginStart = (12 * density).toInt() }
+                ).apply { marginStart = (10 * density).toInt() }
             }
-
-            val titleTv = TextView(this).apply {
+            val topLine = android.widget.LinearLayout(this).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+            }
+            topLine.addView(TextView(this).apply {
                 val badgeRole = if (hub.verified) StaffRole.ADMIN else StaffRole.USER
-                val pinTag = if (isPinnedGlobal) "📌 " else ""
-                VerifiedBadgeHelper.bindNameWithBadge(this, "$pinTag${hub.name}", badgeRole)
+                VerifiedBadgeHelper.bindNameWithBadge(this, hub.name, badgeRole)
                 setTextColor(android.graphics.Color.WHITE)
-                textSize = 15f
+                textSize = 14.5f
                 setTypeface(null, android.graphics.Typeface.BOLD)
-            }
-            col.addView(titleTv)
+                maxLines = 1
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    0,
+                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+                    1f
+                )
+            })
+            topLine.addView(TextView(this).apply {
+                text = formatRelativeShort(hub.lastActivityMs)
+                setTextColor(android.graphics.Color.parseColor("#949BA4"))
+                textSize = 11f
+            })
+            col.addView(topLine)
 
-            val metaTv = TextView(this).apply {
-                val countLabel = if (hub.type == CommunityHubType.CHANNEL) {
-                    "${hub.subscriberCount} subscribers"
-                } else {
-                    "${hub.subscriberCount} members"
-                }
-                val preview = hub.lastMessagePreview.ifBlank { hub.description }.ifBlank { "Tap to open" }
-                text = "${hub.type.badgeLabel} • $countLabel\n$preview"
-                setTextColor(android.graphics.Color.parseColor(if (isPinnedGlobal) "#A7F3D0" else "#94A3B8"))
-                textSize = 11.5f
-                maxLines = 2
-                setPadding(0, 2, 0, 0)
+            val countWord = if (hub.type == CommunityHubType.CHANNEL) {
+                "${hub.subscriberCount} subs"
+            } else {
+                "${hub.subscriberCount} members"
             }
-            col.addView(metaTv)
-            card.addView(col)
+            col.addView(TextView(this).apply {
+                val msgPreview = hub.lastMessagePreview.ifBlank { hub.description }.ifBlank { "Tap to open" }
+                text = "${hub.type.badgeLabel} ($countWord) • $msgPreview"
+                setTextColor(android.graphics.Color.parseColor("#949BA4"))
+                textSize = 12f
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setPadding(0, (2 * density).toInt(), 0, 0)
+            })
+            row.addView(col)
 
-            val pill = TextView(this).apply {
-                text = if (isPinnedGlobal) "Pinned" else "Open"
-                setTextColor(android.graphics.Color.parseColor(if (isPinnedGlobal) "#0B141A" else "#25D366"))
-                setBackgroundResource(if (isPinnedGlobal) R.drawable.bg_chip_active else R.drawable.bg_chip_inactive)
-                if (isPinnedGlobal) backgroundTintList = ColorStateList.valueOf(android.graphics.Color.parseColor("#25D366"))
-                gravity = android.view.Gravity.CENTER
-                textSize = 11.5f
-                setTypeface(null, android.graphics.Typeface.BOLD)
-                setPadding((12 * density).toInt(), (6 * density).toInt(), (12 * density).toInt(), (6 * density).toInt())
-            }
-            card.addView(pill)
-
-            containerCommunityHubs.addView(card)
+            containerCommunityHubs.addView(row)
         }
+    }
+
+    private fun formatRelativeShort(ts: Long): String {
+        val diff = (System.currentTimeMillis() - ts).coerceAtLeast(0L)
+        return when {
+            diff < 60_000L -> "now"
+            diff < 3_600_000L -> "${diff / 60_000L}m"
+            diff < 86_400_000L -> "${diff / 3_600_000L}h"
+            else -> "${diff / 86_400_000L}d"
+        }
+    }
+
+    private fun showDiscordServerSettingsSheet() {
+        val srvId = discordSelectedServerId ?: return
+        val server = allHubItems.firstOrNull { it.id == srvId } ?: return
+        val myRole = server.roleFor(store.username, store.userId, store)
+        val sheet = BottomSheetDialog(this)
+        val density = resources.displayMetrics.density
+        val pad = (20 * density).toInt()
+        val sheetBg = android.graphics.drawable.GradientDrawable().apply {
+            setColor(android.graphics.Color.parseColor("#2B2D31"))
+            val r = 20f * density
+            cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+        }
+        val root = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            background = sheetBg
+            setPadding(pad, (16 * density).toInt(), pad, (26 * density).toInt())
+        }
+        root.addView(TextView(this).apply {
+            VerifiedBadgeHelper.bindNameWithBadge(
+                this,
+                "${server.iconEmoji} ${server.name}",
+                if (server.verified) StaffRole.ADMIN else StaffRole.USER,
+                "[${myRole.badge}]"
+            )
+            setTextColor(android.graphics.Color.WHITE)
+            textSize = 17f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+        })
+        root.addView(TextView(this).apply {
+            text = "Invite Code: ${server.inviteCode} (Tap to copy)"
+            setTextColor(android.graphics.Color.parseColor("#5865F2"))
+            textSize = 13f
+            setPadding(0, (8 * density).toInt(), 0, (14 * density).toInt())
+            setOnClickListener {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("AM Air Invite", server.inviteCode))
+                Toast.makeText(this@MainActivity, "Copied Invite Code: ${server.inviteCode}", Toast.LENGTH_SHORT).show()
+            }
+        })
+
+        fun addBtn(label: String, textColorHex: String = "#FFFFFF", bgHex: String = "#1E1F22", onClick: () -> Unit) {
+            root.addView(TextView(this).apply {
+                text = label
+                setTextColor(android.graphics.Color.parseColor(textColorHex))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(android.graphics.Color.parseColor(bgHex))
+                    cornerRadius = 10f * density
+                }
+                setPadding(24, 18, 24, 18)
+                textSize = 14f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = (8 * density).toInt() }
+                setOnClickListener {
+                    sheet.dismiss()
+                    onClick()
+                }
+            })
+        }
+
+        if (myRole.rank >= StaffRole.ADMIN.rank) {
+            addBtn("＋ Create Channel (Text / Announcement / Voice)", "#FFFFFF", "#23A55A") {
+                showQuickCreateChannelInServer(server)
+            }
+        }
+        addBtn("⚙ Open Server Settings & Moderation") {
+            CommunityActivity.start(this, server.id)
+        }
+        addBtn("＋ Create New Server / Channel / Group") {
+            showCreateCommunityBottomSheet()
+        }
+        sheet.setContentView(root)
+        sheet.show()
+    }
+
+    private fun showQuickCreateChannelInServer(server: CommunityHubItem) {
+        val input = EditText(this).apply {
+            hint = "Channel name (e.g. memes, voice-lounge)"
+            setPadding(44, 24, 44, 12)
+        }
+        val kinds = arrayOf("💬 Text Channel (#)", "📢 Announcement Channel (Read-Only)", "🔊 Voice Room (Cloudflare TURN)")
+        var chosenKind = ChannelKind.TEXT
+        AlertDialog.Builder(this)
+            .setTitle("Create Channel in ${server.name}")
+            .setSingleChoiceItems(kinds, 0) { _, idx ->
+                chosenKind = when (idx) {
+                    1 -> ChannelKind.ANNOUNCEMENT
+                    2 -> ChannelKind.VOICE
+                    else -> ChannelKind.TEXT
+                }
+            }
+            .setView(input)
+            .setPositiveButton("Create") { _, _ ->
+                val name = input.text?.toString()?.trim().orEmpty()
+                if (name.isNotEmpty()) {
+                    CommunityHubRepository.createChannel(this, server.id, name, chosenKind)
+                    Toast.makeText(this, "Created ${chosenKind.prefix} $name", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun showChannelQuickActionsDialog(server: CommunityHubItem, ch: CommunityChannel) {
+        val lockTxt = if (ch.locked) "Unlock Channel" else "Lock / Mute Channel"
+        AlertDialog.Builder(this)
+            .setTitle(ch.displayTitle())
+            .setItems(arrayOf(lockTxt, "Delete Channel")) { _, which ->
+                when (which) {
+                    0 -> CommunityHubRepository.setChannelLocked(this, server.id, ch.id, !ch.locked)
+                    1 -> CommunityHubRepository.deleteChannel(this, server.id, ch.id)
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
     }
 
     private fun showCreateCommunityBottomSheet() {
@@ -828,7 +1410,7 @@ class MainActivity : AppCompatActivity() {
         val density = resources.displayMetrics.density
         val pad = (22 * density).toInt()
         val sheetBg = android.graphics.drawable.GradientDrawable().apply {
-            setColor(android.graphics.Color.parseColor("#111B21"))
+            setColor(android.graphics.Color.parseColor("#2B2D31"))
             val r = 22f * density
             cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
         }
@@ -837,45 +1419,46 @@ class MainActivity : AppCompatActivity() {
             background = sheetBg
             setPadding(pad, (14 * density).toInt(), pad, (26 * density).toInt())
         }
-        val titleTv = TextView(this).apply {
-            text = "Create New…"
+        root.addView(TextView(this).apply {
+            text = "Create or Join"
             setTextColor(android.graphics.Color.WHITE)
-            textSize = 18f
+            textSize = 19f
             setTypeface(null, android.graphics.Typeface.BOLD)
             setPadding(0, 6, 0, (14 * density).toInt())
-        }
-        root.addView(titleTv)
+        })
 
-        fun addOptionCard(emoji: String, title: String, subtitle: String, type: CommunityHubType) {
+        fun addOptionCard(emoji: String, title: String, subtitle: String, accentHex: String, onTap: () -> Unit) {
             val row = android.widget.LinearLayout(this).apply {
                 orientation = android.widget.LinearLayout.HORIZONTAL
                 gravity = android.view.Gravity.CENTER_VERTICAL
-                setBackgroundResource(R.drawable.bg_input_bar)
-                backgroundTintList = ColorStateList.valueOf(android.graphics.Color.parseColor("#162026"))
-                setPadding((14 * density).toInt(), (14 * density).toInt(), (14 * density).toInt(), (14 * density).toInt())
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(android.graphics.Color.parseColor("#1E1F22"))
+                    cornerRadius = 12f * density
+                }
+                setPadding((14 * density).toInt(), (13 * density).toInt(), (14 * density).toInt(), (13 * density).toInt())
                 layoutParams = android.widget.LinearLayout.LayoutParams(
                     android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
                     android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { bottomMargin = (10 * density).toInt() }
                 setOnClickListener {
                     sheet.dismiss()
-                    when (type) {
-                        CommunityHubType.SERVER -> showCreateServerOrChannelDialog(CommunityHubType.SERVER)
-                        CommunityHubType.CHANNEL -> showCreateServerOrChannelDialog(CommunityHubType.CHANNEL)
-                        CommunityHubType.GROUP -> showCreatePrivateGroupDialog()
-                    }
+                    onTap()
                 }
             }
             val icon = TextView(this).apply {
                 text = emoji
-                textSize = 22f
+                textSize = 20f
                 gravity = android.view.Gravity.CENTER
-                layoutParams = android.widget.LinearLayout.LayoutParams((40 * density).toInt(), (40 * density).toInt())
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(android.graphics.Color.parseColor(accentHex))
+                    cornerRadius = 99f * density
+                }
+                layoutParams = android.widget.LinearLayout.LayoutParams((42 * density).toInt(), (42 * density).toInt())
             }
             val textCol = android.widget.LinearLayout(this).apply {
                 orientation = android.widget.LinearLayout.VERTICAL
                 layoutParams = android.widget.LinearLayout.LayoutParams(0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                    .apply { marginStart = (10 * density).toInt() }
+                    .apply { marginStart = (12 * density).toInt() }
             }
             textCol.addView(TextView(this).apply {
                 text = title
@@ -885,8 +1468,8 @@ class MainActivity : AppCompatActivity() {
             })
             textCol.addView(TextView(this).apply {
                 text = subtitle
-                setTextColor(android.graphics.Color.parseColor("#94A3B8"))
-                textSize = 12f
+                setTextColor(android.graphics.Color.parseColor("#949BA4"))
+                textSize = 11.5f
                 setPadding(0, 3, 0, 0)
             })
             row.addView(icon)
@@ -896,22 +1479,31 @@ class MainActivity : AppCompatActivity() {
 
         addOptionCard(
             "🏰",
-            "Community Server (Discord-style)",
-            "Multi-channel hub with Announcements, Text Channels & Live Voice Rooms",
-            CommunityHubType.SERVER
-        )
+            "Create Community Server (Discord-style)",
+            "Multi-channel hub with Welcome, Announcements, #general & Live Voice Rooms",
+            "#5865F2"
+        ) { showCreateServerOrChannelDialog(CommunityHubType.SERVER) }
+
         addOptionCard(
             "📣",
-            "Broadcast Channel (Telegram-style)",
-            "Admin-only posting channel where members read, react & view subscriber count",
-            CommunityHubType.CHANNEL
-        )
+            "Create Broadcast Channel (Telegram-style)",
+            "Admin-only posting where members read, react & view subscriber count",
+            "#1877F2"
+        ) { showCreateServerOrChannelDialog(CommunityHubType.CHANNEL) }
+
         addOptionCard(
             "👥",
-            "Group Chat (WhatsApp / Messenger-style)",
-            "Pick friends from your contacts, set group icon & name, and chat immediately",
-            CommunityHubType.GROUP
-        )
+            "Create Group Chat (WhatsApp / Messenger-style)",
+            "Pick friends from contacts, set group icon & name, and chat immediately",
+            "#23A55A"
+        ) { showCreatePrivateGroupDialog() }
+
+        addOptionCard(
+            "🔗",
+            "Join with Invite Link / Code",
+            "Enter a Server or Group Invite Code (e.g. AMGLOBAL)",
+            "#313338"
+        ) { showJoinByInviteCodeDialog() }
 
         sheet.setContentView(root)
         sheet.show()
@@ -961,7 +1553,11 @@ class MainActivity : AppCompatActivity() {
                         invitedUsernames = emptyList()
                     )
                     if (created != null) {
-                        CommunityActivity.start(this@MainActivity, created.id)
+                        if (created.type == CommunityHubType.SERVER) {
+                            selectDiscordServer(created.id)
+                        } else {
+                            CommunityActivity.start(this@MainActivity, created.id)
+                        }
                     } else {
                         Toast.makeText(this@MainActivity, "Failed to create $label (check internet)", Toast.LENGTH_SHORT).show()
                     }
@@ -989,7 +1585,7 @@ class MainActivity : AppCompatActivity() {
             addView(etName); addView(etEmoji)
         }
         val builder = AlertDialog.Builder(this)
-            .setTitle("New Community Group Chat")
+            .setTitle("New Group Chat")
             .setView(wrap)
         if (contacts.isNotEmpty()) {
             val labels = contacts.map { "${it.displayTitle()} (@${it.username})" }.toTypedArray()
@@ -1027,18 +1623,22 @@ class MainActivity : AppCompatActivity() {
 
     private fun showJoinByInviteCodeDialog() {
         val input = EditText(this).apply {
-            hint = "Enter 8-character Invite Code (e.g. AMGLOBAL)"
+            hint = "Enter Invite Link or Code (e.g. AMGLOBAL)"
             setPadding(44, 24, 44, 12)
         }
         AlertDialog.Builder(this)
-            .setTitle("Join via Invite Code")
+            .setTitle("Join Server or Group")
             .setView(input)
             .setPositiveButton("Join") { _, _ ->
-                val code = input.text?.toString()?.trim().orEmpty()
+                val raw = input.text?.toString()?.trim().orEmpty().substringAfterLast("/")
                 lifecycleScope.launch {
-                    val hub = CommunityHubRepository.joinByInviteCode(this@MainActivity, store, code)
+                    val hub = CommunityHubRepository.joinByInviteCode(this@MainActivity, store, raw)
                     if (hub != null) {
-                        CommunityActivity.start(this@MainActivity, hub.id)
+                        if (hub.type == CommunityHubType.SERVER) {
+                            selectDiscordServer(hub.id)
+                        } else {
+                            CommunityActivity.start(this@MainActivity, hub.id)
+                        }
                     } else {
                         Toast.makeText(this@MainActivity, "Invite code not found or restricted", Toast.LENGTH_SHORT).show()
                     }
@@ -1246,12 +1846,24 @@ class MainActivity : AppCompatActivity() {
         tvSuspendedMessage = findViewById(R.id.tvSuspendedMessage)
         tvSuspendedDetails = findViewById(R.id.tvSuspendedDetails)
 
+        layoutHomeTopBar = findViewById(R.id.layoutHomeTopBar)
+        pillDiscordHomeActive = findViewById(R.id.pillDiscordHomeActive)
+        btnDiscordHome = findViewById(R.id.btnDiscordHome)
+        containerDiscordServerRail = findViewById(R.id.containerDiscordServerRail)
+        panelDiscordRightMain = findViewById(R.id.panelDiscordRightMain)
+        layoutDiscordServerPanel = findViewById(R.id.layoutDiscordServerPanel)
+        tvDiscordServerName = findViewById(R.id.tvDiscordServerName)
+        etDiscordChannelSearch = findViewById(R.id.etDiscordChannelSearch)
+        containerDiscordChannelTree = findViewById(R.id.containerDiscordChannelTree)
+        layoutDiscordMessagesPanel = findViewById(R.id.layoutDiscordMessagesPanel)
+        btnDiscordMsgRequests = findViewById(R.id.btnDiscordMsgRequests)
+        etDiscordMsgSearch = findViewById(R.id.etDiscordMsgSearch)
         chipHubAll = findViewById(R.id.chipHubAll)
-        chipHubServers = findViewById(R.id.chipHubServers)
         chipHubChannels = findViewById(R.id.chipHubChannels)
         chipHubGroups = findViewById(R.id.chipHubGroups)
         containerCommunityHubs = findViewById(R.id.containerCommunityHubs)
         btnFabNewChat = findViewById(R.id.btnFabNewChat)
+        panelDiscordRightMain.background = makeDiscordPanelBg()
 
         layoutAppLockScreen = findViewById(R.id.layoutAppLockScreen)
         etAppLockPin = findViewById(R.id.etAppLockPin)
@@ -1453,15 +2065,48 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.btnHomeCamera).setOnClickListener { openCameraShortcut() }
         findViewById<View>(R.id.btnHomeMenu).setOnClickListener { showHomeOverflowMenu(it) }
         findViewById<View>(R.id.cardProfileBio).setOnClickListener { showEditStatusDialog() }
-        btnFabNewChat.setOnClickListener {
-            if (currentTab == HomeTab.COMMUNITY) {
-                showCreateCommunityBottomSheet()
-            } else {
-                showAddContactDialog(isGroup = false)
+        btnFabNewChat.setOnClickListener { showAddContactDialog(isGroup = false) }
+
+        // --- Authentic Discord 2-Column Community Listeners ---
+        findViewById<View>(R.id.rowDiscordHomeItem).setOnClickListener { selectDiscordHomeMode() }
+        findViewById<View>(R.id.btnDiscordRailAdd).setOnClickListener { showCreateCommunityBottomSheet() }
+        findViewById<View>(R.id.btnDiscordRailJoin).setOnClickListener { showJoinByInviteCodeDialog() }
+        findViewById<View>(R.id.rowDiscordServerHeader).setOnClickListener { showDiscordServerSettingsSheet() }
+        findViewById<View>(R.id.btnDiscordServerInvite).setOnClickListener {
+            val srv = allHubItems.firstOrNull { it.id == discordSelectedServerId } ?: return@setOnClickListener
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("AM Air Invite", srv.inviteCode))
+            Toast.makeText(this, "Copied Invite Code: ${srv.inviteCode}", Toast.LENGTH_LONG).show()
+        }
+        findViewById<View>(R.id.btnDiscordServerAdd).setOnClickListener { showCreateCommunityBottomSheet() }
+        findViewById<View>(R.id.btnDiscordMsgCreate).setOnClickListener { showCreateCommunityBottomSheet() }
+        findViewById<View>(R.id.btnDiscordAddFriend).setOnClickListener { showAddContactDialog(isGroup = false) }
+        btnDiscordMsgRequests.setOnClickListener { selectTab(HomeTab.REQUESTS) }
+        findViewById<View>(R.id.btnDiscordMsgSearchToggle).setOnClickListener {
+            val next = if (etDiscordMsgSearch.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            etDiscordMsgSearch.visibility = next
+            if (next == View.GONE) {
+                discordMsgQuery = ""
+                etDiscordMsgSearch.setText("")
             }
         }
+        etDiscordChannelSearch.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                discordChannelQuery = s?.toString().orEmpty()
+                renderDiscordRightPanel()
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+        etDiscordMsgSearch.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                discordMsgQuery = s?.toString().orEmpty()
+                renderDiscordMessagesList()
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
         chipHubAll.setOnClickListener { setHubFilter(null) }
-        chipHubServers.setOnClickListener { setHubFilter(CommunityHubType.SERVER) }
         chipHubChannels.setOnClickListener { setHubFilter(CommunityHubType.CHANNEL) }
         chipHubGroups.setOnClickListener { setHubFilter(CommunityHubType.GROUP) }
         findViewById<View>(R.id.btnJoinInviteCode).setOnClickListener { showJoinByInviteCodeDialog() }
@@ -1917,10 +2562,15 @@ class MainActivity : AppCompatActivity() {
             HomeTab.CALLS -> "Calls"
         }
 
-        btnFabNewChat.visibility = if (tab == HomeTab.CHATS || tab == HomeTab.COMMUNITY) View.VISIBLE else View.GONE
+        layoutHomeTopBar.visibility = if (tab == HomeTab.COMMUNITY) View.GONE else View.VISIBLE
+        btnFabNewChat.visibility = if (tab == HomeTab.CHATS) View.VISIBLE else View.GONE
         if (tab == HomeTab.COMMUNITY) {
             CommunityHubRepository.startHubListSync(this, store)
-            renderCommunityHubList()
+            val srvId = discordSelectedServerId
+            if (srvId != null) {
+                CommunityHubRepository.listenCommunityChannels(this, srvId)
+            }
+            renderDiscordCommunityUi()
         }
         if (tab == HomeTab.REQUESTS) {
             relayService?.onlineTransport?.publishDirectoryPresenceNow()
