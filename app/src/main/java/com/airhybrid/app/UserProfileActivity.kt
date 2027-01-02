@@ -379,13 +379,13 @@ class UserProfileActivity : AppCompatActivity() {
         val isFollowingThem = store.isFollowingKey(targetUsername.ifBlank { convKey })
         val isSelf = targetUsername.equals(store.username, true) || targetDeviceId == store.deviceId
 
+        val handle = targetUsername.ifBlank { convKey }
         val displayTitle = com.airhybrid.app.core.DisplayNameUtils.resolveDisplayTitle(
             peerObj?.nickname.orEmpty(),
             com.airhybrid.app.core.DisplayNameUtils.pickBetterDisplayName(peerObj?.name.orEmpty(), targetName, handle),
             handle,
             targetDeviceId
         )
-        val handle = targetUsername.ifBlank { convKey }
         findViewById<TextView>(R.id.tvUserProfileTopHandle).text = if (handle.isNotBlank()) "@$handle" else displayTitle
 
         val role = store.badgeRoleFor(targetUserId, handle, targetDeviceId)

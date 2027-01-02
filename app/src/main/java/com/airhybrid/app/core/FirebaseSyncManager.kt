@@ -528,7 +528,13 @@ object FirebaseSyncManager {
                             if (AppStore.isValidSequentialUid(uid)) {
                                 uidUpgrades[uname] = uid
                             }
-                            val existing = store.getPeerByAnyId(uname) ?: store.getPeerByAnyId(user.deviceId)
+                            val bio = doc.getString("bio").orEmpty()
+                            val pub = doc.getString("publicKey").orEmpty()
+                            val privacy = doc.getString("requestPrivacy").orEmpty().ifBlank { RequestPrivacy.EVERYONE.code }
+                            val lastSeen = doc.getLong("lastSeen") ?: System.currentTimeMillis()
+                            val createdAt = doc.getLong("createdAt") ?: lastSeen
+                            val resolvedDeviceId = did.ifBlank { uname }
+                            val existing = store.getPeerByAnyId(uname) ?: store.getPeerByAnyId(resolvedDeviceId)
                             val rawName = DisplayNameUtils.cleanNonAtName(doc.getString("displayName").orEmpty())
                             val resolvedTitle = DisplayNameUtils.pickBetterDisplayName(
                                 existing?.name.orEmpty(),
@@ -536,7 +542,7 @@ object FirebaseSyncManager {
                                 uname
                             )
                             val userObj = DiscoverUser(
-                                deviceId = did.ifBlank { uname },
+                                deviceId = resolvedDeviceId,
                                 username = uname,
                                 userId = uid,
                                 name = resolvedTitle,
