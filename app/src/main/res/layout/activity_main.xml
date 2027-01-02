@@ -282,6 +282,17 @@
                 android:layout_weight="1" />
 
             <ImageButton
+                android:id="@+id/btnHomeSearch"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Search people"
+                android:padding="8dp"
+                android:src="@drawable/ic_search"
+                android:visibility="gone"
+                app:tint="?attr/ahTextPrimary" />
+
+            <ImageButton
                 android:id="@+id/btnHomeCamera"
                 android:layout_width="40dp"
                 android:layout_height="40dp"
@@ -971,7 +982,7 @@
                 </FrameLayout>
             </LinearLayout>
 
-            <!-- TAB 3: REQUESTS (Facebook + Instagram + Messenger Social Hub) -->
+            <!-- TAB 3: FRIENDS / REQUESTS (Facebook Lite + Instagram Hybrid Social Hub) -->
             <androidx.core.widget.NestedScrollView
                 android:id="@+id/tabRequests"
                 android:layout_width="match_parent"
@@ -985,7 +996,109 @@
                     android:orientation="vertical"
                     android:paddingBottom="96dp">
 
-                    <!-- Filter Chips: All | Requests | Followers | Friends | Messages -->
+                    <!-- Facebook-style Instant Search Bar (Name, @username, or User ID) -->
+                    <LinearLayout
+                        android:id="@+id/layoutFriendsSearchBar"
+                        android:layout_width="match_parent"
+                        android:layout_height="44dp"
+                        android:layout_marginHorizontal="12dp"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_input_bar"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingHorizontal="14dp"
+                        android:visibility="gone">
+
+                        <ImageView
+                            android:layout_width="18dp"
+                            android:layout_height="18dp"
+                            android:contentDescription="@null"
+                            android:src="@drawable/ic_search"
+                            app:tint="?attr/ahTextSecondary" />
+
+                        <EditText
+                            android:id="@+id/etFriendsSearch"
+                            android:layout_width="0dp"
+                            android:layout_height="match_parent"
+                            android:layout_marginStart="10dp"
+                            android:layout_weight="1"
+                            android:background="@android:color/transparent"
+                            android:hint="Search Name, @username, or User ID"
+                            android:imeOptions="actionSearch"
+                            android:importantForAutofill="no"
+                            android:inputType="textNoSuggestions"
+                            android:singleLine="true"
+                            android:textColor="?attr/ahTextPrimary"
+                            android:textColorHint="?attr/ahTextSecondary"
+                            android:textSize="14sp" />
+
+                        <ImageButton
+                            android:id="@+id/btnClearFriendsSearch"
+                            android:layout_width="30dp"
+                            android:layout_height="30dp"
+                            android:background="?attr/selectableItemBackgroundBorderless"
+                            android:contentDescription="Clear search"
+                            android:padding="6dp"
+                            android:src="@drawable/ic_close"
+                            android:visibility="gone"
+                            app:tint="?attr/ahTextSecondary" />
+                    </LinearLayout>
+
+                    <!-- Live Firestore Search Results -->
+                    <LinearLayout
+                        android:id="@+id/layoutFriendsSearchResults"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:paddingHorizontal="16dp"
+                            android:paddingTop="10dp"
+                            android:paddingBottom="4dp">
+
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="Search results"
+                                android:textColor="?attr/ahTextPrimary"
+                                android:textSize="15sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/tvFriendsSearchCount"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="0"
+                                android:textColor="@color/wa_dark_accent"
+                                android:textSize="13sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/tvEmptyFriendsSearch"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center"
+                            android:paddingHorizontal="28dp"
+                            android:paddingVertical="18dp"
+                            android:text="Searching AM Air sms directory…"
+                            android:textColor="?attr/ahTextSecondary"
+                            android:textSize="13sp" />
+
+                        <androidx.recyclerview.widget.RecyclerView
+                            android:id="@+id/rvFriendsSearchResults"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:nestedScrollingEnabled="false" />
+                    </LinearLayout>
+
+                    <!-- Filter Chips: Suggestions | Your friends | Followers | All members -->
                     <HorizontalScrollView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -1001,27 +1114,27 @@
                             android:orientation="horizontal">
 
                             <TextView
-                                android:id="@+id/chipReqAll"
+                                android:id="@+id/chipReqSuggestions"
                                 android:layout_width="wrap_content"
                                 android:layout_height="34dp"
                                 android:layout_marginEnd="8dp"
                                 android:background="@drawable/bg_chip_active"
                                 android:gravity="center"
                                 android:paddingHorizontal="16dp"
-                                android:text="All"
+                                android:text="Suggestions"
                                 android:textColor="@color/wa_chip_active_text"
                                 android:textSize="13sp"
                                 android:textStyle="bold" />
 
                             <TextView
-                                android:id="@+id/chipReqRequests"
+                                android:id="@+id/chipReqFriends"
                                 android:layout_width="wrap_content"
                                 android:layout_height="34dp"
                                 android:layout_marginEnd="8dp"
                                 android:background="@drawable/bg_chip_inactive"
                                 android:gravity="center"
                                 android:paddingHorizontal="14dp"
-                                android:text="Requests"
+                                android:text="Your friends"
                                 android:textColor="?attr/ahTextSecondary"
                                 android:textSize="13sp"
                                 android:textStyle="bold" />
@@ -1040,33 +1153,20 @@
                                 android:textStyle="bold" />
 
                             <TextView
-                                android:id="@+id/chipReqFriends"
-                                android:layout_width="wrap_content"
-                                android:layout_height="34dp"
-                                android:layout_marginEnd="8dp"
-                                android:background="@drawable/bg_chip_inactive"
-                                android:gravity="center"
-                                android:paddingHorizontal="14dp"
-                                android:text="Friends"
-                                android:textColor="?attr/ahTextSecondary"
-                                android:textSize="13sp"
-                                android:textStyle="bold" />
-
-                            <TextView
-                                android:id="@+id/chipReqMessages"
+                                android:id="@+id/chipReqAllMembers"
                                 android:layout_width="wrap_content"
                                 android:layout_height="34dp"
                                 android:background="@drawable/bg_chip_inactive"
                                 android:gravity="center"
                                 android:paddingHorizontal="14dp"
-                                android:text="Messages"
+                                android:text="All members"
                                 android:textColor="?attr/ahTextSecondary"
                                 android:textSize="13sp"
                                 android:textStyle="bold" />
                         </LinearLayout>
                     </HorizontalScrollView>
 
-                    <!-- 1. Friend Requests Section -->
+                    <!-- Section A: Friend requests (count) + See All (Facebook Lite Style) -->
                     <LinearLayout
                         android:id="@+id/layoutSectionFriendRequests"
                         android:layout_width="match_parent"
@@ -1083,22 +1183,39 @@
                             android:paddingBottom="6dp">
 
                             <TextView
-                                android:layout_width="0dp"
+                                android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:layout_weight="1"
-                                android:text="Friend Requests"
+                                android:text="Friend requests"
                                 android:textColor="?attr/ahTextPrimary"
-                                android:textSize="16sp"
+                                android:textSize="17sp"
                                 android:textStyle="bold" />
 
                             <TextView
                                 android:id="@+id/tvIncomingReqCount"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="0"
-                                android:textColor="@color/wa_dark_accent"
-                                android:textSize="14sp"
+                                android:layout_marginStart="6dp"
+                                android:text="(0)"
+                                android:textColor="#1877F2"
+                                android:textSize="15sp"
                                 android:textStyle="bold" />
+
+                            <View
+                                android:layout_width="0dp"
+                                android:layout_height="1dp"
+                                android:layout_weight="1" />
+
+                            <TextView
+                                android:id="@+id/tvFriendRequestsSeeAll"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:paddingHorizontal="6dp"
+                                android:paddingVertical="4dp"
+                                android:text="See All"
+                                android:textColor="#1877F2"
+                                android:textSize="14sp"
+                                android:textStyle="bold"
+                                android:visibility="gone" />
                         </LinearLayout>
 
                         <TextView
@@ -1107,8 +1224,8 @@
                             android:layout_height="wrap_content"
                             android:gravity="center"
                             android:paddingHorizontal="28dp"
-                            android:paddingVertical="18dp"
-                            android:text="No pending friend requests right now."
+                            android:paddingVertical="14dp"
+                            android:text="No friend requests right now."
                             android:textColor="?attr/ahTextSecondary"
                             android:textSize="12sp" />
 
@@ -1120,19 +1237,69 @@
                             android:visibility="gone" />
                     </LinearLayout>
 
-                    <!-- 2. New Followers Section -->
+                    <!-- Section C: Your friends ({count} friends | {activeCount} active) -->
+                    <LinearLayout
+                        android:id="@+id/layoutSectionFriends"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:paddingHorizontal="16dp"
+                            android:paddingTop="12dp"
+                            android:paddingBottom="6dp">
+
+                            <TextView
+                                android:id="@+id/tvFriendsCountHeader"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="0 friends"
+                                android:textColor="?attr/ahTextPrimary"
+                                android:textSize="17sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/tvFriendsActiveCount"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="0 active"
+                                android:textColor="@color/status_online"
+                                android:textSize="13sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/tvEmptyFriends"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center"
+                            android:paddingHorizontal="28dp"
+                            android:paddingVertical="24dp"
+                            android:text="No friends yet.\nConfirm a request or Follow Back a follower to connect."
+                            android:textColor="?attr/ahTextSecondary"
+                            android:textSize="13sp"
+                            android:visibility="gone" />
+
+                        <androidx.recyclerview.widget.RecyclerView
+                            android:id="@+id/rvFriendsList"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:nestedScrollingEnabled="false" />
+                    </LinearLayout>
+
+                    <!-- Section B: Followers / New Requests (Instagram Style) -->
                     <LinearLayout
                         android:id="@+id/layoutSectionFollowers"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:orientation="vertical">
-
-                        <View
-                            android:layout_width="match_parent"
-                            android:layout_height="1dp"
-                            android:layout_marginHorizontal="16dp"
-                            android:layout_marginTop="8dp"
-                            android:background="?attr/ahDivider" />
+                        android:orientation="vertical"
+                        android:visibility="gone">
 
                         <LinearLayout
                             android:layout_width="match_parent"
@@ -1147,9 +1314,9 @@
                                 android:layout_width="0dp"
                                 android:layout_height="wrap_content"
                                 android:layout_weight="1"
-                                android:text="New Followers"
+                                android:text="Followers"
                                 android:textColor="?attr/ahTextPrimary"
-                                android:textSize="16sp"
+                                android:textSize="17sp"
                                 android:textStyle="bold" />
 
                             <TextView
@@ -1168,8 +1335,8 @@
                             android:layout_height="wrap_content"
                             android:gravity="center"
                             android:paddingHorizontal="28dp"
-                            android:paddingVertical="14dp"
-                            android:text="No new followers yet."
+                            android:paddingVertical="18dp"
+                            android:text="No followers yet."
                             android:textColor="?attr/ahTextSecondary"
                             android:textSize="12sp" />
 
@@ -1181,12 +1348,13 @@
                             android:visibility="gone" />
                     </LinearLayout>
 
-                    <!-- 3. Message Requests Section -->
+                    <!-- Message Requests (Messenger Non-Friend Inbox) -->
                     <LinearLayout
                         android:id="@+id/layoutSectionMessageRequests"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:orientation="vertical">
+                        android:orientation="vertical"
+                        android:visibility="gone">
 
                         <View
                             android:layout_width="match_parent"
@@ -1208,7 +1376,7 @@
                                 android:layout_width="0dp"
                                 android:layout_height="wrap_content"
                                 android:layout_weight="1"
-                                android:text="Message Requests"
+                                android:text="Message requests"
                                 android:textColor="?attr/ahTextPrimary"
                                 android:textSize="16sp"
                                 android:textStyle="bold" />
@@ -1242,7 +1410,7 @@
                             android:visibility="gone" />
                     </LinearLayout>
 
-                    <!-- 4. Suggested for you (strictly excludes existing Friends) -->
+                    <!-- Suggested / All Members Directory -->
                     <LinearLayout
                         android:id="@+id/layoutSectionDiscover"
                         android:layout_width="match_parent"
@@ -1266,10 +1434,11 @@
                             android:paddingBottom="6dp">
 
                             <TextView
+                                android:id="@+id/tvDiscoverTitle"
                                 android:layout_width="0dp"
                                 android:layout_height="wrap_content"
                                 android:layout_weight="1"
-                                android:text="Suggested for you"
+                                android:text="People you may know"
                                 android:textColor="?attr/ahTextPrimary"
                                 android:textSize="16sp"
                                 android:textStyle="bold" />
@@ -1290,8 +1459,8 @@
                             android:layout_height="wrap_content"
                             android:gravity="center"
                             android:paddingHorizontal="28dp"
-                            android:paddingVertical="14dp"
-                            android:text="New AM Air users will appear here automatically."
+                            android:paddingVertical="18dp"
+                            android:text="New AM Air sms users will appear here automatically."
                             android:textColor="?attr/ahTextSecondary"
                             android:textSize="12sp" />
 
@@ -1303,69 +1472,7 @@
                             android:visibility="gone" />
                     </LinearLayout>
 
-                    <!-- 5. Your Friends (Accepted Friends with Message / Call / Unfriend) -->
-                    <LinearLayout
-                        android:id="@+id/layoutSectionFriends"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:orientation="vertical"
-                        android:visibility="gone">
-
-                        <View
-                            android:layout_width="match_parent"
-                            android:layout_height="1dp"
-                            android:layout_marginHorizontal="16dp"
-                            android:layout_marginTop="8dp"
-                            android:background="?attr/ahDivider" />
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:gravity="center_vertical"
-                            android:orientation="horizontal"
-                            android:paddingHorizontal="16dp"
-                            android:paddingTop="12dp"
-                            android:paddingBottom="6dp">
-
-                            <TextView
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_weight="1"
-                                android:text="Your Friends"
-                                android:textColor="?attr/ahTextPrimary"
-                                android:textSize="16sp"
-                                android:textStyle="bold" />
-
-                            <TextView
-                                android:id="@+id/tvFriendsCount"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:text="0"
-                                android:textColor="@color/wa_dark_accent"
-                                android:textSize="14sp"
-                                android:textStyle="bold" />
-                        </LinearLayout>
-
-                        <TextView
-                            android:id="@+id/tvEmptyFriends"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:gravity="center"
-                            android:paddingHorizontal="28dp"
-                            android:paddingVertical="18dp"
-                            android:text="No friends added yet. Tap Add Friend on any suggestion above."
-                            android:textColor="?attr/ahTextSecondary"
-                            android:textSize="12sp"
-                            android:visibility="gone" />
-
-                        <androidx.recyclerview.widget.RecyclerView
-                            android:id="@+id/rvFriendsList"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:nestedScrollingEnabled="false" />
-                    </LinearLayout>
-
-                    <!-- 6. Outgoing / Sent Friend Requests -->
+                    <!-- Outgoing / Sent Friend Requests -->
                     <LinearLayout
                         android:id="@+id/layoutSentRequestsSection"
                         android:layout_width="match_parent"
@@ -1602,7 +1709,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:text="Requests"
+                    android:text="Friends"
                     android:textColor="?attr/ahTextSecondary"
                     android:textSize="12sp" />
             </LinearLayout>

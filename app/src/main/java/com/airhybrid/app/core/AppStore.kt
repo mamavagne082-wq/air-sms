@@ -1768,6 +1768,23 @@ class AppStore private constructor(context: Context) {
     }
 
     @Synchronized
+    fun replaceFollowingKeys(cloudKeys: Set<String>) {
+        val normalized = cloudKeys
+            .map { resolveConversationKey(it) }
+            .filter { it.isNotBlank() }
+            .toSet()
+        val merged = (getFollowingKeys() + normalized).toSet()
+        prefs.edit().putStringSet(KEY_FOLLOWING_KEYS, merged).apply()
+        sharedFollowingKeysFlow.value = merged
+    }
+
+    fun getMyFriendKeys(): Set<String> =
+        getPeers()
+            .filter { !it.isGroup && it.canonicalConversationKey() != SAVED_MESSAGES_KEY }
+            .map { it.canonicalConversationKey() }
+            .toSet()
+
+    @Synchronized
     fun removeFollowingKey(keyOrUsername: String) {
         val convKey = resolveConversationKey(keyOrUsername)
         val next = (getFollowingKeys() - convKey - keyOrUsername.trim().lowercase()).toSet()

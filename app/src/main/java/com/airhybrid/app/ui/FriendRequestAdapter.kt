@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.TextView
 import androidx.recyclerview.widget.DiffUtil
@@ -16,10 +17,12 @@ import com.airhybrid.app.core.StaffRole
 
 class FriendRequestAdapter(
     private val mode: Mode = Mode.FRIEND_REQUEST,
+    private val onProfileClick: (FriendRequestEntry) -> Unit = {},
     private val onAccept: (FriendRequestEntry) -> Unit = {},
     private val onRejectOrCancel: (FriendRequestEntry) -> Unit = {},
     private val onThirdAction: (FriendRequestEntry) -> Unit = {},
     private val isFollowingEntry: (FriendRequestEntry) -> Boolean = { false },
+    private val isAlreadyFriendEntry: (FriendRequestEntry) -> Boolean = { false },
     private val previewForEntry: (FriendRequestEntry) -> String = { "" },
     private val staffRoleForEntry: (FriendRequestEntry) -> StaffRole = { StaffRole.USER }
 ) : RecyclerView.Adapter<FriendRequestAdapter.ReqViewHolder>() {
@@ -28,13 +31,13 @@ class FriendRequestAdapter(
         FRIEND_REQUEST,
         FOLLOWER,
         MESSAGE_REQUEST,
-        FRIEND,
         OUTGOING
     }
 
     data class Row(
         val entry: FriendRequestEntry,
         val following: Boolean,
+        val isFriend: Boolean,
         val preview: String,
         val staffRole: StaffRole
     )
@@ -46,6 +49,7 @@ class FriendRequestAdapter(
             Row(
                 entry = entry,
                 following = isFollowingEntry(entry),
+                isFriend = isAlreadyFriendEntry(entry),
                 preview = previewForEntry(entry),
                 staffRole = staffRoleForEntry(entry)
             )
@@ -77,11 +81,17 @@ class FriendRequestAdapter(
     override fun getItemCount(): Int = items.size
 
     inner class ReqViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
+        private val cardAvatar: View = itemView.findViewById(R.id.cardReqAvatar)
         private val tvAvatar: TextView = itemView.findViewById(R.id.tvReqAvatar)
         private val ivAvatar: ImageView = itemView.findViewById(R.id.ivReqAvatar)
+        private val layoutText: View = itemView.findViewById(R.id.layoutReqText)
         private val tvName: TextView = itemView.findViewById(R.id.tvReqName)
         private val tvSubtitle: TextView = itemView.findViewById(R.id.tvReqSubtitle)
         private val tvPreview: TextView = itemView.findViewById(R.id.tvReqPreview)
+        private val layoutFollowerInline: View = itemView.findViewById(R.id.layoutFollowerInline)
+        private val btnFollowerAction: TextView = itemView.findViewById(R.id.btnFollowerInlineAction)
+        private val btnFollowerDismiss: ImageButton = itemView.findViewById(R.id.btnFollowerInlineDismiss)
+        private val layoutActions: View = itemView.findViewById(R.id.layoutReqActions)
         private val btnAccept: TextView = itemView.findViewById(R.id.btnReqAccept)
         private val btnDelete: TextView = itemView.findViewById(R.id.btnReqDelete)
         private val btnBlock: TextView = itemView.findViewById(R.id.btnReqBlock)
@@ -89,9 +99,9 @@ class FriendRequestAdapter(
         fun bind(row: Row) {
             val entry = row.entry
             val label = entry.name.ifBlank { entry.username.ifBlank { entry.peerId.take(8) } }
-            tvAvatar.text = label.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
-            VerifiedBadgeHelper.bindNameWithBadge(tvName, label, row.staffRole)
+            val handle = entry.username.ifBlank { entry.id }
 
+            tvAvatar.text = label.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
             ImageCacheHelper.loadFileAsync(
                 imageView = ivAvatar,
                 fallbackView = tvAvatar,
@@ -100,13 +110,25 @@ class FriendRequestAdapter(
                 reqH = 128
             )
 
-            // Strict privacy: show ONLY @username and User ID (never Gmail/phone)
-            val metaParts = buildList {
-                if (entry.username.isNotBlank()) add("@${entry.username}")
-                if (entry.userId.isNotBlank()) add("ID: ${entry.userId}")
-                if (mode == Mode.OUTGOING) add("Pending")
+            // Strict privacy: show ONLY @username / Display Name / timestamp (NEVER Gmail or phone)
+            val ago = formatAgo(entry.timestamp)
+            when (mode) {
+                Mode.FOLLOWER -> {
+                    VerifiedBadgeHelper.bindNameWithBadge(tvName, if (handle.isNotBlank()) "@$handle" else label, row.staffRole)
+                    tvSubtitle.text = buildString {
+                        append(label)
+                        if (ago.isNotBlank()) append(" • $ago")
+                    }
+                }
+                else -> {
+                    VerifiedBadgeHelper.bindNameWithBadge(tvName, label, row.staffRole)
+                    val metaParts = buildList {
+                        if (handle.isNotBlank()) add("@$handle")
+                        if (mode == Mode.OUTGOING) add("Pending") else if (ago.isNotBlank()) add(ago)
+                    }
+                    tvSubtitle.text = metaParts.joinToString(" • ").ifBlank { "ID: ${entry.peerId.take(8)}" }
+                }
             }
-            tvSubtitle.text = metaParts.joinToString(" • ").ifBlank { "ID: ${entry.peerId.take(8)}" }
 
             if (mode == Mode.MESSAGE_REQUEST && row.preview.isNotBlank()) {
                 tvPreview.visibility = View.VISIBLE
@@ -115,32 +137,43 @@ class FriendRequestAdapter(
                 tvPreview.visibility = View.GONE
             }
 
+            val openProfile = View.OnClickListener { onProfileClick(entry) }
+            cardAvatar.setOnClickListener(openProfile)
+            layoutText.setOnClickListener(openProfile)
+            tvName.setOnClickListener(openProfile)
+            tvSubtitle.setOnClickListener(openProfile)
+
             when (mode) {
                 Mode.FRIEND_REQUEST -> {
+                    layoutFollowerInline.visibility = View.GONE
+                    layoutActions.visibility = View.VISIBLE
                     btnAccept.visibility = View.VISIBLE
                     btnAccept.text = "Confirm"
-                    btnAccept.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#25D366"))
-                    btnAccept.setTextColor(Color.parseColor("#0B141A"))
+                    btnAccept.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#1877F2"))
+                    btnAccept.setTextColor(Color.WHITE)
                     btnDelete.visibility = View.VISIBLE
                     btnDelete.text = "Delete"
                     btnBlock.visibility = View.GONE
                 }
                 Mode.FOLLOWER -> {
-                    btnAccept.visibility = View.VISIBLE
-                    if (row.following) {
-                        btnAccept.text = "Following"
-                        btnAccept.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#1F2C34"))
-                        btnAccept.setTextColor(Color.parseColor("#25D366"))
+                    layoutActions.visibility = View.GONE
+                    layoutFollowerInline.visibility = View.VISIBLE
+                    if (row.isFriend || row.following) {
+                        btnFollowerAction.text = "Message"
+                        btnFollowerAction.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#2A3942"))
+                        btnFollowerAction.setTextColor(Color.WHITE)
+                        btnFollowerAction.setOnClickListener { onRejectOrCancel(entry) }
                     } else {
-                        btnAccept.text = "Follow Back"
-                        btnAccept.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#25D366"))
-                        btnAccept.setTextColor(Color.parseColor("#0B141A"))
+                        btnFollowerAction.text = "Follow Back"
+                        btnFollowerAction.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#1877F2"))
+                        btnFollowerAction.setTextColor(Color.WHITE)
+                        btnFollowerAction.setOnClickListener { onAccept(entry) }
                     }
-                    btnDelete.visibility = View.VISIBLE
-                    btnDelete.text = "Message"
-                    btnBlock.visibility = View.GONE
+                    btnFollowerDismiss.setOnClickListener { onThirdAction(entry) }
                 }
                 Mode.MESSAGE_REQUEST -> {
+                    layoutFollowerInline.visibility = View.GONE
+                    layoutActions.visibility = View.VISIBLE
                     btnAccept.visibility = View.VISIBLE
                     btnAccept.text = "Accept"
                     btnAccept.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#25D366"))
@@ -150,20 +183,12 @@ class FriendRequestAdapter(
                     btnBlock.visibility = View.VISIBLE
                     btnBlock.text = "Block"
                 }
-                Mode.FRIEND -> {
-                    btnAccept.visibility = View.VISIBLE
-                    btnAccept.text = "Message"
-                    btnAccept.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#25D366"))
-                    btnAccept.setTextColor(Color.parseColor("#0B141A"))
-                    btnDelete.visibility = View.VISIBLE
-                    btnDelete.text = "Call"
-                    btnBlock.visibility = View.VISIBLE
-                    btnBlock.text = "Unfriend"
-                }
                 Mode.OUTGOING -> {
+                    layoutFollowerInline.visibility = View.GONE
+                    layoutActions.visibility = View.VISIBLE
                     btnAccept.visibility = View.GONE
                     btnDelete.visibility = View.VISIBLE
-                    btnDelete.text = "Cancel Request"
+                    btnDelete.text = "Cancel"
                     btnBlock.visibility = View.GONE
                 }
             }
@@ -171,6 +196,18 @@ class FriendRequestAdapter(
             btnAccept.setOnClickListener { onAccept(entry) }
             btnDelete.setOnClickListener { onRejectOrCancel(entry) }
             btnBlock.setOnClickListener { onThirdAction(entry) }
+        }
+
+        private fun formatAgo(tsMs: Long): String {
+            if (tsMs <= 0L) return ""
+            val diffSec = ((System.currentTimeMillis() - tsMs) / 1000L).coerceAtLeast(0L)
+            return when {
+                diffSec < 60 -> "Just now"
+                diffSec < 3600 -> "${diffSec / 60}m"
+                diffSec < 86400 -> "${diffSec / 3600}h"
+                diffSec < 604800 -> "${diffSec / 86400}d"
+                else -> "${diffSec / 604800}w"
+            }
         }
     }
 }

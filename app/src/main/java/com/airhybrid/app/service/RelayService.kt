@@ -1643,12 +1643,18 @@ class RelayService : Service() {
         return Result.success(null)
     }
 
-    suspend fun followUser(targetPeer: Peer): Result<Unit> {
+    suspend fun followUser(targetPeer: Peer): Result<Peer?> {
         val convKey = store.resolveConversationKey(
             targetPeer.username.ifBlank { targetPeer.userId.ifBlank { targetPeer.id } }
         )
         store.addFollowingKey(convKey)
         store.upsertKnownPeerOnly(targetPeer.copy(isAccepted = targetPeer.isAccepted))
+
+        val isFollowerOfMe = store.getFollowers().any { f ->
+            f.id == convKey ||
+                f.peerId == targetPeer.id ||
+                (targetPeer.username.isNotBlank() && f.username.equals(targetPeer.username, ignoreCase = true))
+        }
 
         if (networkMonitor.hasInternet() && FirebaseSyncManager.initIfConfigured(this)) {
             val fsRes = FirebaseSyncManager.sendFollowToFirestore(
@@ -1680,7 +1686,32 @@ class RelayService : Service() {
         if (primary != null) {
             routingEngine.sendControlPacketAllTransports(primary, PacketType.FOLLOW_EVENT, payload, targets)
         }
-        return Result.success(Unit)
+
+        // Follow Back -> Mutual Friends: move both users seamlessly into "Your friends"
+        if (isFollowerOfMe) {
+            val entry = FriendRequestEntry(
+                id = convKey,
+                peerId = targetPeer.id,
+                userId = targetPeer.userId,
+                name = targetPeer.displayTitle(),
+                username = targetPeer.username.ifBlank { convKey },
+                avatarPath = targetPeer.avatarPath,
+                timestamp = System.currentTimeMillis(),
+                isIncoming = true,
+                route = RouteMode.ONLINE
+            )
+            val friend = acceptFriendRequest(entry)
+            return Result.success(friend)
+        }
+        return Result.success(null)
+    }
+
+    suspend fun removeFollowerFromMe(entry: FriendRequestEntry) {
+        store.removeFollower(entry.id)
+        cancelRequestNotification("follow_${entry.id}")
+        if (networkMonitor.hasInternet() && FirebaseSyncManager.initIfConfigured(this)) {
+            FirebaseSyncManager.removeFollowerFromMeInFirestore(this, store, entry.id)
+        }
     }
 
     suspend fun unfollowUser(targetPeerOrKey: String) {
@@ -2094,12 +2125,24 @@ class RelayService : Service() {
 
                 if (action == "FOLLOW") {
                     store.upsertFollower(entry)
-                    showFriendRequestNotification(
-                        "follow_$convKey",
-                        "New Follower",
-                        "$reqName (@${reqUser.ifBlank { reqName }}) started following you",
-                        openChatInstead = false
-                    )
+                    if (store.isFollowingKey(convKey)) {
+                        serviceScope.launch {
+                            val accepted = acceptFriendRequest(entry)
+                            showFriendRequestNotification(
+                                accepted.canonicalConversationKey(),
+                                "Mutual Follow! You're now Friends",
+                                "$reqName (@${reqUser.ifBlank { accepted.username }}) followed back — moved to Your friends!",
+                                openChatInstead = true
+                            )
+                        }
+                    } else {
+                        showFriendRequestNotification(
+                            "follow_$convKey",
+                            "New Follower",
+                            "$reqName (@${reqUser.ifBlank { reqName }}) started following you",
+                            openChatInstead = false
+                        )
+                    }
                     return
                 }
 

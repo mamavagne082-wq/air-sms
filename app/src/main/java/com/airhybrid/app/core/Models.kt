@@ -817,6 +817,24 @@ data class MessageRequestEntry(
     }
 }
 
+data class UserSocialProfile(
+    val username: String,
+    val userId: String = "",
+    val deviceId: String = "",
+    val name: String = "",
+    val bio: String = "",
+    val publicKey: String = "",
+    val requestPrivacy: String = RequestPrivacy.EVERYONE.code,
+    val lastSeen: Long = 0L,
+    val createdAt: Long = 0L,
+    val friendsCount: Int = 0,
+    val followersCount: Int = 0,
+    val followingCount: Int = 0,
+    val mutualFriendsCount: Int = 0
+) {
+    fun displayTitle(): String = name.ifBlank { "@$username" }
+}
+
 data class CallLogEntry(
     val id: String,
     val peerId: String,

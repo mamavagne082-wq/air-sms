@@ -5,34 +5,41 @@ import android.graphics.Color
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageView
 import android.widget.TextView
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import com.airhybrid.app.R
 import com.airhybrid.app.core.DiscoverUser
+import com.airhybrid.app.core.ImageCacheHelper
 import com.airhybrid.app.core.StaffRole
 
 /**
- * Facebook + Instagram style "Suggested for you" directory adapter (DiffUtil-powered).
- * Excludes accepted friends cleanly in caller, shows Add Friend + Follow controls & Bio.
+ * Facebook Lite + Instagram hybrid directory adapter (DiffUtil-powered).
+ * Avatar, Name, and @username open UserProfileActivity; action buttons drive instant Follow / Add Friend.
  * Strictly NEVER exposes Gmail or phone numbers.
  */
 class DiscoverUserAdapter(
+    private val isAlreadyFriend: (DiscoverUser) -> Boolean = { false },
     private val isRequestSent: (DiscoverUser) -> Boolean,
     private val isIncomingRequest: (DiscoverUser) -> Boolean,
     private val isFollowing: (DiscoverUser) -> Boolean,
     private val isFollowerOfMe: (DiscoverUser) -> Boolean,
+    private val avatarPathForUser: (DiscoverUser) -> String = { "" },
     private val staffRoleForUser: (DiscoverUser) -> StaffRole = { StaffRole.USER },
+    private val onProfileClick: (DiscoverUser) -> Unit = {},
     private val onAddFriendClick: (DiscoverUser) -> Unit,
     private val onFollowClick: (DiscoverUser) -> Unit
 ) : RecyclerView.Adapter<DiscoverUserAdapter.VH>() {
 
     data class DiscRow(
         val user: DiscoverUser,
+        val friends: Boolean,
         val requested: Boolean,
         val incomingRequest: Boolean,
         val following: Boolean,
         val follower: Boolean,
+        val avatarPath: String,
         val staffRole: StaffRole
     )
 
@@ -42,10 +49,12 @@ class DiscoverUserAdapter(
         val next = list.map { u ->
             DiscRow(
                 user = u,
+                friends = isAlreadyFriend(u),
                 requested = isRequestSent(u),
                 incomingRequest = isIncomingRequest(u),
                 following = isFollowing(u),
                 follower = isFollowerOfMe(u),
+                avatarPath = avatarPathForUser(u),
                 staffRole = staffRoleForUser(u)
             )
         }
@@ -75,7 +84,10 @@ class DiscoverUserAdapter(
     }
 
     inner class VH(itemView: View) : RecyclerView.ViewHolder(itemView) {
+        private val cardAvatar: View = itemView.findViewById(R.id.cardDiscAvatar)
         private val tvAvatar: TextView = itemView.findViewById(R.id.tvDiscAvatar)
+        private val ivAvatar: ImageView = itemView.findViewById(R.id.ivDiscAvatar)
+        private val layoutText: View = itemView.findViewById(R.id.layoutDiscText)
         private val tvName: TextView = itemView.findViewById(R.id.tvDiscName)
         private val tvMeta: TextView = itemView.findViewById(R.id.tvDiscMeta)
         private val btnAddFriend: TextView = itemView.findViewById(R.id.btnDiscAddFriend)
@@ -85,47 +97,73 @@ class DiscoverUserAdapter(
             val u = row.user
             val title = u.displayTitle()
             tvAvatar.text = title.firstOrNull()?.uppercaseChar()?.toString() ?: "A"
+            ImageCacheHelper.loadFileAsync(
+                imageView = ivAvatar,
+                fallbackView = tvAvatar,
+                filePath = row.avatarPath,
+                reqW = 128,
+                reqH = 128
+            )
             VerifiedBadgeHelper.bindNameWithBadge(tvName, title, row.staffRole)
             val bioPart = u.bio.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
             tvMeta.text = "@${u.username}$bioPart"
 
             when {
-                row.incomingRequest -> {
-                    btnAddFriend.text = "Confirm"
-                    btnAddFriend.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#25D366"))
-                    btnAddFriend.setTextColor(Color.parseColor("#0B141A"))
-                }
-                row.requested -> {
-                    btnAddFriend.text = "Requested"
-                    btnAddFriend.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#2A3942"))
-                    btnAddFriend.setTextColor(Color.WHITE)
+                row.friends -> {
+                    btnAddFriend.text = "Friends ✓"
+                    btnAddFriend.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#1F2C34"))
+                    btnAddFriend.setTextColor(Color.parseColor("#25D366"))
+                    btnFollow.visibility = View.GONE
                 }
                 else -> {
-                    btnAddFriend.text = "Add Friend"
-                    btnAddFriend.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#25D366"))
-                    btnAddFriend.setTextColor(Color.parseColor("#0B141A"))
+                    btnFollow.visibility = View.VISIBLE
+                    when {
+                        row.incomingRequest -> {
+                            btnAddFriend.text = "Confirm"
+                            btnAddFriend.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#1877F2"))
+                            btnAddFriend.setTextColor(Color.WHITE)
+                        }
+                        row.requested -> {
+                            btnAddFriend.text = "Requested"
+                            btnAddFriend.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#2A3942"))
+                            btnAddFriend.setTextColor(Color.WHITE)
+                        }
+                        else -> {
+                            btnAddFriend.text = "Add Friend"
+                            btnAddFriend.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#1877F2"))
+                            btnAddFriend.setTextColor(Color.WHITE)
+                        }
+                    }
+
+                    when {
+                        row.following -> {
+                            btnFollow.text = "Following"
+                            btnFollow.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#1F2C34"))
+                            btnFollow.setTextColor(Color.parseColor("#25D366"))
+                        }
+                        row.follower -> {
+                            btnFollow.text = "Follow Back"
+                            btnFollow.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#25D366"))
+                            btnFollow.setTextColor(Color.parseColor("#0B141A"))
+                        }
+                        else -> {
+                            btnFollow.text = "Follow"
+                            btnFollow.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#2A3942"))
+                            btnFollow.setTextColor(Color.WHITE)
+                        }
+                    }
                 }
             }
 
-            when {
-                row.following -> {
-                    btnFollow.text = "Following"
-                    btnFollow.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#1F2C34"))
-                    btnFollow.setTextColor(Color.parseColor("#25D366"))
-                }
-                row.follower -> {
-                    btnFollow.text = "Follow Back"
-                    btnFollow.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#2A3942"))
-                    btnFollow.setTextColor(Color.WHITE)
-                }
-                else -> {
-                    btnFollow.text = "Follow"
-                    btnFollow.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#2A3942"))
-                    btnFollow.setTextColor(Color.WHITE)
-                }
-            }
+            val openProfile = View.OnClickListener { onProfileClick(u) }
+            cardAvatar.setOnClickListener(openProfile)
+            layoutText.setOnClickListener(openProfile)
+            tvName.setOnClickListener(openProfile)
+            tvMeta.setOnClickListener(openProfile)
 
-            btnAddFriend.setOnClickListener { onAddFriendClick(u) }
+            btnAddFriend.setOnClickListener {
+                if (row.friends) onProfileClick(u) else onAddFriendClick(u)
+            }
             btnFollow.setOnClickListener { onFollowClick(u) }
         }
     }

@@ -16,6 +16,7 @@
 -keep class com.airhybrid.app.core.FriendRequestEntry { *; }
 -keep class com.airhybrid.app.core.RequestPrivacy { *; }
 -keep class com.airhybrid.app.core.MessageRequestEntry { *; }
+-keep class com.airhybrid.app.core.UserSocialProfile { *; }
 -keep class com.airhybrid.app.core.CommunityMessage { *; }
 -keep class com.airhybrid.app.core.CommunitySubRoom { *; }
 -keep class com.airhybrid.app.core.CommunityHubType { *; }
@@ -52,6 +53,7 @@
 -keep public class com.airhybrid.app.CommunityActivity { *; }
 -keep public class com.airhybrid.app.AdminDashboardActivity { *; }
 -keep public class com.airhybrid.app.ChatBackupActivity { *; }
+-keep public class com.airhybrid.app.UserProfileActivity { *; }
 -keep public class com.airhybrid.app.service.RelayService { *; }
 -keep public class com.airhybrid.app.service.BootReceiver { *; }
 

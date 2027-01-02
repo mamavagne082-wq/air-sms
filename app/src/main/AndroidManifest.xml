@@ -113,6 +113,11 @@
             android:theme="@style/Theme.AirHybrid.Midnight"
             android:windowSoftInputMode="adjustResize" />
 
+        <activity
+            android:name=".UserProfileActivity"
+            android:exported="false"
+            android:theme="@style/Theme.AirHybrid.Midnight" />
+
         <service
             android:name=".service.RelayService"
             android:enabled="true"

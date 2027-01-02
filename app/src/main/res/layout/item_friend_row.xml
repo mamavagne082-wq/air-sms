@@ -1,0 +1,108 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="?attr/selectableItemBackground"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingHorizontal="16dp"
+    android:paddingVertical="10dp">
+
+    <!-- Clickable Circular DP + Green Active Dot -->
+    <FrameLayout
+        android:id="@+id/layoutFriendAvatar"
+        android:layout_width="54dp"
+        android:layout_height="54dp">
+
+        <androidx.cardview.widget.CardView
+            android:layout_width="52dp"
+            android:layout_height="52dp"
+            android:layout_gravity="center"
+            app:cardBackgroundColor="@color/wa_dark_accent"
+            app:cardCornerRadius="26dp"
+            app:cardElevation="0dp">
+
+            <TextView
+                android:id="@+id/tvFriendAvatar"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:gravity="center"
+                android:textColor="@color/white"
+                android:textSize="19sp"
+                android:textStyle="bold" />
+
+            <ImageView
+                android:id="@+id/ivFriendAvatar"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:contentDescription="@null"
+                android:scaleType="centerCrop"
+                android:visibility="gone" />
+        </androidx.cardview.widget.CardView>
+
+        <View
+            android:id="@+id/viewFriendActiveDot"
+            android:layout_width="13dp"
+            android:layout_height="13dp"
+            android:layout_gravity="bottom|end"
+            android:layout_margin="1dp"
+            android:background="@drawable/bg_status_dot"
+            android:backgroundTint="@color/status_online"
+            android:visibility="gone" />
+    </FrameLayout>
+
+    <!-- Clickable Name + Verified + Mutual / Username -->
+    <LinearLayout
+        android:id="@+id/layoutFriendText"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="12dp"
+        android:layout_marginEnd="8dp"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/tvFriendName"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="?attr/ahTextPrimary"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvFriendSubtitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="?attr/ahTextSecondary"
+            android:textSize="12sp" />
+    </LinearLayout>
+
+    <!-- Clean Rounded Message Icon Button -->
+    <ImageButton
+        android:id="@+id/btnFriendMessage"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:layout_marginEnd="6dp"
+        android:background="@drawable/bg_chip_inactive"
+        android:contentDescription="Message"
+        android:padding="9dp"
+        android:src="@drawable/ic_bubble"
+        app:tint="@color/wa_dark_accent" />
+
+    <!-- Clean 3-Dot Overflow Menu -->
+    <ImageButton
+        android:id="@+id/btnFriendMore"
+        android:layout_width="36dp"
+        android:layout_height="40dp"
+        android:background="?attr/selectableItemBackgroundBorderless"
+        android:contentDescription="Friend options"
+        android:padding="6dp"
+        android:src="@drawable/ic_more_vert"
+        app:tint="?attr/ahTextSecondary" />
+</LinearLayout>

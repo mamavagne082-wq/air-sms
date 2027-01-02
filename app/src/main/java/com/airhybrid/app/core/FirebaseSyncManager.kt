@@ -40,6 +40,7 @@ object FirebaseSyncManager {
     private const val SUBCOL_PACKETS = "packets"
     private const val SUBCOL_FRIEND_REQUESTS = "friend_requests"
     private const val SUBCOL_FOLLOWERS = "followers"
+    private const val SUBCOL_FOLLOWING = "following"
     private const val SUBCOL_FRIENDS = "friends"
     private const val SUBCOL_MESSAGE_REQUESTS = "message_requests"
     private const val COL_APP_CONFIG = "app_config"
@@ -60,6 +61,7 @@ object FirebaseSyncManager {
     private var mailboxUidReg: ListenerRegistration? = null
     private var friendRequestsReg: ListenerRegistration? = null
     private var followersReg: ListenerRegistration? = null
+    private var followingReg: ListenerRegistration? = null
     private var friendsReg: ListenerRegistration? = null
     private var messageRequestsReg: ListenerRegistration? = null
 
@@ -248,10 +250,10 @@ object FirebaseSyncManager {
             ensureFirebaseSession(context)
             val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return@launch
 
-            // 1. Live Discover Directory sync
+            // 1. Live Discover Directory sync (every newly registered user in real time)
             usersReg = runCatching {
                 db.collection(COL_USERS)
-                    .limit(200)
+                    .limit(500)
                     .addSnapshotListener { snap, err ->
                         if (err != null || snap == null) return@addSnapshotListener
                         for (doc in snap.documents) {
@@ -419,6 +421,19 @@ object FirebaseSyncManager {
                             }
                         }
                     }
+                }
+        }.getOrNull()
+
+        // Real-time Following (persists outgoing follows across reinstalls)
+        followingReg = runCatching {
+            myUserDoc.collection(SUBCOL_FOLLOWING)
+                .addSnapshotListener { snap, err ->
+                    if (err != null || snap == null) return@addSnapshotListener
+                    val keys = snap.documents.mapNotNull { doc ->
+                        val k = normalizeKey(doc.getString("targetKey").orEmpty().ifBlank { doc.id })
+                        k.takeIf { it.isNotEmpty() && it != myKey }
+                    }.toSet()
+                    store.replaceFollowingKeys(keys)
                 }
         }.getOrNull()
 
@@ -742,11 +757,26 @@ object FirebaseSyncManager {
             "username" to myKey,
             "timestamp" to System.currentTimeMillis()
         )
+        val batch = db.batch()
+        batch.set(
+            db.collection(COL_USERS).document(targetKey).collection(SUBCOL_FOLLOWERS).document(myKey),
+            payload,
+            SetOptions.merge()
+        )
+        batch.set(
+            db.collection(COL_USERS).document(myKey).collection(SUBCOL_FOLLOWING).document(targetKey),
+            hashMapOf(
+                "targetKey" to targetKey,
+                "username" to targetKey,
+                "userId" to targetUserId,
+                "deviceId" to targetDeviceId,
+                "timestamp" to System.currentTimeMillis()
+            ),
+            SetOptions.merge()
+        )
         val ok = withTimeoutOrNull(6000L) {
             suspendCancellableCoroutine<Boolean> { cont ->
-                db.collection(COL_USERS).document(targetKey)
-                    .collection(SUBCOL_FOLLOWERS).document(myKey)
-                    .set(payload, SetOptions.merge())
+                batch.commit()
                     .addOnSuccessListener { if (cont.isActive) cont.resume(true) }
                     .addOnFailureListener { e ->
                         Log.w(TAG, "sendFollow failed: ${e.message}")
@@ -768,15 +798,204 @@ object FirebaseSyncManager {
         val myKey = normalizeKey(store.username)
         val targetKey = normalizeKey(targetKeyRaw)
         if (myKey.isEmpty() || targetKey.isEmpty()) return Result.success(Unit)
+        val batch = db.batch()
+        batch.delete(db.collection(COL_USERS).document(targetKey).collection(SUBCOL_FOLLOWERS).document(myKey))
+        batch.delete(db.collection(COL_USERS).document(myKey).collection(SUBCOL_FOLLOWING).document(targetKey))
         withTimeoutOrNull(5000L) {
             suspendCancellableCoroutine<Unit> { cont ->
-                db.collection(COL_USERS).document(targetKey)
-                    .collection(SUBCOL_FOLLOWERS).document(myKey)
-                    .delete()
-                    .addOnCompleteListener { if (cont.isActive) cont.resume(Unit) }
+                batch.commit().addOnCompleteListener { if (cont.isActive) cont.resume(Unit) }
             }
         }
         return Result.success(Unit)
+    }
+
+    suspend fun removeFollowerFromMeInFirestore(
+        context: Context,
+        store: AppStore,
+        followerKeyRaw: String
+    ): Result<Unit> {
+        if (!initIfConfigured(context)) return Result.success(Unit)
+        ensureFirebaseSession(context)
+        val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return Result.success(Unit)
+        val myKey = normalizeKey(store.username)
+        val followerKey = normalizeKey(followerKeyRaw)
+        if (myKey.isEmpty() || followerKey.isEmpty()) return Result.success(Unit)
+        val batch = db.batch()
+        batch.delete(db.collection(COL_USERS).document(myKey).collection(SUBCOL_FOLLOWERS).document(followerKey))
+        batch.delete(db.collection(COL_USERS).document(followerKey).collection(SUBCOL_FOLLOWING).document(myKey))
+        withTimeoutOrNull(5000L) {
+            suspendCancellableCoroutine<Unit> { cont ->
+                batch.commit().addOnCompleteListener { if (cont.isActive) cont.resume(Unit) }
+            }
+        }
+        return Result.success(Unit)
+    }
+
+    /**
+     * Fetches a full profile snapshot (Friends, Followers, Following counts & mutual friends) for UserProfileActivity.
+     */
+    suspend fun fetchUserSocialProfile(
+        context: Context,
+        store: AppStore,
+        targetUsernameRaw: String,
+        targetUserId: String = "",
+        targetDeviceId: String = ""
+    ): UserSocialProfile? {
+        if (!initIfConfigured(context)) return null
+        ensureFirebaseSession(context)
+        val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return null
+        val targetKey = resolveCanonicalUserKey(db, store, targetUsernameRaw, targetUserId, targetDeviceId)
+        if (targetKey.isEmpty()) return null
+        val userRef = db.collection(COL_USERS).document(targetKey)
+
+        val baseDoc = withTimeoutOrNull(4500L) {
+            suspendCancellableCoroutine<com.google.firebase.firestore.DocumentSnapshot?> { cont ->
+                userRef.get()
+                    .addOnSuccessListener { d -> if (cont.isActive) cont.resume(d) }
+                    .addOnFailureListener { if (cont.isActive) cont.resume(null) }
+            }
+        }
+
+        val friendDocs = withTimeoutOrNull(4500L) {
+            suspendCancellableCoroutine<List<String>> { cont ->
+                userRef.collection(SUBCOL_FRIENDS).get()
+                    .addOnSuccessListener { s ->
+                        val keys = s.documents.mapNotNull { doc ->
+                            normalizeKey(doc.getString("friendKey").orEmpty().ifBlank { doc.id }).takeIf { it.isNotEmpty() }
+                        }
+                        if (cont.isActive) cont.resume(keys)
+                    }
+                    .addOnFailureListener { if (cont.isActive) cont.resume(emptyList()) }
+            }
+        }.orEmpty()
+
+        val followersCount = withTimeoutOrNull(4500L) {
+            suspendCancellableCoroutine<Int> { cont ->
+                userRef.collection(SUBCOL_FOLLOWERS).get()
+                    .addOnSuccessListener { s -> if (cont.isActive) cont.resume(s.size()) }
+                    .addOnFailureListener { if (cont.isActive) cont.resume(0) }
+            }
+        } ?: 0
+
+        val followingCount = withTimeoutOrNull(4500L) {
+            suspendCancellableCoroutine<Int> { cont ->
+                userRef.collection(SUBCOL_FOLLOWING).get()
+                    .addOnSuccessListener { s -> if (cont.isActive) cont.resume(s.size()) }
+                    .addOnFailureListener { if (cont.isActive) cont.resume(0) }
+            }
+        } ?: 0
+
+        val uname = normalizeKey(baseDoc?.getString("username").orEmpty().ifBlank { targetKey })
+        val uid = baseDoc?.getString("userId").orEmpty().ifBlank { targetUserId }
+        val did = baseDoc?.getString("deviceId").orEmpty().ifBlank { targetDeviceId.ifBlank { uname } }
+        val dname = baseDoc?.getString("displayName").orEmpty().ifBlank { "@$uname" }
+        val bio = baseDoc?.getString("bio").orEmpty()
+        val pub = baseDoc?.getString("publicKey").orEmpty()
+        val privacy = baseDoc?.getString("requestPrivacy").orEmpty().ifBlank { RequestPrivacy.EVERYONE.code }
+        val lastSeen = baseDoc?.getLong("lastSeen") ?: 0L
+        val createdAt = baseDoc?.getLong("createdAt") ?: lastSeen
+
+        if (uname.isNotEmpty() && !uname.equals(store.username, true) && baseDoc?.exists() == true) {
+            store.upsertDiscoverUser(
+                DiscoverUser(
+                    deviceId = did,
+                    username = uname,
+                    userId = uid,
+                    name = dname,
+                    bio = bio,
+                    publicKey = pub,
+                    lastSeen = lastSeen,
+                    createdAt = createdAt,
+                    requestPrivacy = privacy
+                )
+            )
+        }
+
+        val myFriends = store.getMyFriendKeys()
+        val mutualCount = friendDocs.count { it in myFriends && it != targetKey }
+        return UserSocialProfile(
+            username = uname,
+            userId = uid,
+            deviceId = did,
+            name = dname,
+            bio = bio,
+            publicKey = pub,
+            requestPrivacy = privacy,
+            lastSeen = lastSeen,
+            createdAt = createdAt,
+            friendsCount = friendDocs.size,
+            followersCount = followersCount,
+            followingCount = followingCount,
+            mutualFriendsCount = mutualCount
+        )
+    }
+
+    /**
+     * Live server-backed Firestore search by @username, User ID, or displayName (syncs hits into DiscoverUser cache).
+     */
+    suspend fun searchUsersInFirestore(
+        context: Context,
+        store: AppStore,
+        rawQuery: String
+    ): List<DiscoverUser> {
+        val q = rawQuery.trim().removePrefix("@")
+        if (q.isEmpty() || !initIfConfigured(context)) return emptyList()
+        ensureFirebaseSession(context)
+        val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return emptyList()
+        val qLower = q.lowercase()
+        val results = mutableMapOf<String, DiscoverUser>()
+
+        suspend fun runQuery(qTask: com.google.firebase.firestore.Query) {
+            val docs = withTimeoutOrNull(3500L) {
+                suspendCancellableCoroutine<List<com.google.firebase.firestore.DocumentSnapshot>> { cont ->
+                    qTask.get()
+                        .addOnSuccessListener { snap -> if (cont.isActive) cont.resume(snap.documents) }
+                        .addOnFailureListener { if (cont.isActive) cont.resume(emptyList()) }
+                }
+            }.orEmpty()
+            docs.forEach { doc ->
+                val uname = normalizeKey(doc.getString("username").orEmpty().ifBlank { doc.id })
+                val did = doc.getString("deviceId").orEmpty()
+                if (uname.isNotEmpty() && !uname.equals(store.username, true) && did != store.deviceId) {
+                    val lastSeen = doc.getLong("lastSeen") ?: 0L
+                    val u = DiscoverUser(
+                        deviceId = did.ifBlank { uname },
+                        username = uname,
+                        userId = doc.getString("userId").orEmpty(),
+                        name = doc.getString("displayName").orEmpty().ifBlank { "@$uname" },
+                        bio = doc.getString("bio").orEmpty(),
+                        publicKey = doc.getString("publicKey").orEmpty(),
+                        lastSeen = lastSeen,
+                        createdAt = doc.getLong("createdAt") ?: lastSeen,
+                        requestPrivacy = doc.getString("requestPrivacy").orEmpty().ifBlank { RequestPrivacy.EVERYONE.code }
+                    )
+                    store.upsertDiscoverUser(u)
+                    results[uname] = u
+                }
+            }
+        }
+
+        // Exact User ID match
+        if (q.all { it.isDigit() } && q.length >= 4) {
+            runQuery(db.collection(COL_USERS).whereEqualTo("userId", q).limit(10))
+        }
+        // Username prefix match
+        runQuery(
+            db.collection(COL_USERS)
+                .orderBy("username")
+                .startAt(qLower)
+                .endAt("$qLower\uf8ff")
+                .limit(25)
+        )
+        // DisplayName prefix match (as-typed and Capitalized)
+        runQuery(
+            db.collection(COL_USERS)
+                .orderBy("displayName")
+                .startAt(q)
+                .endAt("$q\uf8ff")
+                .limit(25)
+        )
+        return results.values.toList()
     }
 
     suspend fun confirmFriendRequestBidirectional(
@@ -974,6 +1193,7 @@ object FirebaseSyncManager {
         runCatching { mailboxUidReg?.remove() }
         runCatching { friendRequestsReg?.remove() }
         runCatching { followersReg?.remove() }
+        runCatching { followingReg?.remove() }
         runCatching { friendsReg?.remove() }
         runCatching { messageRequestsReg?.remove() }
         usersReg = null
@@ -983,6 +1203,7 @@ object FirebaseSyncManager {
         mailboxUidReg = null
         friendRequestsReg = null
         followersReg = null
+        followingReg = null
         friendsReg = null
         messageRequestsReg = null
         syncedCloudFriendKeys.clear()
