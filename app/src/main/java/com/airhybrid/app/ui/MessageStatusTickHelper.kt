@@ -40,7 +40,7 @@ object MessageStatusTickHelper {
             MessageStatus.PENDING_MESH -> {
                 imageView.setImageResource(R.drawable.ic_clock)
                 imageView.imageTintList = ColorStateList.valueOf(
-                    ContextCompat.getColor(ctx, R.color.route_mesh)
+                    ContextCompat.getColor(ctx, R.color.status_mesh)
                 )
             }
             MessageStatus.SENT -> {

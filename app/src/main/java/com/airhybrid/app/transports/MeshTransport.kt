@@ -406,6 +406,12 @@ class MeshTransport(
         }
     }
 
+    private data class BufferedPacket(
+        val packet: HybridPacket,
+        val addedAt: Long,
+        val forwardedCount: Int
+    )
+
     companion object {
         const val MESH_TCP_PORT = 45456
 

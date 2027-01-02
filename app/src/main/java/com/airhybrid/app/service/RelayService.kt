@@ -1870,8 +1870,8 @@ class RelayService : Service() {
                 }
             }
 
-            PacketType.CHUNK_NACK -> {
-                // Reserved for future selective chunk resend
+            PacketType.CHUNK_NACK, PacketType.VERIFIED_GRANT -> {
+                // Reserved for future selective chunk resend / verified roster packets arrive on dedicated topic
             }
 
             PacketType.FRIEND_REQUEST, PacketType.FOLLOW_EVENT -> {
