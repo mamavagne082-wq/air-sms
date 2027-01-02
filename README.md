@@ -1,14 +1,18 @@
 # AM Air sms — Global Messaging, Community & WebRTC Calling 🚀
 
-[![Latest Release](https://img.shields.io/badge/Latest%20Release-v4.10.0-25D366?style=for-the-badge)](https://github.com/mamavagne082-wq/air-sms/releases/latest)
+[![Latest Release](https://img.shields.io/badge/Latest%20Release-v4.11.0-25D366?style=for-the-badge)](https://github.com/mamavagne082-wq/air-sms/releases/latest)
 [![Platform](https://img.shields.io/badge/Android-7.0%2B%20(API%2024%E2%80%9334)-1877F2?style=for-the-badge)](https://github.com/mamavagne082-wq/air-sms/releases/latest)
 
 **AM Air sms** একটি WhatsApp / Messenger / Telegram / Discord-হাইব্রিড প্রাইভেসি-ফার্স্ট মেসেজিং, কমিউনিটি ও কলিং অ্যাপ। এটি **Firebase (Firestore + Auth + FCM) + MQTT-over-WSS + Cloudflare Realtime TURN** এবং Bluetooth-মুক্ত **Wi-Fi Direct / NSD MeshRelayManager (Offline-to-Online Bridge)**-এর মাধ্যমে **Android 7.0 থেকে 15** পর্যন্ত সব ফোনে দ্রুত কাজ করে।
 
 ---
 
-## ✨ মূল ফিচারসমূহ (`v4.10.0`)
+## ✨ মূল ফিচারসমূহ (`v4.11.0`)
 
+- **সব ইউজারের জন্য সিমেট্রিক অডিও ও ভিডিও WebRTC কলিং ফিক্স (`v4.11.0`):**
+  - Owner বা সাধারণ ইউজার—যেকোনো দিক থেকেই কল দিলে `calls/{callId}` ডকুমেন্টে উভয়ের প্রকৃত Firebase Auth UID (`callerUid`, `calleeUid`), স্ট্যান্ডার্ড `{ type, sdp }` offer/answer, এবং `callerCandidates` / `calleeCandidates` দিয়ে সমানভাবে সিগনালিং সম্পন্ন হয় ও `calleeUid` + `calleeKey` দুইভাবেই ইনকামিং কল লিসেনার কাজ করে।
+  - `pc.remoteDescription == null` থাকা অবস্থায় আসা সব ICE ক্যান্ডিডেট `pendingRemoteCandidates` কিউতে জমা হয়ে `setRemoteDescription().onSetSuccess()`-এর ভেতর ফ্লাশ হয়; Cloudflare TURN রুট একক IceServer গ্রুপে ও `GATHER_ONCE` মোডে চালানোয় `ICE: Gathering` / `Connecting...` ডেডলক দূর হয়েছে।
+  - ভিডিও কলে `SurfaceViewRenderer` সিঙ্ক্রোনাস ইনিশিয়ালাইজেশন ও `m=video` অফারে `createAnswer()`-এর আগেই লোকাল/রিমোট ভিডিও ট্র্যাক `addSink(svrRemoteVideo)` যুক্ত হওয়ায় রিমোট ভিডিও কালো হয়ে থাকবে না এবং কানেক্ট হতেই সরাসরি `00:00` টাইমারে চলে যাবে।
 - **Wi-Fi <-> Mobile Data ও Mobile Data <-> Mobile Data ইনস্ট্যান্ট কলিং (`v4.10.0`):**
   - উভয় ফোনে `ICE: Starting`-এ আটকে থাকা বন্ধ করতে Firestore `calls/{callId}` লিসেনার শুরু করার আগে Firebase Auth সেশন নিশ্চিত করা হয়েছে, এবং সরাসরি `Source.SERVER` Offer/Answer/ICE রিকভারি পোলিং + স্ট্যান্ডার্ড Opus SDP (স্বয়ংক্রিয় raw fallback সহ) যুক্ত করা হয়েছে।
   - `CloudflareTurnProvider`-এ STUN ও `turn.cloudflare.com:443/80/5349/3478` TURN/TURNS রুট আলাদাভাবে কনফিগার করায় Robi/Banglalink/GP মোবাইল ডাটা CGNAT-এর ভেতর দিয়েও কানেক্ট হয়।
@@ -27,9 +31,9 @@
 
 ---
 
-## 📥 Download Dual ABI APKs (`v4.10.0`)
+## 📥 Download Dual ABI APKs (`v4.11.0`)
 
-👉 **[ডাউনলোড করুন: AM Air sms Latest Release (v4.10.0)](https://github.com/mamavagne082-wq/air-sms/releases/latest)**
+👉 **[ডাউনলোড করুন: AM Air sms Latest Release (v4.11.0)](https://github.com/mamavagne082-wq/air-sms/releases/latest)**
 
 - **নতুন 64-bit ফোন (Android 10–15):** [`app-arm64-v8a-release.apk`](https://github.com/mamavagne082-wq/air-sms/releases/latest/download/app-arm64-v8a-release.apk)
 - **পুরোনো 32-bit ফোন (Android 7/8/9):** [`app-armeabi-v7a-release.apk`](https://github.com/mamavagne082-wq/air-sms/releases/latest/download/app-armeabi-v7a-release.apk)

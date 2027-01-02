@@ -167,7 +167,8 @@ class RelayService : Service() {
         val peerName: String,
         val isVideo: Boolean,
         val isIncoming: Boolean,
-        val connected: Boolean = false
+        val connected: Boolean = false,
+        val callId: String = ""
     )
 
     private val _activeCall = kotlinx.coroutines.flow.MutableStateFlow<ActiveCallState?>(null)
@@ -717,6 +718,20 @@ class RelayService : Service() {
         val prevTs = seenCallOfferIds.putIfAbsent(dedupKey, now)
         if (prevTs != null && now - prevTs < 45_000L) {
             return
+        }
+
+        // Cache sender publicKey/metadata cleanly so MQTT replies work even across reinstalls
+        val knownSender = store.getPeerByAnyId(convKey) ?: store.getPeerByAnyId(callerKey)
+        if (knownSender == null && convKey.isNotBlank()) {
+            store.upsertKnownPeerOnly(
+                Peer(
+                    id = convKey,
+                    name = callerName.ifBlank { "@$convKey" },
+                    username = convKey,
+                    lastSeen = now,
+                    route = RouteMode.ONLINE
+                )
+            )
         }
 
         runCatching { relayWakeLock?.acquire(15_000L) }

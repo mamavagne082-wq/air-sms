@@ -1,8 +1,8 @@
 {
-  "versionCode": 500,
-  "versionName": "4.10.0",
-  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.10.0/app-arm64-v8a-release.apk",
-  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.10.0/app-armeabi-v7a-release.apk",
-  "changelog": "Instant Cross-Network Calling & ICE Fix (v4.10.0): Fixed Wi-Fi <-> Mobile Data and Mobile Data <-> Mobile Data calls getting stuck on ICE: Starting by awaiting Firebase Auth before Firestore signaling listeners, adding Source.SERVER Offer/Answer/ICE recovery polling, separating STUN and port 443/80 TLS/TCP TURN servers in CloudflareTurnProvider, wiring live onIceGatheringChange states, raw-SDP fallback on SDP munging failure, and singleTop onNewIntent handling; added immediate CALL_INVITE + direct Firestore incoming-call listener + airhybrid_calls_v2 high-priority full-screen wakeup channel so incoming calls ring instantly in <1s without disappearing.",
+  "versionCode": 510,
+  "versionName": "4.11.0",
+  "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.11.0/app-arm64-v8a-release.apk",
+  "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.11.0/app-armeabi-v7a-release.apk",
+  "changelog": "Symmetric Audio/Video WebRTC Signaling & Remote Video Fix (v4.11.0): Eliminated asymmetric caller/callee connecting stalls across all users (Owner and regular accounts alike) by resolving Firebase Auth UIDs (`callerUid`, `calleeUid`) alongside canonical keys in `calls/{callId}`, listening on both `calleeUid` and `calleeKey`, standardizing `{ type, sdp }` offer/answer schema with `answered` state handling, bundling Cloudflare TURN URLs into parallel IceServers with GATHER_ONCE, enforcing remoteDescription == null ICE candidate queuing until onSetSuccess(), preventing pre-connect network callbacks from resetting ICE offers, and synchronizing SurfaceViewRenderer init + m=video transceiver handling before createAnswer() so remote video renders cleanly instead of staying black.",
   "apkSizeBytes": 15658607
 }

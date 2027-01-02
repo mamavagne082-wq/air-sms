@@ -212,13 +212,14 @@ object CloudflareTurnProvider {
                         }
                     }
                 }
-                // Register UDP, TCP, and TLS 443 individually/cleanly for fastest ICE pair nomination
-                turnUrls.forEach { url ->
-                    val b = PeerConnection.IceServer.builder(url)
+                // Pass all TURN/TURNS URLs in one IceServer so libwebrtc allocates
+                // UDP/TCP/TLS 443 relays in parallel without spawning 6 separate sessions.
+                out.add(
+                    PeerConnection.IceServer.builder(turnUrls)
                         .setUsername(username)
                         .setPassword(credential)
-                    out.add(b.createIceServer())
-                }
+                        .createIceServer()
+                )
             } else if (stunUrls.isEmpty()) {
                 val builder = PeerConnection.IceServer.builder(urls)
                 if (username.isNotEmpty()) builder.setUsername(username)

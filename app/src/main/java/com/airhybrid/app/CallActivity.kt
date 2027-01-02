@@ -198,6 +198,7 @@ class CallActivity : AppCompatActivity() {
     private lateinit var tvStatus: TextView
     private lateinit var tvStatusVideo: TextView
     private lateinit var tvRouteHint: TextView
+    private lateinit var tvRouteHintVideo: TextView
     private lateinit var btnMute: ImageButton
     private lateinit var btnSpeaker: ImageButton
     private lateinit var btnVideoToggle: ImageButton
@@ -280,7 +281,8 @@ class CallActivity : AppCompatActivity() {
                     peerName = peerName,
                     isVideo = isVideoEnabled,
                     isIncoming = isIncoming,
-                    connected = callConnected
+                    connected = callConnected,
+                    callId = callId
                 )
             )
 
@@ -343,7 +345,9 @@ class CallActivity : AppCompatActivity() {
                 if (snap.hasValidatedInternet) {
                     routeBadgeLabel = "Online"
                     updateRouteDiagnostic()
-                    triggerIceRestartRecovery(svc, targetWireId)
+                    if (callConnected) {
+                        triggerIceRestartRecovery(svc, targetWireId)
+                    }
                 }
             }
         }
@@ -405,12 +409,11 @@ class CallActivity : AppCompatActivity() {
         when (action) {
             "CALL_OFFER", "invite", "CALL_INVITE" -> {
                 val sdpText = obj.optString("sdp")
-                val videoWanted = obj.optBoolean("video", isVideoEnabled)
+                val videoWanted = obj.optBoolean("video", isVideoEnabled) || sdpText.contains("m=video")
                 if (videoWanted && !isVideoEnabled) {
+                    isVideoEnabled = true
                     runOnUiThread {
-                        if (!isEnding.get() && hasAnswered) {
-                            enableVideoMidCallIfPermitted(sendOfferAfter = false)
-                        }
+                        if (!isEnding.get()) updateCallUiMode()
                     }
                 }
                 if (sdpText.isNotEmpty() && isIncoming) {
@@ -479,11 +482,11 @@ class CallActivity : AppCompatActivity() {
                         return@listenFirestoreCallSession
                     }
                     intentOfferSdp = sdp
-                    if (video && !isVideoEnabled) {
+                    val offersVideo = video || sdp.contains("m=video")
+                    if (offersVideo && !isVideoEnabled) {
+                        isVideoEnabled = true
                         runOnUiThread {
-                            if (!isEnding.get() && hasAnswered) {
-                                enableVideoMidCallIfPermitted(sendOfferAfter = false)
-                            }
+                            if (!isEnding.get()) updateCallUiMode()
                         }
                     }
                     if (webrtcStarted.get() && peerConnection != null) {
@@ -505,7 +508,7 @@ class CallActivity : AppCompatActivity() {
             onRemoteStatus = { status ->
                 if (isEnding.get()) return@listenFirestoreCallSession
                 when (status.lowercase()) {
-                    "accepted" -> if (!isIncoming) {
+                    "answered", "accepted" -> if (!isIncoming) {
                         remoteRingingAcked = true
                         runOnUiThread {
                             if (!callConnected) setCallStatusText("Connecting…")
@@ -541,7 +544,7 @@ class CallActivity : AppCompatActivity() {
 
         lifecycleScope.launch(Dispatchers.IO) {
             if (svc.networkMonitor.hasInternet() && !svc.onlineTransport.isConnected()) {
-                svc.onlineTransport.awaitConnected(1800L)
+                svc.onlineTransport.triggerReconnect()
             }
             val turnRes = CloudflareTurnProvider.getIceServersWithDiagnostics()
             turnStatusLabel = turnRes.diagnosticLabel
@@ -573,7 +576,15 @@ class CallActivity : AppCompatActivity() {
         )
 
         val localEgl = eglBase ?: EglBase.create().also { eglBase = it }
-        runOnUiThread { initSurfaceRenderersIfNeeded(localEgl) }
+        val initLatch = java.util.concurrent.CountDownLatch(1)
+        runOnUiThread {
+            try {
+                initSurfaceRenderersIfNeeded(localEgl)
+            } finally {
+                initLatch.countDown()
+            }
+        }
+        runCatching { initLatch.await(1500L, java.util.concurrent.TimeUnit.MILLISECONDS) }
 
         val audioAttrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
@@ -638,8 +649,8 @@ class CallActivity : AppCompatActivity() {
             iceTransportsType = PeerConnection.IceTransportsType.ALL
             bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
             rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
-            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
-            iceCandidatePoolSize = 8
+            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_ONCE
+            iceCandidatePoolSize = 4
             audioJitterBufferMaxPackets = 25
             audioJitterBufferFastAccelerate = true
             enableDscp = true
@@ -718,7 +729,11 @@ class CallActivity : AppCompatActivity() {
             override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) {
                 when (state) {
                     PeerConnection.IceGatheringState.GATHERING -> {
-                        if (!callConnected && !iceDiagLabel.startsWith("ICE: Connected")) {
+                        if (!callConnected &&
+                            (iceDiagLabel == "ICE: Starting" ||
+                                iceDiagLabel == "ICE: Initializing" ||
+                                iceDiagLabel == "ICE: Awaiting Offer")
+                        ) {
                             iceDiagLabel = "ICE: Gathering"
                             runOnUiThread { updateRouteDiagnostic() }
                         }
@@ -728,11 +743,7 @@ class CallActivity : AppCompatActivity() {
                             !iceDiagLabel.startsWith("ICE: Connected") &&
                             !iceDiagLabel.startsWith("ICE: Checking")
                         ) {
-                            iceDiagLabel = if (localOfferCreated.get() || remoteDescriptionSet) {
-                                "ICE: Ready"
-                            } else {
-                                "ICE: Gathered"
-                            }
+                            iceDiagLabel = "ICE: Ready"
                             runOnUiThread { updateRouteDiagnostic() }
                         }
                     }
@@ -1048,6 +1059,16 @@ class CallActivity : AppCompatActivity() {
     private fun setRemoteOfferAndAnswerLocked(svc: RelayService, pc: PeerConnection, rawOfferSdp: String) {
         if (isEnding.get() || rawOfferSdp.isBlank()) return
         if (rawOfferSdp == lastAppliedOfferSdp && remoteDescriptionSet) return
+        val remoteHasVideo = rawOfferSdp.contains("m=video")
+        if (remoteHasVideo) {
+            isVideoEnabled = true
+            val f = peerConnectionFactory
+            val egl = eglBase
+            if (f != null && egl != null && videoCapturer == null) {
+                startLocalCameraCaptureLocked(f, pc, egl)
+            }
+            runOnUiThread { if (!isEnding.get()) updateCallUiMode() }
+        }
         val rawOffer = SessionDescription(SessionDescription.Type.OFFER, rawOfferSdp)
         val tunedOffer = SessionDescription(SessionDescription.Type.OFFER, tuneOpusSdp(rawOfferSdp))
 
@@ -1065,7 +1086,12 @@ class CallActivity : AppCompatActivity() {
                         }
                         val ansConstraints = MediaConstraints().apply {
                             mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
-                            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", if (isVideoEnabled) "true" else "false"))
+                            mandatory.add(
+                                MediaConstraints.KeyValuePair(
+                                    "OfferToReceiveVideo",
+                                    if (isVideoEnabled || remoteHasVideo) "true" else "false"
+                                )
+                            )
                         }
                         pc.createAnswer(object : SdpObserver {
                             override fun onCreateSuccess(ans: SessionDescription?) {
@@ -1208,7 +1234,7 @@ class CallActivity : AppCompatActivity() {
             val pc = peerConnection
             if (isEnding.get()) return@execute
             synchronized(pendingOfferLock) {
-                if (pc == null || !remoteDescriptionSet) {
+                if (pc == null || pc.remoteDescription == null || !remoteDescriptionSet) {
                     if (pendingRemoteIceCandidates.size < 96) {
                         pendingRemoteIceCandidates.add(candidate)
                     }
@@ -1412,6 +1438,10 @@ class CallActivity : AppCompatActivity() {
                     }
                     if (doc.offerSdp.isNotBlank()) {
                         intentOfferSdp = doc.offerSdp
+                        if (doc.video && !isVideoEnabled) {
+                            isVideoEnabled = true
+                            runOnUiThread { if (!isEnding.get()) updateCallUiMode() }
+                        }
                         FirebaseSyncManager.fetchFirestoreIceCandidates(this@CallActivity, callId, isCaller = false)
                             .forEach { (mid, idx, cand) ->
                                 addOrQueueRemoteIceCandidate(IceCandidate(mid, idx, cand))
@@ -1443,7 +1473,7 @@ class CallActivity : AppCompatActivity() {
                         endCall(sendRemoteSignal = false, toast = "Call ended")
                         return@launch
                     }
-                    if (doc.status.equals("accepted", true)) {
+                    if (doc.status.equals("answered", true) || doc.status.equals("accepted", true)) {
                         remoteRingingAcked = true
                         runOnUiThread {
                             if (!callConnected) setCallStatusText("Connecting…")
@@ -1614,6 +1644,7 @@ class CallActivity : AppCompatActivity() {
         layoutIncomingControls.visibility = if (isInPictureInPictureMode || !isIncoming || hasAnswered) View.GONE else View.VISIBLE
         cardLocalPreview.visibility = if (isInPictureInPictureMode || !isVideoEnabled || (isIncoming && !hasAnswered)) View.GONE else View.VISIBLE
         tvRouteHint.visibility = if (isInPictureInPictureMode) View.GONE else View.VISIBLE
+        tvRouteHintVideo.visibility = if (isInPictureInPictureMode || !isVideoEnabled || callConnected) View.GONE else View.VISIBLE
     }
 
     private fun enterCallPipIfSupported(): Boolean {
@@ -1944,12 +1975,15 @@ class CallActivity : AppCompatActivity() {
     }
 
     private fun updateRouteDiagnostic() {
-        tvRouteHint.visibility = View.VISIBLE
-        tvRouteHint.text = if (callConnected && activeCandidatePairLabel.isNotBlank()) {
+        val text = if (callConnected && activeCandidatePairLabel.isNotBlank()) {
             "$routeBadgeLabel • $turnStatusLabel • $activeCandidatePairLabel"
         } else {
             "$routeBadgeLabel • $turnStatusLabel • $iceDiagLabel"
         }
+        tvRouteHint.visibility = View.VISIBLE
+        tvRouteHint.text = text
+        tvRouteHintVideo.text = text
+        tvRouteHintVideo.visibility = if (isVideoEnabled && !callConnected) View.VISIBLE else View.GONE
     }
 
     private fun setCallStatusText(text: String) {
@@ -1973,6 +2007,7 @@ class CallActivity : AppCompatActivity() {
         tvStatus = findViewById(R.id.tvCallStatus)
         tvStatusVideo = findViewById(R.id.tvCallStatusVideo)
         tvRouteHint = findViewById(R.id.tvCallRouteHint)
+        tvRouteHintVideo = findViewById(R.id.tvCallRouteHintVideo)
         btnMute = findViewById(R.id.btnCallMute)
         btnSpeaker = findViewById(R.id.btnCallSpeaker)
         btnVideoToggle = findViewById(R.id.btnCallVideoToggle)
@@ -2172,7 +2207,9 @@ class CallActivity : AppCompatActivity() {
         svrRemoteVideo.visibility = if (showVideoUi) View.VISIBLE else View.GONE
         layoutTopOverlay.visibility = if (showVideoUi) View.VISIBLE else View.GONE
         layoutAudioBackdrop.visibility = if (showVideoUi) View.GONE else View.VISIBLE
+        tvRouteHintVideo.visibility = if (showVideoUi && !callConnected) View.VISIBLE else View.GONE
         if (showVideoUi) {
+            svrRemoteVideo.requestLayout()
             cardLocalPreview.bringToFront()
             layoutTopOverlay.bringToFront()
             layoutActiveControls.bringToFront()
@@ -2186,8 +2223,11 @@ class CallActivity : AppCompatActivity() {
         offerRetryJob?.cancel()
         activateWebRtcAudioPath()
         relayService?.setActiveCall(
-            RelayService.ActiveCallState(peerId, peerName, isVideoEnabled, isIncoming, connected = true)
+            RelayService.ActiveCallState(peerId, peerName, isVideoEnabled, isIncoming, connected = true, callId = callId)
         )
+        tvRouteHintVideo.visibility = View.GONE
+        updateVideoRenderSinks()
+        updateCallUiMode()
         callStartMs = System.currentTimeMillis()
         timerJob?.cancel()
         timerJob = lifecycleScope.launch {

@@ -115,6 +115,18 @@
             android:text="Calling…"
             android:textColor="#E2E8F0"
             android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/tvCallRouteHintVideo"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:background="@drawable/bg_call_controls"
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="3dp"
+            android:textColor="#CBD5E1"
+            android:textSize="11sp"
+            android:visibility="gone" />
     </LinearLayout>
 
     <!-- Draggable & Tap-to-Swap Corner Floating Self-View Box (WhatsApp/Messenger/Instagram Style) -->

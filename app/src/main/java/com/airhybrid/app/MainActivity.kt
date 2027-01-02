@@ -2890,7 +2890,18 @@ class MainActivity : AppCompatActivity() {
 
         layoutMiniCallBar.setOnClickListener {
             val active = relayService?.activeCall?.value ?: return@setOnClickListener
-            CallActivity.start(this, active.peerId, active.peerName, active.isVideo, active.isIncoming)
+            if (active.callId.isNotBlank()) {
+                CallActivity.start(
+                    this,
+                    active.peerId,
+                    active.peerName,
+                    active.isVideo,
+                    active.isIncoming,
+                    callId = active.callId
+                )
+            } else {
+                CallActivity.start(this, active.peerId, active.peerName, active.isVideo, active.isIncoming)
+            }
         }
         findViewById<View>(R.id.btnMiniCallEnd).setOnClickListener {
             val svc = relayService ?: return@setOnClickListener

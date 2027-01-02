@@ -116,8 +116,10 @@ class OnlineTransport(
         return localDeviceId.take(12).lowercase().replace(Regex("[^a-z0-9._-]"), "")
     }
 
-    private fun buildClientId(): String =
-        "amair_${canonicalSelfToken()}".take(23)
+    private fun buildClientId(): String {
+        val devSuffix = localDeviceId.lowercase().replace(Regex("[^a-z0-9]"), "").take(4).ifEmpty { "0001" }
+        return "am_${canonicalSelfToken().take(12)}_$devSuffix".take(23)
+    }
 
     private val mediaClientId: String
         get() = "${buildClientId().take(20)}_m"
