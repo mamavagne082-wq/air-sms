@@ -98,30 +98,32 @@ class NetworkMonitor(context: Context) {
     }
 
     /**
-     * Checks active internet across Wi-Fi and Mobile Data (handles Android 7-9 v7 OEMs where
-     * NET_CAPABILITY_VALIDATED may lag behind active Mobile Data connectivity).
+     * Strictly checks validated real internet connectivity across Wi-Fi, Cellular, Ethernet, and VPN.
+     * Unvalidated Wi-Fi routers (no ISP uplink) and 0 MB captive portals return false.
      */
     fun hasInternet(): Boolean {
         return try {
-            val network = connectivityManager.activeNetwork
-            if (network != null) {
-                val caps = connectivityManager.getNetworkCapabilities(network)
-                if (caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-                    val hasTransport = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
-                        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
-                        caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-                    if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) || hasTransport) {
-                        return true
-                    }
+            val activeNetwork = connectivityManager.activeNetwork
+            if (activeNetwork != null) {
+                val activeCaps = connectivityManager.getNetworkCapabilities(activeNetwork)
+                if (isValidatedInternet(activeCaps)) {
+                    return true
                 }
             }
             @Suppress("DEPRECATION")
-            val activeInfo = connectivityManager.activeNetworkInfo
-            activeInfo?.isConnected == true
+            val allNetworks = connectivityManager.allNetworks
+            allNetworks.any { net ->
+                isValidatedInternet(connectivityManager.getNetworkCapabilities(net))
+            }
         } catch (_: Exception) {
             false
         }
+    }
+
+    private fun isValidatedInternet(caps: NetworkCapabilities?): Boolean {
+        if (caps == null) return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
     }
 
     fun isCellularConnection(): Boolean {

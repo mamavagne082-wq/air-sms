@@ -198,6 +198,7 @@ class AdminDashboardActivity : AppCompatActivity() {
         lifecycleScope.launch { store.reportsFlow.collect { refreshAllPanels() } }
         lifecycleScope.launch { store.allEnforcementsFlow.collect { refreshAllPanels() } }
         lifecycleScope.launch { store.staffRosterFlow.collect { refreshAllPanels() } }
+        lifecycleScope.launch { store.verifiedGrantsFlow.collect { refreshAllPanels() } }
     }
 
     override fun onStart() {
@@ -456,6 +457,8 @@ class AdminDashboardActivity : AppCompatActivity() {
 
         filtered.forEach { u ->
             val targetRole = store.staffRoleFor(u.userId, u.username, u.deviceId)
+            val badgeRole = store.badgeRoleFor(u.userId, u.username, u.deviceId)
+            val grant = store.getActiveVerifiedGrant(u.username, u.userId, u.deviceId)
             val enf = store.getLatestEnforcementForTarget(u.username, u.userId, u.deviceId)
             val isRestricted = enf?.isActiveRestriction(now) == true
             val isOnline = now - u.lastSeen <= 3 * 60_000L
@@ -463,9 +466,15 @@ class AdminDashboardActivity : AppCompatActivity() {
             val strangerFlag = store.hasStrangerReportForUser(u.username, u.userId)
 
             val card = makeCardLayout()
-            val roleTag = if (targetRole != StaffRole.USER) "[${targetRole.badge}]" else ""
+            val roleTag = buildString {
+                if (targetRole != StaffRole.USER) append("[${targetRole.badge}]")
+                if (grant != null) {
+                    if (isNotEmpty()) append(" ")
+                    append("[VERIFIED:${grant.planCode}]")
+                }
+            }
             val title = TextView(this).apply {
-                VerifiedBadgeHelper.bindNameWithBadge(this, u.displayTitle(), targetRole, roleTag)
+                VerifiedBadgeHelper.bindNameWithBadge(this, u.displayTitle(), badgeRole, roleTag)
                 setTextColor(Color.WHITE)
                 textSize = 14f
                 setTypeface(null, android.graphics.Typeface.BOLD)
@@ -473,10 +482,14 @@ class AdminDashboardActivity : AppCompatActivity() {
             val onlineStr = if (isOnline) "🟢 Online" else "Last seen ${dtFmt.format(Date(u.lastSeen))}"
             val statusStr = if (isRestricted) "🔴 ${enf!!.statusLabel(now)}" else "🟢 Active"
             val flagStr = if (strangerFlag) " • ⚑ Stranger Chat Flag" else ""
+            val verifiedSub = if (grant != null) {
+                if (grant.expiresAtMs == 0L) " • ✓ Verified (${grant.planCode})"
+                else " • ✓ Verified (${grant.planCode}, exp ${SimpleDateFormat("dd MMM yy", Locale.getDefault()).format(Date(grant.expiresAtMs))})"
+            } else ""
             val createdStr = SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(u.createdAt))
             val meta = TextView(this).apply {
                 text = "@${u.username} • ID: ${u.userId.ifBlank { u.deviceId.take(6) }}\n" +
-                    "$statusStr • $onlineStr\n" +
+                    "$statusStr • $onlineStr$verifiedSub\n" +
                     "Reports: $reportCount • Created: $createdStr$flagStr"
                 setTextColor(Color.parseColor("#94A3B8"))
                 textSize = 12f
@@ -490,6 +503,11 @@ class AdminDashboardActivity : AppCompatActivity() {
             val canUnban = store.canActOn(myRole, targetRole, EnforcementAction.UNBAN)
 
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            if (store.isOwner && targetRole == StaffRole.USER) {
+                row.addView(actionPill("✓ Verify", "#132B45", "#60A5FA") {
+                    showVerifiedPlanPickerDialog(u.username, u.userId, u.deviceId)
+                })
+            }
             if (!canWarn) {
                 row.addView(protectedBadgeView())
             } else {
@@ -537,35 +555,161 @@ class AdminDashboardActivity : AppCompatActivity() {
         val roster = store.getStaffRoster().entries.sortedByDescending { it.value.rank }
         if (roster.isEmpty()) {
             containerStaffRoster.addView(emptyHint("No Admins or Moderators appointed yet."))
-            return
-        }
-        roster.forEach { (key, role) ->
-            val card = makeCardLayout()
-            val tv = TextView(this).apply {
-                text = "${if (role == StaffRole.ADMIN) "🛡" else "🔧"} $key  [${role.badge}]"
-                setTextColor(Color.WHITE)
-                textSize = 13f
-                setTypeface(null, android.graphics.Typeface.BOLD)
+        } else {
+            roster.forEach { (key, role) ->
+                val card = makeCardLayout()
+                val tv = TextView(this).apply {
+                    text = "${if (role == StaffRole.ADMIN) "🛡" else "🔧"} $key  [${role.badge}]"
+                    setTextColor(Color.WHITE)
+                    textSize = 13f
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                }
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(0, 10, 0, 0)
+                }
+                val u = if (key.all { it.isDigit() }) "" else key
+                val uid = if (key.all { it.isDigit() }) key else ""
+                row.addView(actionPill("Set Admin", "#103529", "#25D366") {
+                    relayService?.publishOwnerRoleUpdate(u, uid, "", StaffRole.ADMIN)
+                })
+                row.addView(actionPill("Set Mod", "#172A3D", "#60A5FA") {
+                    relayService?.publishOwnerRoleUpdate(u, uid, "", StaffRole.MODERATOR)
+                })
+                row.addView(actionPill("Remove", "#451A22", "#FCA5A5") {
+                    relayService?.publishOwnerRoleUpdate(u, uid, "", StaffRole.USER)
+                })
+                card.addView(tv)
+                card.addView(row)
+                containerStaffRoster.addView(card)
             }
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding(0, 10, 0, 0)
-            }
-            val u = if (key.all { it.isDigit() }) "" else key
-            val uid = if (key.all { it.isDigit() }) key else ""
-            row.addView(actionPill("Set Admin", "#103529", "#25D366") {
-                relayService?.publishOwnerRoleUpdate(u, uid, "", StaffRole.ADMIN)
-            })
-            row.addView(actionPill("Set Mod", "#172A3D", "#60A5FA") {
-                relayService?.publishOwnerRoleUpdate(u, uid, "", StaffRole.MODERATOR)
-            })
-            row.addView(actionPill("Remove", "#451A22", "#FCA5A5") {
-                relayService?.publishOwnerRoleUpdate(u, uid, "", StaffRole.USER)
-            })
-            card.addView(tv)
-            card.addView(row)
-            containerStaffRoster.addView(card)
         }
+
+        // Paid Verified Badge Subscribers section (Owner-only management)
+        val headerVerified = TextView(this).apply {
+            text = "BLUE VERIFIED BADGE SUBSCRIPTIONS (1M • 1Y • LIFETIME • MANUAL)"
+            setTextColor(Color.parseColor("#60A5FA"))
+            textSize = 11f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setPadding(4, 24, 4, 10)
+        }
+        containerStaffRoster.addView(headerVerified)
+        val btnGrantFromInput = actionPill("+ Grant Verified Plan from Input Box Above", "#132B45", "#60A5FA") {
+            val raw = etStaffTarget.text?.toString()?.trim()?.lowercase()?.removePrefix("@").orEmpty()
+            if (raw.isEmpty()) {
+                Toast.makeText(this, "Enter a @username or User ID above", Toast.LENGTH_SHORT).show()
+                return@actionPill
+            }
+            val matched = store.getDiscoverUsers().firstOrNull {
+                it.username.equals(raw, true) || it.userId == raw || it.deviceId == raw
+            }
+            val u = matched?.username ?: if (raw.all { it.isDigit() }) "" else raw
+            val uid = matched?.userId ?: if (raw.all { it.isDigit() }) raw else ""
+            showVerifiedPlanPickerDialog(u, uid, matched?.deviceId.orEmpty())
+        }
+        containerStaffRoster.addView(btnGrantFromInput)
+
+        val grants = store.getVerifiedGrants().values
+            .distinctBy { it.targetKey }
+            .sortedByDescending { it.grantedAtMs }
+        if (grants.isEmpty()) {
+            containerStaffRoster.addView(emptyHint("No active paid Verified Badges granted yet."))
+        } else {
+            val fmt = SimpleDateFormat("dd MMM yyyy", Locale.getDefault())
+            grants.forEach { g ->
+                val card = makeCardLayout()
+                val expLabel = if (g.expiresAtMs == 0L) "Lifetime" else "Expires ${fmt.format(Date(g.expiresAtMs))}"
+                card.addView(TextView(this).apply {
+                    VerifiedBadgeHelper.bindNameWithBadge(
+                        this,
+                        "@${g.targetKey}",
+                        StaffRole.ADMIN,
+                        "[${g.planCode} • $expLabel]"
+                    )
+                    setTextColor(Color.WHITE)
+                    textSize = 13f
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                })
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(0, 10, 0, 0)
+                }
+                val u = if (g.targetKey.all { it.isDigit() }) "" else g.targetKey
+                val uid = if (g.targetKey.all { it.isDigit() }) g.targetKey else ""
+                row.addView(actionPill("Change Plan", "#132B45", "#60A5FA") {
+                    showVerifiedPlanPickerDialog(u, uid, "")
+                })
+                row.addView(actionPill("Revoke ✓", "#451A22", "#FCA5A5") {
+                    relayService?.publishOwnerVerifiedGrant(u, uid, "", com.airhybrid.app.core.VerifiedPlan.MANUAL, customDays = 0)
+                    Toast.makeText(this, "Verified badge revoked for @${g.targetKey}", Toast.LENGTH_SHORT).show()
+                })
+                card.addView(row)
+                containerStaffRoster.addView(card)
+            }
+        }
+    }
+
+    private fun showVerifiedPlanPickerDialog(username: String, userId: String, deviceId: String) {
+        if (!store.isOwner) return
+        val labelTarget = username.ifBlank { userId }.ifBlank { "user" }
+        val items = arrayOf(
+            "✓ 1 Month Verified (30 days)",
+            "✓ 1 Year Verified (365 days)",
+            "✓ Lifetime Verified (Never expires)",
+            "✓ Manual Custom Days…",
+            "✕ Revoke Blue Verified Badge"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Verified Badge Plan → @$labelTarget")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> {
+                        relayService?.publishOwnerVerifiedGrant(
+                            username, userId, deviceId, com.airhybrid.app.core.VerifiedPlan.ONE_MONTH
+                        )
+                        Toast.makeText(this, "Granted 1M Blue Verified to @$labelTarget", Toast.LENGTH_SHORT).show()
+                    }
+                    1 -> {
+                        relayService?.publishOwnerVerifiedGrant(
+                            username, userId, deviceId, com.airhybrid.app.core.VerifiedPlan.ONE_YEAR
+                        )
+                        Toast.makeText(this, "Granted 1Y Blue Verified to @$labelTarget", Toast.LENGTH_SHORT).show()
+                    }
+                    2 -> {
+                        relayService?.publishOwnerVerifiedGrant(
+                            username, userId, deviceId, com.airhybrid.app.core.VerifiedPlan.LIFETIME
+                        )
+                        Toast.makeText(this, "Granted Lifetime Blue Verified to @$labelTarget", Toast.LENGTH_SHORT).show()
+                    }
+                    3 -> {
+                        val input = EditText(this).apply {
+                            hint = "Duration in days (e.g. 90)"
+                            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+                            setPadding(44, 24, 44, 12)
+                        }
+                        AlertDialog.Builder(this)
+                            .setTitle("Custom Verified Duration")
+                            .setView(input)
+                            .setPositiveButton("Grant") { _, _ ->
+                                val days = input.text?.toString()?.trim()?.toIntOrNull()?.coerceIn(1, 3650) ?: 30
+                                relayService?.publishOwnerVerifiedGrant(
+                                    username, userId, deviceId, com.airhybrid.app.core.VerifiedPlan.MANUAL, customDays = days
+                                )
+                                Toast.makeText(this, "Granted ${days}d Blue Verified to @$labelTarget", Toast.LENGTH_SHORT).show()
+                            }
+                            .setNegativeButton(R.string.cancel, null)
+                            .show()
+                    }
+                    4 -> {
+                        relayService?.publishOwnerVerifiedGrant(
+                            username, userId, deviceId, com.airhybrid.app.core.VerifiedPlan.MANUAL, customDays = 0
+                        )
+                        Toast.makeText(this, "Revoked Verified badge for @$labelTarget", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
     }
 
     private fun assignRoleFromOwnerInput(role: StaffRole) {

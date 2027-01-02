@@ -1,8 +1,8 @@
 package com.airhybrid.app.core
 
 import com.airhybrid.app.transports.LanTransport
+import com.airhybrid.app.transports.MeshRelayManager
 import com.airhybrid.app.transports.MeshTransport
-import com.airhybrid.app.transports.NearbyMeshTransport
 import com.airhybrid.app.transports.OnlineTransport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -12,13 +12,10 @@ import kotlinx.coroutines.withContext
 import java.util.Collections
 
 /**
- * Smart Dynamic Auto-Routing Engine (invisible 4-tier priority order):
- * 1. Online Mode (NET_CAPABILITY_VALIDATED)
- * 2. Local Router / Sub-line LAN Mode (TRANSPORT_WIFI + peer reachable)
- * 3. Google Nearby Connections API (Strategy.P2P_CLUSTER)
- * 4. Legacy Wi-Fi Direct / BLE / Bluetooth Classic RFCOMM fallback
- *
- * Includes DTN multi-hop blind relaying (TTL = 25) and 5000-ID LRU deduplication.
+ * Smart Dynamic Auto-Routing Engine (invisible hybrid priority order):
+ * 1. Online Mode (NET_CAPABILITY_INTERNET + NET_CAPABILITY_VALIDATED)
+ * 2. Local Router / Sub-line LAN Mode (TRANSPORT_WIFI + NSD/UDP reachable)
+ * 3. Bluetooth-Free Wi-Fi Direct / NSD MeshRelayManager (max 4 hops + Offline-to-Online Firebase Bridge)
  */
 class AutoRoutingEngine(
     private val localDeviceId: String,
@@ -31,7 +28,7 @@ class AutoRoutingEngine(
     private val offlineModeEnabled: () -> Boolean = { false },
     private val onlineTransport: OnlineTransport,
     private val lanTransport: LanTransport,
-    private val nearbyMeshTransport: NearbyMeshTransport,
+    private val meshRelayManager: MeshRelayManager,
     private val meshTransport: MeshTransport,
     private val dtnBuffer: DtnRelayBuffer,
     private val isPeerBlocked: (String) -> Boolean,
@@ -247,16 +244,16 @@ class AutoRoutingEngine(
                 runCatching { onlineTransport.sendHttpFallbackOnly(packet, onlineTargets) }.getOrDefault(false)
             }
             if (!ok && offlineModeEnabled()) {
-                // Only touch offline transports if Online send failed AND manual Offline Mode is enabled
+                // Only touch offline transports if Online send failed AND Offline Mode is enabled
                 if (networkMonitor.isConnectedToWifiRouter()) runCatching { lanTransport.send(packet) }
-                if (nearbyMeshTransport.hasConnectedPeers()) runCatching { nearbyMeshTransport.sendPacket(packet) }
+                runCatching { meshRelayManager.broadcastHybridPacket(packet, receiverId) }
                 runCatching { meshTransport.broadcastEncryptedPacket(packet) }
             }
         } else if (offlineModeEnabled()) {
             if (networkMonitor.isConnectedToWifiRouter()) {
                 runCatching { lanTransport.send(packet) }
             }
-            runCatching { nearbyMeshTransport.sendPacket(packet) }
+            runCatching { meshRelayManager.broadcastHybridPacket(packet, receiverId) }
             runCatching { meshTransport.broadcastEncryptedPacket(packet) }
         }
         Unit
@@ -317,9 +314,7 @@ class AutoRoutingEngine(
         if (networkMonitor.isConnectedToWifiRouter()) {
             sent = runCatching { lanTransport.forwardEncryptedPacket(packet); true }.getOrDefault(false) || sent
         }
-        if (nearbyMeshTransport.hasConnectedPeers()) {
-            sent = runCatching { nearbyMeshTransport.sendPacket(packet) }.getOrDefault(false) || sent
-        }
+        sent = runCatching { meshRelayManager.broadcastHybridPacket(packet) }.getOrDefault(false) || sent
         sent = runCatching { meshTransport.broadcastEncryptedPacket(packet) }.getOrDefault(false) || sent
         sent
     }
@@ -361,19 +356,13 @@ class AutoRoutingEngine(
                 }
             }
 
-            // 3. Google Nearby Connections API (P2P_CLUSTER)
-            if (!sent && offlineModeEnabled() && nearbyMeshTransport.hasConnectedPeers()) {
-                val ok = runCatching { nearbyMeshTransport.sendPacket(packet) }.getOrDefault(false)
-                if (ok) {
-                    sent = true
-                    mode = RouteMode.MESH
-                }
-            }
-
-            // 4. Legacy Wi-Fi Direct / BLE / Bluetooth Classic RFCOMM fallback
+            // 3. Bluetooth-Free Wi-Fi Direct / NSD MeshRelayManager (max 4 hops + Offline-to-Online Bridge)
             if (!sent && offlineModeEnabled()) {
-                val ok = runCatching { meshTransport.broadcastEncryptedPacket(packet) }.getOrDefault(false)
-                sent = ok
+                val bridgeOk = runCatching {
+                    meshRelayManager.broadcastHybridPacket(packet, packet.receiverId)
+                }.getOrDefault(false)
+                val p2pOk = runCatching { meshTransport.broadcastEncryptedPacket(packet) }.getOrDefault(false)
+                sent = bridgeOk || p2pOk
                 mode = RouteMode.MESH
             }
             if (!sent && !offlineModeEnabled()) {
@@ -462,8 +451,8 @@ class AutoRoutingEngine(
         if (!sent && offlineModeEnabled() && networkMonitor.isConnectedToWifiRouter() && lanTransport.isPeerReachable(receiverId)) {
             sent = runCatching { lanTransport.send(packet) }.getOrDefault(false)
         }
-        if (!sent && offlineModeEnabled() && nearbyMeshTransport.hasConnectedPeers()) {
-            sent = runCatching { nearbyMeshTransport.sendPacket(packet) }.getOrDefault(false)
+        if (!sent && offlineModeEnabled()) {
+            sent = runCatching { meshRelayManager.broadcastHybridPacket(packet, receiverId) }.getOrDefault(false)
         }
         sent
     }

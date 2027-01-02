@@ -590,6 +590,92 @@ class AppStore private constructor(context: Context) {
         return resolveStaffRoleLookup(username, userId, deviceId)
     }
 
+    /**
+     * Visual Verified Checkmark role displayed next to names via `VerifiedBadgeHelper`:
+     * - Combines permanent RBAC roles (`OWNER`, `ADMIN`, `MODERATOR`) AND Paid Verified Plans
+     *   (`1M`, `1Y`, `Lifetime`, `Manual`) WITHOUT granting Paid Verified users Admin moderation access.
+     */
+    fun badgeRoleFor(userId: String, username: String, deviceId: String = ""): StaffRole {
+        val staff = staffRoleFor(userId, username, deviceId)
+        if (staff != StaffRole.USER) return staff
+        return if (getActiveVerifiedGrant(username, userId, deviceId) != null) StaffRole.ADMIN else StaffRole.USER
+    }
+
+    fun myBadgeRole(): StaffRole = badgeRoleFor(userId, username, deviceId)
+
+    val verifiedGrantsFlow: StateFlow<Map<String, VerifiedGrant>> = sharedVerifiedGrantsFlow.asStateFlow()
+
+    @Synchronized
+    fun getVerifiedGrants(): Map<String, VerifiedGrant> {
+        val raw = prefs.getString(KEY_VERIFIED_GRANTS, null) ?: return emptyMap()
+        val now = System.currentTimeMillis()
+        return runCatching {
+            val obj = JSONObject(raw)
+            buildMap {
+                obj.keys().forEach { k ->
+                    val gObj = obj.optJSONObject(k) ?: return@forEach
+                    val grant = VerifiedGrant.fromJson(gObj) ?: return@forEach
+                    if (grant.isActive(now)) {
+                        put(k.trim().lowercase().removePrefix("@"), grant)
+                    }
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    fun getActiveVerifiedGrant(username: String, userId: String = "", deviceId: String = ""): VerifiedGrant? {
+        val grants = getVerifiedGrants()
+        val now = System.currentTimeMillis()
+        val keys = listOf(username, userId, deviceId)
+            .map { it.trim().lowercase().removePrefix("@") }
+            .filter { it.isNotEmpty() }
+        for (k in keys) {
+            val g = grants[k]
+            if (g != null && g.isActive(now)) return g
+        }
+        return null
+    }
+
+    @Synchronized
+    fun applyVerifiedGrantFromOwner(
+        targetUsername: String,
+        targetUserId: String,
+        targetDeviceId: String,
+        grant: VerifiedGrant?
+    ) {
+        val keys = listOf(targetUsername, targetUserId, targetDeviceId)
+            .map { it.trim().lowercase().removePrefix("@") }
+            .filter { it.isNotEmpty() }
+        if (keys.isEmpty()) return
+        val next = getVerifiedGrants().toMutableMap()
+        keys.forEach { k ->
+            if (grant != null && grant.isActive()) {
+                next[k] = grant.copy(targetKey = k)
+            } else {
+                next.remove(k)
+            }
+        }
+        saveVerifiedGrantsMap(next)
+    }
+
+    @Synchronized
+    fun replaceVerifiedGrantsFromOwner(grants: List<VerifiedGrant>) {
+        val now = System.currentTimeMillis()
+        val next = linkedMapOf<String, VerifiedGrant>()
+        grants.filter { it.isActive(now) }.forEach { g ->
+            val k = g.targetKey.trim().lowercase().removePrefix("@")
+            if (k.isNotEmpty()) next[k] = g.copy(targetKey = k)
+        }
+        saveVerifiedGrantsMap(next)
+    }
+
+    private fun saveVerifiedGrantsMap(map: Map<String, VerifiedGrant>) {
+        val obj = JSONObject()
+        map.forEach { (k, v) -> obj.put(k, v.toJson()) }
+        prefs.edit().putString(KEY_VERIFIED_GRANTS, obj.toString()).apply()
+        sharedVerifiedGrantsFlow.value = map
+    }
+
     fun canActOn(actorRole: StaffRole, targetRole: StaffRole, action: EnforcementAction): Boolean {
         if (targetRole == StaffRole.OWNER) return false
         if (targetRole == StaffRole.ADMIN || targetRole == StaffRole.MODERATOR) {
@@ -1500,7 +1586,7 @@ class AppStore private constructor(context: Context) {
                 MessageStatus.READ -> 3
                 MessageStatus.DELIVERED -> 2
                 MessageStatus.SENT -> 1
-                MessageStatus.PENDING -> 0
+                MessageStatus.PENDING, MessageStatus.PENDING_MESH -> 0
             }
         }
         val bestStatus = if (statusRank(b.deliveryStatus) >= statusRank(a.deliveryStatus)) {
@@ -2268,7 +2354,7 @@ class AppStore private constructor(context: Context) {
                         MessageStatus.READ -> 3
                         MessageStatus.DELIVERED -> 2
                         MessageStatus.SENT -> 1
-                        MessageStatus.PENDING -> 0
+                        MessageStatus.PENDING, MessageStatus.PENDING_MESH -> 0
                     }
                 }
                 val nextStatus = if (rank(it.deliveryStatus) > rank(status)) it.deliveryStatus else status
@@ -2294,7 +2380,8 @@ class AppStore private constructor(context: Context) {
         return getPeers().any { peer ->
             val convKey = peer.canonicalConversationKey()
             readMessagesDirect(convKey).any {
-                it.isOutgoing && !it.deleted && it.deliveryStatus == MessageStatus.PENDING
+                it.isOutgoing && !it.deleted &&
+                    (it.deliveryStatus == MessageStatus.PENDING || it.deliveryStatus == MessageStatus.PENDING_MESH)
             }
         }
     }
@@ -2307,7 +2394,9 @@ class AppStore private constructor(context: Context) {
             val convKey = peer.canonicalConversationKey()
             if (!seenKeys.add(convKey)) return@forEach
             readMessagesDirect(convKey).forEach { msg ->
-                if (msg.isOutgoing && !msg.deleted && msg.deliveryStatus == MessageStatus.PENDING) {
+                if (msg.isOutgoing && !msg.deleted &&
+                    (msg.deliveryStatus == MessageStatus.PENDING || msg.deliveryStatus == MessageStatus.PENDING_MESH)
+                ) {
                     result.add(msg.copy(peerId = convKey))
                 }
             }
@@ -2439,6 +2528,7 @@ class AppStore private constructor(context: Context) {
         private const val KEY_FCM_TOKEN = "fcm_token"
         private const val KEY_ACCOUNT_CREATED_AT = "account_created_at_ms"
         private const val KEY_STAFF_ROSTER = "rbac_staff_roster_json"
+        private const val KEY_VERIFIED_GRANTS = "paid_verified_grants_json"
         private const val KEY_MY_ENFORCEMENT = "rbac_my_enforcement_json"
         private const val KEY_ALL_ENFORCEMENTS = "rbac_all_enforcements_json"
         private const val KEY_SEEN_WARNING_IDS = "rbac_seen_warning_ids"
@@ -2457,6 +2547,7 @@ class AppStore private constructor(context: Context) {
         private val sharedCommunityMsgsFlow = MutableStateFlow<List<CommunityMessage>>(emptyList())
         private val sharedDiscoverUsersFlow = MutableStateFlow<List<DiscoverUser>>(emptyList())
         private val sharedStaffRosterFlow = MutableStateFlow<Map<String, StaffRole>>(emptyMap())
+        private val sharedVerifiedGrantsFlow = MutableStateFlow<Map<String, VerifiedGrant>>(emptyMap())
         private val sharedMyEnforcementFlow = MutableStateFlow<AccountEnforcement?>(null)
         private val sharedWarningsFlow = MutableStateFlow<List<AccountEnforcement>>(emptyList())
         private val sharedAllEnforcementsFlow = MutableStateFlow<List<AccountEnforcement>>(emptyList())

@@ -21,6 +21,8 @@
 -keep class com.airhybrid.app.core.NoteEntry { *; }
 -keep class com.airhybrid.app.core.StoryEntry { *; }
 -keep class com.airhybrid.app.core.DiscoverUser { *; }
+-keep class com.airhybrid.app.core.VerifiedPlan { *; }
+-keep class com.airhybrid.app.core.VerifiedGrant { *; }
 -keep class com.airhybrid.app.core.StaffRole { *; }
 -keep class com.airhybrid.app.core.EnforcementAction { *; }
 -keep class com.airhybrid.app.core.AccountEnforcement { *; }
@@ -58,10 +60,10 @@
     public static int v(...);
 }
 
-# Google Nearby Connections, Auth & Play Services (Drive appDataFolder)
+# Auth, Google Drive appDataFolder & Native Mesh Relay
 -dontwarn com.google.android.gms.**
 -dontwarn androidx.cardview.**
--keep class com.google.android.gms.nearby.** { *; }
+-keep class com.airhybrid.app.transports.MeshRelayManager** { *; }
 -keep class com.google.android.gms.auth.** { *; }
 -keep class com.google.android.gms.common.api.** { *; }
 

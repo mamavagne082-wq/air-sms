@@ -11,6 +11,7 @@ enum class RouteMode {
 
 enum class MessageStatus {
     PENDING,
+    PENDING_MESH,
     SENT,
     DELIVERED,
     READ
@@ -48,7 +49,53 @@ enum class PacketType {
     COMMUNITY_POLL_VOTE,
     COMMUNITY_VOICE_SIGNAL,
     COMMUNITY_ADMIN_ACTION,
-    FOLLOW_EVENT
+    FOLLOW_EVENT,
+    VERIFIED_GRANT
+}
+
+enum class VerifiedPlan(val code: String, val label: String, val durationMs: Long) {
+    ONE_MONTH("1M", "1 Month Verified", 30L * 24L * 60L * 60L * 1000L),
+    ONE_YEAR("1Y", "1 Year Verified", 365L * 24L * 60L * 60L * 1000L),
+    LIFETIME("Lifetime", "Lifetime Verified", 0L),
+    MANUAL("Manual", "Manual / Custom", -1L);
+
+    companion object {
+        fun fromCode(raw: String?): VerifiedPlan =
+            entries.firstOrNull { it.code.equals(raw?.trim(), ignoreCase = true) } ?: MANUAL
+    }
+}
+
+data class VerifiedGrant(
+    val targetKey: String,
+    val planCode: String = VerifiedPlan.MANUAL.code,
+    val expiresAtMs: Long = 0L, // 0L = Lifetime / never expires
+    val grantedAtMs: Long = System.currentTimeMillis(),
+    val grantedBy: String = AppStore.OWNER_USERNAME
+) {
+    fun isActive(nowMs: Long = System.currentTimeMillis()): Boolean =
+        expiresAtMs == 0L || nowMs < expiresAtMs
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("targetKey", targetKey.trim().lowercase().removePrefix("@"))
+        put("planCode", planCode)
+        put("expiresAtMs", expiresAtMs)
+        put("grantedAtMs", grantedAtMs)
+        put("grantedBy", grantedBy)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject): VerifiedGrant? = runCatching {
+            val k = o.optString("targetKey", "").trim().lowercase().removePrefix("@")
+            if (k.isEmpty()) return null
+            VerifiedGrant(
+                targetKey = k,
+                planCode = o.optString("planCode", VerifiedPlan.MANUAL.code),
+                expiresAtMs = o.optLong("expiresAtMs", 0L),
+                grantedAtMs = o.optLong("grantedAtMs", System.currentTimeMillis()),
+                grantedBy = o.optString("grantedBy", AppStore.OWNER_USERNAME)
+            )
+        }.getOrNull()
+    }
 }
 
 data class DiscoverUser(

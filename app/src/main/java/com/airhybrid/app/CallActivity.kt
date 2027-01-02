@@ -221,7 +221,7 @@ class CallActivity : AppCompatActivity() {
             val peerRole = if (resolvedPeer == null || resolvedPeer.isGroup) {
                 StaffRole.USER
             } else {
-                svc.store.staffRoleFor(resolvedPeer.userId, resolvedPeer.username, resolvedPeer.id)
+                svc.store.badgeRoleFor(resolvedPeer.userId, resolvedPeer.username, resolvedPeer.id)
             }
             VerifiedBadgeHelper.bindNameWithBadge(tvCallPeerName, peerName, peerRole)
             VerifiedBadgeHelper.bindNameWithBadge(tvCallPeerNameVideo, peerName, peerRole)

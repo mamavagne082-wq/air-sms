@@ -2,23 +2,6 @@ package com.airhybrid.app.transports
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.bluetooth.BluetoothAdapter
-import android.bluetooth.BluetoothDevice
-import android.bluetooth.BluetoothGatt
-import android.bluetooth.BluetoothGattCallback
-import android.bluetooth.BluetoothGattCharacteristic
-import android.bluetooth.BluetoothGattServer
-import android.bluetooth.BluetoothGattServerCallback
-import android.bluetooth.BluetoothGattService
-import android.bluetooth.BluetoothManager
-import android.bluetooth.BluetoothProfile
-import android.bluetooth.le.AdvertiseCallback
-import android.bluetooth.le.AdvertiseData
-import android.bluetooth.le.AdvertiseSettings
-import android.bluetooth.le.ScanCallback
-import android.bluetooth.le.ScanFilter
-import android.bluetooth.le.ScanResult
-import android.bluetooth.le.ScanSettings
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -30,7 +13,6 @@ import android.net.wifi.p2p.WifiP2pDeviceList
 import android.net.wifi.p2p.WifiP2pInfo
 import android.net.wifi.p2p.WifiP2pManager
 import android.os.Build
-import android.os.ParcelUuid
 import androidx.core.content.ContextCompat
 import com.airhybrid.app.core.HybridPacket
 import com.airhybrid.app.core.Peer
@@ -49,18 +31,14 @@ import java.io.DataOutputStream
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
-import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Offline E2EE P2P Mesh Transport.
- * Combines:
- * 1. Wi-Fi Direct (WifiP2pManager) TCP socket links for high-throughput chat/files/calls.
- * 2. BLE advertising/scanning + GATT relay characteristic for short store-and-forward bursts.
+ * Bluetooth-Free Offline E2EE Wi-Fi Direct Mesh Transport (`WifiP2pManager`).
  *
- * Uses messageId deduplication and TTL = 10 hops. Store-and-forward buffer lives strictly in
- * volatile RAM and deletes entries immediately after expiry or relay.
+ * Uses TCP socket links over Wi-Fi Direct (`45456`) with messageId deduplication and TTL.
+ * Store-and-forward buffer lives strictly in volatile RAM and deletes entries after expiry/relay.
  */
 class MeshTransport(
     context: Context,
@@ -75,11 +53,6 @@ class MeshTransport(
     private val wifiP2pManager =
         appContext.getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager
     private var p2pChannel: WifiP2pManager.Channel? = null
-
-    private val bluetoothManager =
-        appContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-    private val bluetoothAdapter: BluetoothAdapter?
-        get() = bluetoothManager?.adapter
 
     private val running = AtomicBoolean(false)
     private var receiverRegistered = false
@@ -99,14 +72,6 @@ class MeshTransport(
     // Deduplication cache for packets processed by MeshTransport
     private val meshSeenIds = ConcurrentHashMap<String, Long>()
 
-    // BLE objects
-    private var gattServer: BluetoothGattServer? = null
-    private var advertiseCallback: AdvertiseCallback? = null
-    private var scanCallback: ScanCallback? = null
-    private val bleRelayDevices = ConcurrentHashMap<String, BluetoothDevice>()
-    private var rfcommServerSocket: android.bluetooth.BluetoothServerSocket? = null
-    private var rfcommJob: Job? = null
-
     private val p2pReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
@@ -125,16 +90,8 @@ class MeshTransport(
                     requestConnectionInfo()
                 }
 
-                BluetoothAdapter.ACTION_STATE_CHANGED -> {
-                    val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
-                    if (state == BluetoothAdapter.STATE_ON) {
-                        startBleMesh()
-                    }
-                }
-
                 android.location.LocationManager.PROVIDERS_CHANGED_ACTION -> {
                     discoverWifiDirectPeers()
-                    restartBleScan()
                 }
             }
         }
@@ -148,8 +105,6 @@ class MeshTransport(
         cleanupJob = scope.launch(Dispatchers.IO) { runBufferExpiryLoop() }
 
         initWifiDirect()
-        startBleMesh()
-        startBluetoothClassicServer()
     }
 
     fun stop() {
@@ -167,8 +122,6 @@ class MeshTransport(
             receiverRegistered = false
         }
 
-        stopBleMesh()
-        stopBluetoothClassicServer()
         relayBuffer.clear()
         meshSeenIds.clear()
         connectedHosts.clear()
@@ -176,15 +129,10 @@ class MeshTransport(
     }
 
     /**
-     * Auto-discovery refresh called periodically by RelayService and after permissions/radios turn on.
+     * Discovery refresh called after permissions/Wi-Fi Direct turn on.
      */
     fun triggerManualDiscovery() {
         discoverWifiDirectPeers()
-        if (gattServer == null || advertiseCallback == null) {
-            startBleMesh()
-        } else {
-            restartBleScan()
-        }
     }
 
     fun getPrimaryActiveHost(): String? {
@@ -235,21 +183,6 @@ class MeshTransport(
         connectedHosts.keys.toList().forEach { host ->
             if (sendTcpFrame(host, MESH_TCP_PORT, bytes)) {
                 sentCount++
-            }
-        }
-
-        // 2. Opportunistic BLE GATT push for compact encrypted text/signal packets
-        if (bytes.size <= BLE_MAX_PACKET_BYTES) {
-            bleRelayDevices.values.toList().forEach { device ->
-                pushBlePacket(device, bytes)
-                sentCount++
-            }
-        }
-
-        // 2b. Bluetooth Classic RFCOMM fallback dispatched asynchronously so BT connect timeouts never stall caller
-        if (bytes.size <= MAX_PACKET_BYTES) {
-            scopeRef?.launch(Dispatchers.IO) {
-                runCatching { sendViaBluetoothClassic(bytes) }
             }
         }
 
@@ -309,7 +242,6 @@ class MeshTransport(
             addAction(WifiP2pManager.WIFI_P2P_STATE_CHANGED_ACTION)
             addAction(WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION)
             addAction(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION)
-            addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
             addAction(android.location.LocationManager.PROVIDERS_CHANGED_ACTION)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -438,220 +370,6 @@ class MeshTransport(
         }
     }
 
-    // --- BLE Store-and-Forward ---
-
-    @SuppressLint("MissingPermission")
-    private fun startBleMesh() {
-        val adapter = bluetoothAdapter ?: return
-        if (!adapter.isEnabled) return
-
-        if (hasBleAdvertisePermission()) {
-            runCatching {
-                val mgr = bluetoothManager ?: return@runCatching
-                val callback = object : BluetoothGattServerCallback() {
-                    override fun onCharacteristicWriteRequest(
-                        device: BluetoothDevice,
-                        requestId: Int,
-                        characteristic: BluetoothGattCharacteristic,
-                        preparedWrite: Boolean,
-                        responseNeeded: Boolean,
-                        offset: Int,
-                        value: ByteArray?
-                    ) {
-                        if (responseNeeded) {
-                            gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
-                        }
-                        if (characteristic.uuid == MESH_CHAR_UUID && value != null) {
-                            val packet = HybridPacket.fromJson(String(value, Charsets.UTF_8)) ?: return
-                            if (markMeshSeen(packet.messageId)) {
-                                onPacketReceived(packet)
-                            }
-                        }
-                    }
-                }
-                val server = mgr.openGattServer(appContext, callback)
-                val service = BluetoothGattService(MESH_SERVICE_UUID, BluetoothGattService.SERVICE_TYPE_PRIMARY)
-                val ch = BluetoothGattCharacteristic(
-                    MESH_CHAR_UUID,
-                    BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
-                    BluetoothGattCharacteristic.PERMISSION_WRITE
-                )
-                service.addCharacteristic(ch)
-                server?.addService(service)
-                gattServer = server
-
-                val advertiser = adapter.bluetoothLeAdvertiser ?: return@runCatching
-                val settings = AdvertiseSettings.Builder()
-                    .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_POWER)
-                    .setConnectable(true)
-                    .setTimeout(0)
-                    .build()
-                val data = AdvertiseData.Builder()
-                    .addServiceUuid(ParcelUuid(MESH_SERVICE_UUID))
-                    .setIncludeDeviceName(false)
-                    .build()
-                val advCb = object : AdvertiseCallback() {}
-                advertiseCallback = advCb
-                advertiser.startAdvertising(settings, data, advCb)
-            }
-        }
-
-        restartBleScan()
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun restartBleScan() {
-        val adapter = bluetoothAdapter ?: return
-        if (!adapter.isEnabled || !hasBleScanPermission()) return
-
-        runCatching {
-            val scanner = adapter.bluetoothLeScanner ?: return
-            scanCallback?.let { runCatching { scanner.stopScan(it) } }
-
-            val filter = ScanFilter.Builder()
-                .setServiceUuid(ParcelUuid(MESH_SERVICE_UUID))
-                .build()
-            val settings = ScanSettings.Builder()
-                .setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)
-                .build()
-            val cb = object : ScanCallback() {
-                override fun onScanResult(callbackType: Int, result: ScanResult) {
-                    val device = result.device ?: return
-                    bleRelayDevices[device.address] = device
-                }
-            }
-            scanCallback = cb
-            scanner.startScan(listOf(filter), settings, cb)
-        }
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun pushBlePacket(device: BluetoothDevice, payload: ByteArray) {
-        if (!hasBleConnectPermission()) return
-        runCatching {
-            device.connectGatt(appContext, false, object : BluetoothGattCallback() {
-                override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
-                    if (newState == BluetoothProfile.STATE_CONNECTED) {
-                        gatt.discoverServices()
-                    } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                        gatt.close()
-                    }
-                }
-
-                @Suppress("DEPRECATION")
-                override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
-                    val char = gatt.getService(MESH_SERVICE_UUID)?.getCharacteristic(MESH_CHAR_UUID)
-                    if (char == null) {
-                        gatt.disconnect()
-                        return
-                    }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        gatt.writeCharacteristic(
-                            char,
-                            payload,
-                            BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-                        )
-                    } else {
-                        char.value = payload
-                        char.writeType = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-                        gatt.writeCharacteristic(char)
-                    }
-                    gatt.disconnect()
-                }
-            })
-        }
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun stopBleMesh() {
-        val adapter = bluetoothAdapter
-        if (adapter != null) {
-            if (hasBleScanPermission()) {
-                scanCallback?.let { runCatching { adapter.bluetoothLeScanner?.stopScan(it) } }
-            }
-            if (hasBleAdvertisePermission()) {
-                advertiseCallback?.let { runCatching { adapter.bluetoothLeAdvertiser?.stopAdvertising(it) } }
-            }
-        }
-        scanCallback = null
-        advertiseCallback = null
-        runCatching { gattServer?.close() }
-        gattServer = null
-        bleRelayDevices.clear()
-    }
-
-    // --- Bluetooth Classic RFCOMM fallback (works with Wi-Fi OFF for text & call signaling) ---
-
-    @SuppressLint("MissingPermission")
-    private fun startBluetoothClassicServer() {
-        val adapter = bluetoothAdapter ?: return
-        if (!adapter.isEnabled || !hasBleConnectPermission()) return
-        val scope = scopeRef ?: return
-        if (rfcommJob != null) return
-
-        rfcommJob = scope.launch(Dispatchers.IO) {
-            try {
-                val server = adapter.listenUsingInsecureRfcommWithServiceRecord(
-                    "AMAirSmsMesh",
-                    MESH_SERVICE_UUID
-                )
-                rfcommServerSocket = server
-                while (isActive && running.get()) {
-                    val sock = server.accept() ?: continue
-                    scope.launch(Dispatchers.IO) {
-                        runCatching {
-                            sock.use { s ->
-                                val input = DataInputStream(BufferedInputStream(s.inputStream))
-                                val len = input.readInt()
-                                if (len <= 0 || len > MAX_PACKET_BYTES) return@use
-                                val data = ByteArray(len)
-                                input.readFully(data)
-                                val packet = HybridPacket.fromJson(String(data, Charsets.UTF_8)) ?: return@use
-                                if (markMeshSeen(packet.messageId)) {
-                                    onPacketReceived(packet)
-                                }
-                            }
-                        }
-                    }
-                }
-            } catch (_: Exception) {
-                // Stopped or adapter unavailable
-            }
-        }
-    }
-
-    private fun stopBluetoothClassicServer() {
-        rfcommJob?.cancel()
-        rfcommJob = null
-        runCatching { rfcommServerSocket?.close() }
-        rfcommServerSocket = null
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun sendViaBluetoothClassic(bytes: ByteArray): Int {
-        val adapter = bluetoothAdapter ?: return 0
-        if (!adapter.isEnabled || !hasBleConnectPermission()) return 0
-        var sent = 0
-        val targets = mutableSetOf<BluetoothDevice>()
-        runCatching { adapter.bondedDevices?.let { targets.addAll(it) } }
-        targets.addAll(bleRelayDevices.values)
-
-        targets.take(6).forEach { device ->
-            runCatching {
-                val sock = device.createInsecureRfcommSocketToServiceRecord(MESH_SERVICE_UUID)
-                sock.use { s ->
-                    s.connect()
-                    val out = DataOutputStream(BufferedOutputStream(s.outputStream))
-                    out.writeInt(bytes.size)
-                    out.write(bytes)
-                    out.flush()
-                    sent++
-                }
-            }
-        }
-        return sent
-    }
-
     // --- Housekeeping ---
 
     private suspend fun runBufferExpiryLoop() {
@@ -688,34 +406,8 @@ class MeshTransport(
         }
     }
 
-    private fun hasBleScanPermission(): Boolean =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            ContextCompat.checkSelfPermission(appContext, Manifest.permission.BLUETOOTH_SCAN) ==
-                PackageManager.PERMISSION_GRANTED
-        } else true
-
-    private fun hasBleAdvertisePermission(): Boolean =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            ContextCompat.checkSelfPermission(appContext, Manifest.permission.BLUETOOTH_ADVERTISE) ==
-                PackageManager.PERMISSION_GRANTED
-        } else true
-
-    private fun hasBleConnectPermission(): Boolean =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            ContextCompat.checkSelfPermission(appContext, Manifest.permission.BLUETOOTH_CONNECT) ==
-                PackageManager.PERMISSION_GRANTED
-        } else true
-
-    private data class BufferedPacket(
-        val packet: HybridPacket,
-        val addedAt: Long,
-        val forwardedCount: Int
-    )
-
     companion object {
         const val MESH_TCP_PORT = 45456
-        private val MESH_SERVICE_UUID: UUID = UUID.fromString("0000A17B-0000-1000-8000-00805F9B34FB")
-        private val MESH_CHAR_UUID: UUID = UUID.fromString("0000A17C-0000-1000-8000-00805F9B34FB")
 
         private const val BUFFER_TTL_MS = 5 * 60 * 1000L // 5 min ephemeral relay max
         private const val SEEN_EXPIRY_MS = 10 * 60 * 1000L
@@ -727,6 +419,5 @@ class MeshTransport(
         private const val MAX_SEEN_IDS = 2000
         private const val IMMEDIATE_EVICT_FANOUT = 2
         private const val MAX_PACKET_BYTES = 16 * 1024 * 1024
-        private const val BLE_MAX_PACKET_BYTES = 480
     }
 }

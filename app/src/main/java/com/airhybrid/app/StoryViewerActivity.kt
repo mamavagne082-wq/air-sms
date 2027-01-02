@@ -173,7 +173,7 @@ class StoryViewerActivity : AppCompatActivity() {
         }
 
         val authorTitle = if (story.isMine) "My Story  (${currentIndex + 1}/${stories.size})" else story.authorName
-        val authorRole = if (story.isMine) store.myStaffRole() else store.staffRoleFor("", story.peerKey)
+        val authorRole = if (story.isMine) store.myBadgeRole() else store.badgeRoleFor("", story.peerKey)
         VerifiedBadgeHelper.bindNameWithBadge(tvAuthor, authorTitle, authorRole)
 
         if (story.emojiSticker.isNotBlank()) {

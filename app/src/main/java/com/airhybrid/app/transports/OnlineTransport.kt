@@ -63,6 +63,7 @@ class OnlineTransport(
     private val onStrangerQueueMessage: (String) -> Unit = {},
     private val onStrangerSessionMessage: (String, String) -> Unit = { _, _ -> },
     private val onAdminRolePacket: (String) -> Unit = {},
+    private val onVerifiedGrantsPacket: (String) -> Unit = {},
     private val onAdminBanPacket: (String) -> Unit = {},
     private val onAdminReportPacket: (String) -> Unit = {}
 ) {
@@ -301,6 +302,12 @@ class OnlineTransport(
             if (publishMqtt("$TOPIC_ADMIN_ROLES_USER_PREFIX$k", bytes, qos = 1, retain = true)) ok = true
         }
         return ok
+    }
+
+    fun publishVerifiedGrantsRoster(grantsJson: String): Boolean {
+        if (!connected.get()) return false
+        val bytes = grantsJson.toByteArray(Charsets.UTF_8)
+        return publishMqtt(TOPIC_ADMIN_VERIFIED_MASTER, bytes, qos = 1, retain = true)
     }
 
     fun publishAdminBan(targetKeys: List<String>, jsonText: String): Boolean {
@@ -747,8 +754,9 @@ class OnlineTransport(
 
     private fun subscribeAllIdentityTopics() {
         val topics = mutableListOf<Pair<String, Int>>()
-        // 1. Prioritize Retained Master Staff Roster + Direct Role topics FIRST (small batch <= 8 per SUBSCRIBE frame)
+        // 1. Prioritize Retained Master Staff Roster, Paid Verified Roster + Direct Role topics FIRST
         topics.add(TOPIC_ADMIN_ROLES_MASTER to 1)
+        topics.add(TOPIC_ADMIN_VERIFIED_MASTER to 1)
         val uname = normalizeTarget(localUsername())
         val uid = normalizeTarget(localUserId())
         if (uname.isNotEmpty()) topics.add("$TOPIC_ADMIN_ROLES_USER_PREFIX$uname" to 1)
@@ -903,6 +911,9 @@ class OnlineTransport(
                 if (sid.isNotEmpty()) {
                     onStrangerSessionMessage(sid, String(payload, Charsets.UTF_8))
                 }
+            }
+            topic == TOPIC_ADMIN_VERIFIED_MASTER -> {
+                onVerifiedGrantsPacket(String(payload, Charsets.UTF_8))
             }
             topic == TOPIC_ADMIN_ROLES_MASTER ||
                 topic == TOPIC_ADMIN_ROLES_ROOT ||
@@ -1175,6 +1186,7 @@ class OnlineTransport(
         const val TOPIC_ADMIN_ROLES_ROOT = "amairsms/v1/admin/roles"
         const val TOPIC_ADMIN_ROLES_PREFIX = "amairsms/v1/admin/roles/"
         const val TOPIC_ADMIN_ROLES_MASTER = "amairsms/v1/admin/roles/roster"
+        const val TOPIC_ADMIN_VERIFIED_MASTER = "amairsms/v1/admin/verified"
         const val TOPIC_ADMIN_ROLES_USER_PREFIX = "amairsms/v1/admin/roles/user/"
         const val TOPIC_ADMIN_BANS_ROOT = "amairsms/v1/admin/bans"
         const val TOPIC_ADMIN_BANS_PREFIX = "amairsms/v1/admin/bans/"

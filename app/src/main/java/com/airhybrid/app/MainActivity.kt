@@ -4,8 +4,6 @@ import android.Manifest
 import android.accounts.AccountManager
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.bluetooth.BluetoothAdapter
-import android.bluetooth.BluetoothManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
@@ -82,6 +80,7 @@ import com.airhybrid.app.ui.NoteAdapter
 import com.airhybrid.app.ui.PeerAdapter
 import com.airhybrid.app.ui.ThemeManager
 import com.airhybrid.app.ui.VerifiedBadgeHelper
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -283,6 +282,9 @@ class MainActivity : AppCompatActivity() {
     private var voiceProgressJob: Job? = null
     private var radioPromptedOnce = false
     private var pendingUpdateApk: File? = null
+    private var offlineQuickShareDialog: BottomSheetDialog? = null
+    private var offlineEnablePendingSettings = false
+    private var offlineSheetDismissedThisSession = false
 
     private val storyViewerLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -423,18 +425,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private val bluetoothEnableLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) {
-        if (store.offlineModeEnabled) relayService?.triggerFindNearby()
-    }
-
     private val permissionsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) {
-        if (store.offlineModeEnabled) {
+    ) { _ ->
+        if (offlineEnablePendingSettings) {
+            offlineEnablePendingSettings = false
+            completeOfflineModeActivation()
+        } else if (store.offlineModeEnabled) {
             relayService?.triggerFindNearby()
-            ensureOfflineRadiosEnabled(promptLocation = true)
         }
     }
 
@@ -524,10 +522,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 appUnlocked = true
             }
-            requestRuntimePermissions()
-            if (store.stickyBackgroundEnabled || store.offlineModeEnabled) {
-                checkBatteryOptimization()
-            }
+            // ZERO startup permission/toggle popups: Firebase + MQTT + Cloudflare TURN initialize silently
             FirebaseSyncManager.fetchAndRegisterFcmToken(this, store)
             startRelayAnchor()
             checkForAppUpdateSilently()
@@ -645,6 +640,28 @@ class MainActivity : AppCompatActivity() {
         }
         lifecycleScope.launch {
             store.staffRosterFlow.collect {
+                refreshOwnProfileRoleUi()
+                if (store.isSignedIn && ::peerAdapter.isInitialized) {
+                    refreshPeersList()
+                    refreshDiscoverDirectory(store.getDiscoverUsers())
+                    incomingReqAdapter.submitList(store.getIncomingRequests())
+                    outgoingReqAdapter.submitList(store.getOutgoingRequests())
+                    renderCallLogs()
+                    val activePeer = currentPeer
+                    val activeConvKey = currentConversationKey
+                    if (activePeer != null && activeConvKey != null && ::tvChatPeerName.isInitialized) {
+                        bindPeerNameWithBadge(tvChatPeerName, activePeer, activeConvKey)
+                    }
+                    if (activePeer != null && ::layoutContactInfoScreen.isInitialized &&
+                        layoutContactInfoScreen.visibility == View.VISIBLE
+                    ) {
+                        bindPeerNameWithBadge(tvContactInfoName, activePeer)
+                    }
+                }
+            }
+        }
+        lifecycleScope.launch {
+            store.verifiedGrantsFlow.collect {
                 refreshOwnProfileRoleUi()
                 if (store.isSignedIn && ::peerAdapter.isInitialized) {
                     refreshPeersList()
@@ -990,7 +1007,7 @@ class MainActivity : AppCompatActivity() {
                     openChat(peer)
                 }
             },
-            staffRoleForPeer = { p -> store.staffRoleFor(p.userId, p.username, p.id) }
+            staffRoleForPeer = { p -> store.badgeRoleFor(p.userId, p.username, p.id) }
         )
         rvPeers.layoutManager = LinearLayoutManager(this)
         rvPeers.adapter = peerAdapter
@@ -1010,7 +1027,7 @@ class MainActivity : AppCompatActivity() {
                     it.username.equals(u.username, ignoreCase = true) || it.peerId == u.deviceId
                 }
             },
-            staffRoleForUser = { u -> store.staffRoleFor(u.userId, u.username, u.deviceId) },
+            staffRoleForUser = { u -> store.badgeRoleFor(u.userId, u.username, u.deviceId) },
             onFollowClick = { u -> handleDiscoverFollowTap(u) }
         )
         rvDiscoverUsers.layoutManager = LinearLayoutManager(this)
@@ -1034,7 +1051,7 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this@MainActivity, "Request deleted", Toast.LENGTH_SHORT).show()
                 }
             },
-            staffRoleForEntry = { entry -> store.staffRoleFor(entry.userId, entry.username, entry.peerId) }
+            staffRoleForEntry = { entry -> store.badgeRoleFor(entry.userId, entry.username, entry.peerId) }
         )
         rvIncomingRequests.layoutManager = LinearLayoutManager(this)
         rvIncomingRequests.adapter = incomingReqAdapter
@@ -1048,7 +1065,7 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this@MainActivity, "Request cancelled", Toast.LENGTH_SHORT).show()
                 }
             },
-            staffRoleForEntry = { entry -> store.staffRoleFor(entry.userId, entry.username, entry.peerId) }
+            staffRoleForEntry = { entry -> store.badgeRoleFor(entry.userId, entry.username, entry.peerId) }
         )
         rvOutgoingRequests.layoutManager = LinearLayoutManager(this)
         rvOutgoingRequests.adapter = outgoingReqAdapter
@@ -1525,23 +1542,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun finishPostLoginFlow(offerBackupSetup: Boolean) {
         showHomeScreen()
-        requestRuntimePermissions()
-        if (store.stickyBackgroundEnabled || store.offlineModeEnabled) {
-            checkBatteryOptimization()
-        }
+        // ZERO startup permission/toggle popups after login
         FirebaseSyncManager.fetchAndRegisterFcmToken(this, store)
         startRelayAnchor()
         checkForAppUpdateSilently()
         if (offerBackupSetup && !store.backupPromptShown) {
             store.backupPromptShown = true
-            AlertDialog.Builder(this)
-                .setTitle("Enable Google Drive Chat Backup?")
-                .setMessage("Back up your encrypted chats, contacts, and settings inside your own Google Drive (private appDataFolder) anytime from Settings → Chat Backup.")
-                .setPositiveButton("Set up Backup") { _, _ ->
-                    startActivity(Intent(this, ChatBackupActivity::class.java))
-                }
-                .setNegativeButton("Later", null)
-                .show()
         }
     }
 
@@ -1682,9 +1688,9 @@ class MainActivity : AppCompatActivity() {
             val dir = if (entry.isOutgoing) "↗" else "↙"
             val peer = store.getPeerByAnyId(entry.peerId) ?: store.getPeerByAnyId(entry.peerName)
             val role = if (peer != null && !peer.isGroup) {
-                store.staffRoleFor(peer.userId, peer.username, peer.id)
+                store.badgeRoleFor(peer.userId, peer.username, peer.id)
             } else {
-                store.staffRoleFor(entry.peerId, entry.peerName, entry.peerId)
+                store.badgeRoleFor(entry.peerId, entry.peerName, entry.peerId)
             }
             sb.append("$dir  ").append(entry.peerName)
             VerifiedBadgeHelper.appendBadgeSpan(sb, tvCallLogsContent, role)
@@ -1736,7 +1742,7 @@ class MainActivity : AppCompatActivity() {
         val role = if (convKey == AppStore.SAVED_MESSAGES_KEY || peer.isGroup) {
             StaffRole.USER
         } else {
-            store.staffRoleFor(peer.userId, peer.username, peer.id)
+            store.badgeRoleFor(peer.userId, peer.username, peer.id)
         }
         VerifiedBadgeHelper.bindNameWithBadge(target, peer.displayTitle(), role)
     }
@@ -1744,16 +1750,26 @@ class MainActivity : AppCompatActivity() {
     private fun refreshOwnProfileRoleUi() {
         if (!::tvProfileName.isInitialized || !::rowSettingAdminDashboard.isInitialized) return
         val myStaff = store.myStaffRole()
-        val suffix = if (myStaff != StaffRole.USER) "•  ${myStaff.badge}" else ""
-        VerifiedBadgeHelper.bindNameWithBadge(tvProfileName, store.displayName, myStaff, suffix)
+        val myBadge = store.myBadgeRole()
+        val paidGrant = store.getActiveVerifiedGrant(store.username, store.userId, store.deviceId)
+        val suffix = when {
+            myStaff != StaffRole.USER -> "•  ${myStaff.badge}"
+            paidGrant != null -> "•  VERIFIED (${paidGrant.planCode})"
+            else -> ""
+        }
+        VerifiedBadgeHelper.bindNameWithBadge(tvProfileName, store.displayName, myBadge, suffix)
         val roleSuffix = when (myStaff) {
             StaffRole.OWNER -> "  •  OWNER / ADMIN"
             StaffRole.ADMIN -> "  •  ADMIN"
             StaffRole.MODERATOR -> "  •  MODERATOR"
-            StaffRole.USER -> if (store.isModerator) "  •  MOD" else ""
+            StaffRole.USER -> when {
+                paidGrant != null -> "  •  VERIFIED (${paidGrant.planCode})"
+                store.isModerator -> "  •  MOD"
+                else -> ""
+            }
         }
         tvProfileUsername.text = "${store.emojiStatus} @${store.username}  •  ID: ${store.userId}$roleSuffix"
-        // Strict Staff-only entry point: View.GONE for all regular users
+        // Strict Staff-only entry point: View.GONE for all regular & paid verified users
         rowSettingAdminDashboard.visibility = if (store.hasStaffAccess) View.VISIBLE else View.GONE
         tvSettingAdminSub.text = "Trust & Safety Moderation • Role: ${myStaff.badge}"
     }
@@ -1964,26 +1980,26 @@ class MainActivity : AppCompatActivity() {
         val offlineOn = store.offlineModeEnabled
         val mode = svc?.activeRoute?.value ?: RouteMode.ONLINE
         val desc = if (!offlineOn) {
-            "🟢 Pure Online Mode (MQTT-over-WSS) — Offline Mesh & auto-Bluetooth OFF"
+            "🟢 Pure Online Mode (Firebase + WSS + Cloudflare TURN) — Zero startup popups, zero Bluetooth"
         } else {
             when (mode) {
-                RouteMode.ONLINE -> "🟢 Online Mode — Internet validated (Offline Mesh standing by)"
-                RouteMode.LAN -> "🔵 Local Router / LAN — Subnet direct link"
-                RouteMode.MESH -> "🟠 Offline E2EE Mesh — Nearby / Wi-Fi Direct / BLE"
+                RouteMode.ONLINE -> "🟢 Online Mode — Internet validated (Wi-Fi/LAN Bridge standing by)"
+                RouteMode.LAN -> "🔵 Local Router / Hotspot LAN — NSD subnet direct link"
+                RouteMode.MESH -> "🟠 Offline E2EE Mesh — Wi-Fi Direct / LAN Bridge (max 4 hops)"
             }
         }
-        val nearbyCount = if (offlineOn) svc?.nearbyMeshTransport?.connectedCount() ?: 0 else 0
-        val dtnCount = svc?.dtnBuffer?.getAllIds()?.size ?: 0
-        val toggleLabel = if (offlineOn) "Disable Offline Mode" else "Enable Offline Mode (LAN/Mesh)"
+        val meshCount = svc?.meshRelayManager?.neighborCount() ?: 0
+        val dtnCount = (svc?.dtnBuffer?.getAllIds()?.size ?: 0) + (svc?.meshRelayManager?.bufferedRelayCount() ?: 0)
+        val toggleLabel = if (offlineOn) "Disable Offline Mode" else "Enable Offline Mode (Wi-Fi Mesh)"
         AlertDialog.Builder(this)
             .setTitle("Network Mode")
             .setMessage(
                 "$desc\n\n" +
-                    "• Cloud Push Wakeup (FCM): Active\n" +
+                    "• Cloud Sync & Wakeup (Firebase + FCM): Active\n" +
                     "• Sticky Background Notification: ${if (store.stickyBackgroundEnabled) "ON" else "OFF (Default)"}\n" +
-                    "• Offline Mesh Mode: ${if (offlineOn) "ON" else "OFF (Recommended)"}\n" +
-                    "• Nearby P2P links: $nearbyCount\n" +
-                    "• Pending queue / DTN buffer: $dtnCount packets\n\n" +
+                    "• Offline Wi-Fi/LAN Mesh: ${if (offlineOn) "ON" else "OFF (Auto-prompts only when offline)"}\n" +
+                    "• Nearby Wi-Fi/LAN relay nodes: $meshCount\n" +
+                    "• Pending queue / Mesh buffer: $dtnCount packets\n\n" +
                     "FCM wakes AM Air sms silently for new messages & calls without any sticky notification bar icon."
             )
             .setPositiveButton("OK", null)
@@ -1994,12 +2010,12 @@ class MainActivity : AppCompatActivity() {
                     radioPromptedOnce = false
                     requestOfflineMeshPermissions()
                     ensureOfflineRadiosEnabled(promptLocation = true)
-                    Toast.makeText(this, "Offline LAN / Mesh Mode enabled", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "Offline Wi-Fi / LAN Mesh enabled", Toast.LENGTH_SHORT).show()
                 } else {
                     updateStatusDots(RouteMode.ONLINE)
                     Toast.makeText(this, "Pure Online Mode active (Offline disabled)", Toast.LENGTH_SHORT).show()
                 }
-                tvSettingNetworkSub.text = if (next) "🟠 Hybrid Online + Offline Mesh" else "🟢 Online Mode (Fast • Offline Radio Off)"
+                tvSettingNetworkSub.text = if (next) "🟠 Hybrid Online + Wi-Fi/LAN Mesh" else "🟢 Online Mode (Fast • Zero Popups)"
             }
             .show()
     }
@@ -2491,6 +2507,16 @@ class MainActivity : AppCompatActivity() {
 
         serviceCollectJobs += lifecycleScope.launch {
             svc.activeRoute.collect { mode -> updateStatusDots(mode) }
+        }
+        serviceCollectJobs += lifecycleScope.launch {
+            svc.networkMonitor.state.collect { snap ->
+                if (snap.hasValidatedInternet) {
+                    offlineSheetDismissedThisSession = false
+                    dismissOfflineQuickShareSheet()
+                } else if (store.isSignedIn && !offlineSheetDismissedThisSession) {
+                    maybeShowOfflineQuickShareBottomSheet(force = false)
+                }
+            }
         }
         serviceCollectJobs += lifecycleScope.launch {
             svc.peerPresenceFlow.collect {
@@ -3152,7 +3178,13 @@ class MainActivity : AppCompatActivity() {
         svc.sendTypingAsync(convKey, false)
 
         lifecycleScope.launch {
-            svc.sendText(convKey, text, replyId, replyPrev)
+            val sent = svc.sendText(convKey, text, replyId, replyPrev)
+            if (convKey != AppStore.SAVED_MESSAGES_KEY &&
+                sent.deliveryStatus == MessageStatus.PENDING_MESH &&
+                svc.networkMonitor.hasInternet() != true
+            ) {
+                maybeShowOfflineQuickShareBottomSheet(force = true)
+            }
         }
     }
 
@@ -3262,7 +3294,7 @@ class MainActivity : AppCompatActivity() {
         val finalFile = if (file.renameTo(taggedFile)) taggedFile else file
         lifecycleScope.launch {
             val bytes = withContext(Dispatchers.IO) { finalFile.readBytes() }
-            svc.sendAttachment(
+            val sent = svc.sendAttachment(
                 peerId = convKey,
                 rawBytes = bytes,
                 type = PacketType.VOICE,
@@ -3270,6 +3302,9 @@ class MainActivity : AppCompatActivity() {
                 fileName = finalFile.name,
                 localPath = finalFile.absolutePath
             )
+            if (sent.deliveryStatus == MessageStatus.PENDING_MESH && svc.networkMonitor.hasInternet() != true) {
+                maybeShowOfflineQuickShareBottomSheet(force = true)
+            }
         }
     }
 
@@ -3310,7 +3345,7 @@ class MainActivity : AppCompatActivity() {
             val (file, type, meta) = triple
             val bytes = withContext(Dispatchers.IO) { file.readBytes() }
             val convKey = currentConversationKey ?: store.resolveConversationKey(peer.id)
-            svc.sendAttachment(
+            val sent = svc.sendAttachment(
                 peerId = convKey,
                 rawBytes = bytes,
                 type = type,
@@ -3318,6 +3353,9 @@ class MainActivity : AppCompatActivity() {
                 fileName = meta.first,
                 localPath = file.absolutePath
             )
+            if (sent.deliveryStatus == MessageStatus.PENDING_MESH && svc.networkMonitor.hasInternet() != true) {
+                maybeShowOfflineQuickShareBottomSheet(force = true)
+            }
         }
     }
 
@@ -3428,16 +3466,8 @@ class MainActivity : AppCompatActivity() {
 
         val hasInternet = relayService?.networkMonitor?.hasInternet() == true
         if (!hasInternet) {
-            if (!store.offlineModeEnabled) {
-                Toast.makeText(
-                    this,
-                    "Internet connection required. Turn on Offline Mode in Settings if offline.",
-                    Toast.LENGTH_LONG
-                ).show()
-                return
-            }
-            if (!areOfflineRadiosReady()) {
-                showOfflineRadioPromptDialog(peer, isVideo)
+            if (!store.offlineModeEnabled || !areOfflineRadiosReady()) {
+                maybeShowOfflineQuickShareBottomSheet(force = true)
                 return
             }
         }
@@ -3574,35 +3604,203 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun areOfflineRadiosReady(): Boolean {
-        val btAdapter = (getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
-        val btOn = btAdapter == null || btAdapter.isEnabled
+    // Quick Share / SHAREit-style Offline-Only Bottom Sheet + Wi-Fi/Location Helpers (ZERO Bluetooth)
+
+    private fun hasOfflineWifiLocationPermissions(): Boolean {
+        val locOk = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        val nearbyOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.NEARBY_WIFI_DEVICES) ==
+                PackageManager.PERMISSION_GRANTED
+        } else true
+        return locOk || nearbyOk
+    }
+
+    private fun maybeShowOfflineQuickShareBottomSheet(force: Boolean) {
+        if (isFinishing || isDestroyed || !store.isSignedIn) return
+        if (relayService?.networkMonitor?.hasInternet() == true) {
+            dismissOfflineQuickShareSheet()
+            return
+        }
+        if (!force && (offlineSheetDismissedThisSession || offlineQuickShareDialog?.isShowing == true)) return
+        if (offlineQuickShareDialog?.isShowing == true) return
+
+        val dialog = BottomSheetDialog(this)
+        val density = resources.displayMetrics.density
+        val pad = (22 * density).toInt()
+        val sheetBg = android.graphics.drawable.GradientDrawable().apply {
+            setColor(android.graphics.Color.parseColor("#111B21"))
+            val r = 22f * density
+            cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+        }
+
+        val root = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            background = sheetBg
+            setPadding(pad, (14 * density).toInt(), pad, (26 * density).toInt())
+        }
+
+        // Top drag handle pill
+        val handle = View(this).apply {
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(android.graphics.Color.parseColor("#3B4A54"))
+                cornerRadius = 4f * density
+            }
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                (44 * density).toInt(),
+                (4 * density).toInt()
+            ).apply {
+                gravity = android.view.Gravity.CENTER_HORIZONTAL
+                bottomMargin = (18 * density).toInt()
+            }
+        }
+        root.addView(handle)
+
+        val badgePill = TextView(this).apply {
+            text = "📡  OFFLINE MESH READY"
+            setTextColor(android.graphics.Color.parseColor("#F59E0B"))
+            textSize = 11f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(android.graphics.Color.parseColor("#2A2112"))
+                cornerRadius = 99f * density
+            }
+            setPadding((14 * density).toInt(), (6 * density).toInt(), (14 * density).toInt(), (6 * density).toInt())
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = (12 * density).toInt() }
+        }
+        root.addView(badgePill)
+
+        val title = TextView(this).apply {
+            text = "No Internet Connection"
+            setTextColor(android.graphics.Color.WHITE)
+            textSize = 19f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+        }
+        root.addView(title)
+
+        val body = TextView(this).apply {
+            text = "No Internet Connection — Turn on Wi-Fi & Location to send via Offline Mode / Nearby Mesh.\n\n" +
+                "Your messages are queued safely with E2E encryption and will hop over Wi-Fi Direct / LAN (max 4 hops) " +
+                "to nearby AM Air sms users or any phone with internet."
+            setTextColor(android.graphics.Color.parseColor("#94A3B8"))
+            textSize = 13.5f
+            setPadding(0, (8 * density).toInt(), 0, (20 * density).toInt())
+        }
+        root.addView(body)
+
+        val btnEnable = TextView(this).apply {
+            text = "Enable Offline Mode"
+            setTextColor(android.graphics.Color.parseColor("#0B141A"))
+            textSize = 15f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            gravity = android.view.Gravity.CENTER
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(android.graphics.Color.parseColor("#25D366"))
+                cornerRadius = 14f * density
+            }
+            setPadding((18 * density).toInt(), (14 * density).toInt(), (18 * density).toInt(), (14 * density).toInt())
+            setOnClickListener {
+                dialog.dismiss()
+                activateOfflineQuickShareOneTap()
+            }
+        }
+        root.addView(btnEnable)
+
+        val btnKeepQueued = TextView(this).apply {
+            text = "Keep Queued"
+            setTextColor(android.graphics.Color.parseColor("#8696A0"))
+            textSize = 13f
+            gravity = android.view.Gravity.CENTER
+            setPadding(0, (14 * density).toInt(), 0, (4 * density).toInt())
+            setOnClickListener {
+                offlineSheetDismissedThisSession = true
+                dialog.dismiss()
+            }
+        }
+        root.addView(btnKeepQueued)
+
+        dialog.setOnDismissListener {
+            offlineSheetDismissedThisSession = true
+            if (offlineQuickShareDialog === dialog) offlineQuickShareDialog = null
+        }
+        dialog.setContentView(root)
+        offlineQuickShareDialog = dialog
+        runCatching { dialog.show() }
+    }
+
+    private fun dismissOfflineQuickShareSheet() {
+        runCatching { offlineQuickShareDialog?.dismiss() }
+        offlineQuickShareDialog = null
+    }
+
+    private fun activateOfflineQuickShareOneTap() {
+        relayService?.setOfflineModeEnabled(true) ?: run { store.offlineModeEnabled = true }
+        if (::tvSettingNetworkSub.isInitialized) {
+            tvSettingNetworkSub.text = "🟠 Hybrid Online + Wi-Fi/LAN Mesh"
+        }
+        val missing = mutableListOf<String>()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            missing.add(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.NEARBY_WIFI_DEVICES)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            missing.add(Manifest.permission.NEARBY_WIFI_DEVICES)
+        }
+        if (missing.isNotEmpty()) {
+            offlineEnablePendingSettings = true
+            permissionsLauncher.launch(missing.toTypedArray())
+        } else {
+            completeOfflineModeActivation()
+        }
+    }
+
+    private fun completeOfflineModeActivation() {
+        relayService?.triggerFindNearby()
         val wifiMgr = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         val wifiOn = wifiMgr == null || wifiMgr.isWifiEnabled
         val locMgr = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
         val locOn = locMgr == null ||
             locMgr.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
             locMgr.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
-        return btOn && wifiOn && locOn
+
+        if (!wifiOn) {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                Intent(Settings.Panel.ACTION_WIFI)
+            } else {
+                Intent(Settings.ACTION_WIFI_SETTINGS)
+            }
+            runCatching { startActivity(intent) }
+        } else if (!locOn) {
+            runCatching { startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
+        } else {
+            Toast.makeText(
+                this,
+                "Offline Wi-Fi / Location Mesh active — scanning nearby AM Air sms devices",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
     }
 
-    @SuppressLint("MissingPermission")
+    private fun areOfflineRadiosReady(): Boolean {
+        val wifiMgr = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        val wifiOn = wifiMgr == null || wifiMgr.isWifiEnabled
+        val locMgr = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        val locOn = locMgr == null ||
+            locMgr.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
+            locMgr.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+        return wifiOn && locOn && hasOfflineWifiLocationPermissions()
+    }
+
     private fun ensureOfflineRadiosEnabled(promptLocation: Boolean) {
         if (radioPromptedOnce && !promptLocation) return
         radioPromptedOnce = true
-
-        val btAdapter = (getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
-        if (btAdapter != null && !btAdapter.isEnabled) {
-            val canConnectBt = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
-                ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) ==
-                PackageManager.PERMISSION_GRANTED
-            if (canConnectBt) {
-                runCatching {
-                    bluetoothEnableLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
-                }
-                return
-            }
-        }
 
         val wifiMgr = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         if (wifiMgr != null && !wifiMgr.isWifiEnabled) {
@@ -3622,42 +3820,13 @@ class MainActivity : AppCompatActivity() {
                     locMgr.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
                 )
             if (!locOn) {
-                AlertDialog.Builder(this)
-                    .setTitle("Enable Location")
-                    .setMessage("Android requires Location (GPS) to auto-discover nearby offline devices. No mobile data is needed.")
-                    .setPositiveButton("Turn on") { _, _ ->
-                        runCatching { startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
-                    }
-                    .setNegativeButton("Later", null)
-                    .show()
+                runCatching { startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
             }
         }
     }
 
     private fun showOfflineRadioPromptDialog(peer: Peer, isVideo: Boolean) {
-        val btAdapter = (getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
-        val wifiMgr = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-        val locMgr = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
-        val missing = buildList {
-            if (wifiMgr != null && !wifiMgr.isWifiEnabled) add("Wi-Fi (no internet needed)")
-            if (btAdapter != null && !btAdapter.isEnabled) add("Bluetooth")
-            if (locMgr != null &&
-                !locMgr.isProviderEnabled(LocationManager.GPS_PROVIDER) &&
-                !locMgr.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
-            ) add("Location (GPS)")
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Offline call setup")
-            .setMessage("To connect offline without mobile data, turn on:\n• ${missing.joinToString("\n• ")}")
-            .setPositiveButton("Turn on") { _, _ ->
-                radioPromptedOnce = false
-                ensureOfflineRadiosEnabled(promptLocation = true)
-            }
-            .setNeutralButton("Call anyway") { _, _ ->
-                CallActivity.start(this, peer.id, peer.name, isVideo = isVideo, isIncoming = false)
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
+        maybeShowOfflineQuickShareBottomSheet(force = true)
     }
 
     private fun showChatOverflowMenu(anchor: View) {
@@ -3980,47 +4149,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun requestRuntimePermissions() {
-        val perms = mutableListOf(
-            Manifest.permission.RECORD_AUDIO,
-            Manifest.permission.MODIFY_AUDIO_SETTINGS,
-            Manifest.permission.CAMERA
-        )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            perms.add(Manifest.permission.POST_NOTIFICATIONS)
-        }
-        val missing = perms.filter {
-            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
-        }
-        if (missing.isNotEmpty()) {
-            permissionsLauncher.launch(missing.toTypedArray())
-        }
-    }
-
     private fun requestOfflineMeshPermissions() {
-        val perms = mutableListOf(
-            Manifest.permission.ACCESS_FINE_LOCATION,
-            Manifest.permission.RECORD_AUDIO,
-            Manifest.permission.MODIFY_AUDIO_SETTINGS,
-            Manifest.permission.CAMERA
-        )
-        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.R) {
-            perms.add(Manifest.permission.BLUETOOTH)
-            perms.add(Manifest.permission.BLUETOOTH_ADMIN)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            perms.add(Manifest.permission.BLUETOOTH_SCAN)
-            perms.add(Manifest.permission.BLUETOOTH_ADVERTISE)
-            perms.add(Manifest.permission.BLUETOOTH_CONNECT)
-        }
+        val perms = mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             perms.add(Manifest.permission.NEARBY_WIFI_DEVICES)
-            perms.add(Manifest.permission.POST_NOTIFICATIONS)
         }
         val missing = perms.filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
         if (missing.isNotEmpty()) {
+            offlineEnablePendingSettings = true
             permissionsLauncher.launch(missing.toTypedArray())
         }
     }

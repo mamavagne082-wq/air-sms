@@ -26,8 +26,8 @@ android {
         applicationId = "com.airhybrid.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 392
-        versionName = "3.9.2"
+        versionCode = 400
+        versionName = "4.0.0"
 
         buildConfigField("String", "CLOUDFLARE_TURN_KEY_ID", "\"${readTurnConfig("CLOUDFLARE_TURN_KEY_ID")}\"")
         buildConfigField("String", "CLOUDFLARE_TURN_API_TOKEN", "\"${readTurnConfig("CLOUDFLARE_TURN_API_TOKEN")}\"")
@@ -121,8 +121,6 @@ dependencies {
     implementation("com.google.firebase:firebase-messaging-ktx")
     // Low-latency WebRTC audio/video + Cloudflare Realtime TURN (per-ABI split keeps APKs <20 MB)
     implementation("io.getstream:stream-webrtc-android:1.3.10")
-    // Offline Google Nearby Connections API (P2P_CLUSTER, zero API key required, Kotlin 1.9 compatible)
-    implementation("com.google.android.gms:play-services-nearby:19.3.0")
     // Google Play Services Auth for private Google Drive appDataFolder scope
     implementation("com.google.android.gms:play-services-auth:21.2.0")
     // Lightweight pure-Java QR code generator/encoder (offline friend add)

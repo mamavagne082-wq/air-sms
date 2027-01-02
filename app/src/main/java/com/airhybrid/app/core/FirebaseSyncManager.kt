@@ -38,6 +38,7 @@ object FirebaseSyncManager {
     private const val SUBCOL_PACKETS = "packets"
     private const val COL_APP_CONFIG = "app_config"
     private const val DOC_STAFF_ROSTER = "staff_roster"
+    private const val DOC_VERIFIED_GRANTS = "verified_grants"
 
     private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val authMutex = Mutex()
@@ -47,6 +48,7 @@ object FirebaseSyncManager {
 
     private var usersReg: ListenerRegistration? = null
     private var rosterReg: ListenerRegistration? = null
+    private var verifiedReg: ListenerRegistration? = null
     private var mailboxUsernameReg: ListenerRegistration? = null
     private var mailboxUidReg: ListenerRegistration? = null
 
@@ -165,6 +167,23 @@ object FirebaseSyncManager {
         }
     }
 
+    fun publishVerifiedGrants(context: Context, verifiedJson: String) {
+        if (!initIfConfigured(context) || verifiedJson.isBlank()) return
+        syncScope.launch {
+            ensureFirebaseSession(context)
+            val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull() ?: return@launch
+            val payload = hashMapOf<String, Any>(
+                "verifiedJson" to verifiedJson,
+                "updatedAt" to System.currentTimeMillis()
+            )
+            db.collection(COL_APP_CONFIG).document(DOC_VERIFIED_GRANTS)
+                .set(payload, SetOptions.merge())
+                .addOnFailureListener { e ->
+                    Log.w(TAG, "Verified grants cloud publish skipped: ${e.message}")
+                }
+        }
+    }
+
     fun pushPacketToCloudMailbox(context: Context, targetKeys: List<String>, packet: HybridPacket) {
         if (!initIfConfigured(context)) return
         if (!shouldMirrorPacketType(packet.type)) return
@@ -206,7 +225,8 @@ object FirebaseSyncManager {
         context: Context,
         store: AppStore,
         onPacketReceived: (HybridPacket, Boolean) -> Unit,
-        onMasterRosterJson: (String) -> Unit
+        onMasterRosterJson: (String) -> Unit,
+        onVerifiedGrantsJson: (String) -> Unit = {}
     ) {
         if (!store.isSignedIn || !initIfConfigured(context)) return
         stopListeners()
@@ -261,7 +281,7 @@ object FirebaseSyncManager {
                     }
             }.getOrNull()
 
-            // 2. Owner-signed Master Staff Roster sync
+            // 2. Owner-signed Master Staff Roster + Paid Verified Grants sync
             rosterReg = runCatching {
                 db.collection(COL_APP_CONFIG).document(DOC_STAFF_ROSTER)
                     .addSnapshotListener { snap, err ->
@@ -269,6 +289,17 @@ object FirebaseSyncManager {
                         val masterJson = snap.getString("masterJson").orEmpty()
                         if (masterJson.isNotBlank()) {
                             onMasterRosterJson(masterJson)
+                        }
+                    }
+            }.getOrNull()
+
+            verifiedReg = runCatching {
+                db.collection(COL_APP_CONFIG).document(DOC_VERIFIED_GRANTS)
+                    .addSnapshotListener { snap, err ->
+                        if (err != null || snap == null || !snap.exists()) return@addSnapshotListener
+                        val vJson = snap.getString("verifiedJson").orEmpty()
+                        if (vJson.isNotBlank()) {
+                            onVerifiedGrantsJson(vJson)
                         }
                     }
             }.getOrNull()
@@ -361,10 +392,12 @@ object FirebaseSyncManager {
     fun stopListeners() {
         runCatching { usersReg?.remove() }
         runCatching { rosterReg?.remove() }
+        runCatching { verifiedReg?.remove() }
         runCatching { mailboxUsernameReg?.remove() }
         runCatching { mailboxUidReg?.remove() }
         usersReg = null
         rosterReg = null
+        verifiedReg = null
         mailboxUsernameReg = null
         mailboxUidReg = null
     }

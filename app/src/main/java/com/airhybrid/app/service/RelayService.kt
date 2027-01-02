@@ -44,9 +44,11 @@ import com.airhybrid.app.core.Peer
 import com.airhybrid.app.core.RouteMode
 import com.airhybrid.app.core.StaffRole
 import com.airhybrid.app.core.StrangerMatchEngine
+import com.airhybrid.app.core.VerifiedGrant
+import com.airhybrid.app.core.VerifiedPlan
 import com.airhybrid.app.transports.LanTransport
+import com.airhybrid.app.transports.MeshRelayManager
 import com.airhybrid.app.transports.MeshTransport
-import com.airhybrid.app.transports.NearbyMeshTransport
 import com.airhybrid.app.transports.OnlineTransport
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -88,7 +90,7 @@ class RelayService : Service() {
         private set
     lateinit var lanTransport: LanTransport
         private set
-    lateinit var nearbyMeshTransport: NearbyMeshTransport
+    lateinit var meshRelayManager: MeshRelayManager
         private set
     lateinit var meshTransport: MeshTransport
         private set
@@ -249,6 +251,7 @@ class RelayService : Service() {
                 serviceScope.launch {
                     if (store.isOwner) {
                         syncMasterStaffRosterIfOwner()
+                        syncVerifiedGrantsIfOwner()
                     }
                     CloudflareTurnProvider.prefetchAsync(serviceScope)
                     if (store.isSignedIn) {
@@ -257,6 +260,7 @@ class RelayService : Service() {
                             routingEngine.onIncomingPacket(pkt, RouteMode.ONLINE, isDirect)
                         }
                     }
+                    meshRelayManager.onInternetRestoredBridge()
                     flushPendingAndDtnQueue()
                     runCatching {
                         onlineTransport.fetchCustomRelayUsers().forEach { store.upsertDiscoverUser(it) }
@@ -277,6 +281,9 @@ class RelayService : Service() {
             },
             onAdminRolePacket = { json ->
                 handleIncomingAdminRolePacket(json)
+            },
+            onVerifiedGrantsPacket = { json ->
+                handleIncomingVerifiedGrantsPacket(json)
             },
             onAdminBanPacket = { json ->
                 handleIncomingAdminBanPacket(json)
@@ -302,21 +309,28 @@ class RelayService : Service() {
             }
         )
 
-        nearbyMeshTransport = NearbyMeshTransport(
+        meshRelayManager = MeshRelayManager(
             context = this,
             localDeviceId = store.deviceId,
-            localDisplayName = { store.displayName },
             localUsername = { store.username },
             localUserId = { store.userId },
+            localDisplayName = { store.displayName },
+            networkMonitor = networkMonitor,
             onPeerDiscovered = { peer -> handleDiscoveredPeer(peer) },
-            onPeerConnected = { endpointId ->
-                serviceScope.launch {
-                    exchangeHaveIdsWithEndpoint(endpointId)
-                    flushPendingAndDtnQueue()
-                }
+            onPacketForLocalCheck = { packet, route ->
+                routingEngine.onIncomingPacket(packet, route)
             },
-            onPacketReceived = { packet ->
-                routingEngine.onIncomingPacket(packet, RouteMode.MESH)
+            onBridgeToCloud = { packet, targets ->
+                if (!networkMonitor.hasInternet()) {
+                    false
+                } else {
+                    val allTargets = (listOf(packet.receiverId) + targets + resolveWireTargets(packet.receiverId))
+                        .filter { it.isNotBlank() && it != HybridPacket.BROADCAST_RECEIVER }
+                        .distinct()
+                    FirebaseSyncManager.pushPacketToCloudMailbox(this@RelayService, allTargets, packet)
+                    val wsOk = runCatching { onlineTransport.sendViaWebSocketOnly(packet, allTargets) }.getOrDefault(false)
+                    wsOk || FirebaseSyncManager.initIfConfigured(this@RelayService)
+                }
             }
         )
 
@@ -342,7 +356,7 @@ class RelayService : Service() {
             offlineModeEnabled = { store.offlineModeEnabled },
             onlineTransport = onlineTransport,
             lanTransport = lanTransport,
-            nearbyMeshTransport = nearbyMeshTransport,
+            meshRelayManager = meshRelayManager,
             meshTransport = meshTransport,
             dtnBuffer = dtnBuffer,
             isPeerBlocked = { peerId -> store.isBlocked(peerId) },
@@ -438,7 +452,7 @@ class RelayService : Service() {
         relayWakeLock = null
         onlineTransport.stop()
         lanTransport.stop()
-        nearbyMeshTransport.stop()
+        meshRelayManager.stop()
         meshTransport.stop()
         networkMonitor.stop()
         serviceScope.cancel()
@@ -451,13 +465,13 @@ class RelayService : Service() {
         networkMonitor.start()
         onlineTransport.start(serviceScope)
         CloudflareTurnProvider.prefetchAsync(serviceScope)
+        // Passive NSD/mDNS + LAN bridge starts silently (0 permissions/popups) so nearby online phones can bridge offline mesh packets
+        meshRelayManager.start(serviceScope)
         if (store.offlineModeEnabled) {
             lanTransport.start(serviceScope)
-            nearbyMeshTransport.start()
             meshTransport.start(serviceScope)
         } else {
             lanTransport.stop()
-            nearbyMeshTransport.stop()
             meshTransport.stop()
         }
 
@@ -467,9 +481,11 @@ class RelayService : Service() {
                 routingEngine.refreshRoute()
                 if (snap.hasValidatedInternet) {
                     onlineTransport.forceReconnectNow()
+                    meshRelayManager.onInternetRestoredBridge()
                 }
                 if (store.offlineModeEnabled && snap.isConnectedToWifi) {
                     lanTransport.triggerDiscovery()
+                    meshRelayManager.enableWifiDirectDiscoveryNow()
                 }
                 flushPendingAndDtnQueue()
             }
@@ -499,9 +515,7 @@ class RelayService : Service() {
                     }
                     if (store.offlineModeEnabled) {
                         lanTransport.triggerDiscovery()
-                        if (!nearbyMeshTransport.hasConnectedPeers()) {
-                            nearbyMeshTransport.restartDiscovery()
-                        }
+                        meshRelayManager.flushPendingMeshQueueAsync()
                         meshTransport.triggerManualDiscovery()
                     }
                 }
@@ -554,12 +568,11 @@ class RelayService : Service() {
         store.offlineModeEnabled = enabled
         if (enabled) {
             lanTransport.start(serviceScope)
-            nearbyMeshTransport.start()
+            meshRelayManager.start(serviceScope)
             meshTransport.start(serviceScope)
             triggerFindNearby()
         } else {
             lanTransport.stop()
-            nearbyMeshTransport.stop()
             meshTransport.stop()
         }
         routingEngine.refreshRoute()
@@ -568,9 +581,7 @@ class RelayService : Service() {
     fun triggerFindNearby() {
         if (store.offlineModeEnabled) {
             lanTransport.triggerDiscovery()
-            if (!nearbyMeshTransport.hasConnectedPeers()) {
-                nearbyMeshTransport.restartDiscovery()
-            }
+            meshRelayManager.enableWifiDirectDiscoveryNow()
             meshTransport.triggerManualDiscovery()
         }
         serviceScope.launch { flushPendingAndDtnQueue() }
@@ -635,8 +646,90 @@ class RelayService : Service() {
             },
             onMasterRosterJson = { masterJson ->
                 handleIncomingAdminRolePacket(masterJson)
+            },
+            onVerifiedGrantsJson = { verifiedJson ->
+                handleIncomingVerifiedGrantsPacket(verifiedJson)
             }
         )
+    }
+
+    fun syncVerifiedGrantsIfOwner(): Boolean {
+        if (!store.isOwner) return false
+        val now = System.currentTimeMillis()
+        val list = store.getVerifiedGrants().values
+            .filter { it.isActive(now) }
+            .sortedBy { it.targetKey }
+        val updatedAt = System.currentTimeMillis()
+        val arr = org.json.JSONArray()
+        list.forEach { arr.put(it.toJson()) }
+        val summary = list.joinToString(",") { "${it.targetKey}:${it.planCode}:${it.expiresAtMs}" }
+        val canonical = "VERIFIED_GRANTS|$updatedAt|$summary|${store.username}|${store.userId}|${store.deviceId}"
+        val sig = CryptoManager.signEcdsa(store.identityKeyPair.private, canonical)
+        val json = org.json.JSONObject().apply {
+            put("grants", arr)
+            put("updatedAt", updatedAt)
+            put("actorUsername", store.username)
+            put("actorUserId", store.userId)
+            put("actorDeviceId", store.deviceId)
+            put("actorPubKey", store.publicKeyBase64)
+            put("sig", sig)
+        }.toString()
+        FirebaseSyncManager.publishVerifiedGrants(this, json)
+        return onlineTransport.publishVerifiedGrantsRoster(json)
+    }
+
+    fun publishOwnerVerifiedGrant(
+        targetUsername: String,
+        targetUserId: String,
+        targetDeviceId: String,
+        plan: VerifiedPlan,
+        customDays: Int = 0
+    ): Boolean {
+        if (!store.isOwner) return false
+        val cleanU = targetUsername.trim().lowercase().removePrefix("@")
+        val cleanUid = targetUserId.trim()
+        val cleanDid = targetDeviceId.trim()
+        val key = cleanU.ifBlank { cleanUid.ifBlank { cleanDid } }
+        if (key.isEmpty()) return false
+        val now = System.currentTimeMillis()
+        val expiresAt = when (plan) {
+            VerifiedPlan.ONE_MONTH, VerifiedPlan.ONE_YEAR -> now + plan.durationMs
+            VerifiedPlan.LIFETIME -> 0L
+            VerifiedPlan.MANUAL -> if (customDays > 0) now + customDays * 24L * 60L * 60L * 1000L else -1L
+        }
+        val grant = if (expiresAt < 0L) null else VerifiedGrant(
+            targetKey = key,
+            planCode = plan.code,
+            expiresAtMs = expiresAt,
+            grantedAtMs = now,
+            grantedBy = store.username
+        )
+        store.applyVerifiedGrantFromOwner(cleanU, cleanUid, cleanDid, grant)
+        return syncVerifiedGrantsIfOwner()
+    }
+
+    private fun handleIncomingVerifiedGrantsPacket(jsonText: String) {
+        val obj = runCatching { org.json.JSONObject(jsonText) }.getOrNull() ?: return
+        val actorU = obj.optString("actorUsername", "").trim().lowercase().removePrefix("@")
+        val actorUid = obj.optString("actorUserId", "").trim()
+        val actorDid = obj.optString("actorDeviceId", "").trim()
+        val actorPubB64 = obj.optString("actorPubKey", "")
+        val sig = obj.optString("sig", "")
+        if (!store.isOwnerAccountPublic(actorUid, actorU)) return
+        val actorPub = CryptoManager.decodePublicKey(actorPubB64) ?: return
+        if (CryptoManager.deriveDeviceId(actorPub) != actorDid) return
+
+        val grantsArr = obj.optJSONArray("grants") ?: return
+        val list = buildList {
+            for (i in 0 until grantsArr.length()) {
+                grantsArr.optJSONObject(i)?.let { VerifiedGrant.fromJson(it)?.let(::add) }
+            }
+        }
+        val updatedAt = obj.optLong("updatedAt", 0L)
+        val summary = list.sortedBy { it.targetKey }.joinToString(",") { "${it.targetKey}:${it.planCode}:${it.expiresAtMs}" }
+        val canonical = "VERIFIED_GRANTS|$updatedAt|$summary|$actorU|$actorUid|$actorDid"
+        if (!CryptoManager.verifyEcdsa(actorPubB64, canonical, sig)) return
+        store.replaceVerifiedGrantsFromOwner(list)
     }
 
     fun onCloudMailboxPacket(pkt: HybridPacket, isDirect: Boolean = true) {
@@ -822,27 +915,14 @@ class RelayService : Service() {
         }
     }
 
-    private suspend fun exchangeHaveIdsWithEndpoint(endpointId: String) {
-        val ids = dtnBuffer.getAllIds()
-        if (ids.isEmpty()) return
-        val arr = org.json.JSONArray()
-        ids.take(200).forEach { arr.put(it) }
-        val packet = HybridPacket(
-            senderId = store.deviceId,
-            receiverId = HybridPacket.BROADCAST_RECEIVER,
-            encryptedPayload = arr.toString(),
-            ttl = 1,
-            type = PacketType.HAVE_IDS
-        )
-        nearbyMeshTransport.sendPacketToEndpoint(endpointId, packet)
-    }
-
     /**
-     * Flushes all PENDING outgoing messages AND DTN relayBuffer packets on ANY reconnect
-     * (Internet, LAN, Nearby P2P_CLUSTER, or legacy Mesh).
+     * Flushes all PENDING / PENDING_MESH outgoing messages AND DTN/Mesh relay packets on ANY reconnect.
      */
     private suspend fun flushPendingAndDtnQueue() {
-        // 1. Flush owner's own PENDING outgoing messages using real wire deviceId
+        if (networkMonitor.hasInternet()) {
+            meshRelayManager.onInternetRestoredBridge()
+        }
+        // 1. Flush owner's own PENDING / PENDING_MESH outgoing messages using real wire deviceId
         val pendingMsgs = store.getPendingOutgoingMessages()
         for (msg in pendingMsgs) {
             val convKey = store.resolveConversationKey(msg.peerId)
@@ -946,6 +1026,7 @@ class RelayService : Service() {
     ): ChatMessage {
         val convKey = store.resolveConversationKey(peerIdOrKey)
         val isSaved = convKey == AppStore.SAVED_MESSAGES_KEY
+        val isOfflineNow = !isSaved && !networkMonitor.hasInternet()
         val messageId = java.util.UUID.randomUUID().toString()
         val initialMessage = ChatMessage(
             id = messageId,
@@ -955,9 +1036,17 @@ class RelayService : Service() {
             type = PacketType.TEXT,
             text = text,
             timestamp = System.currentTimeMillis(),
-            routeMode = if (isSaved) RouteMode.ONLINE else routingEngine.activeRoute.value,
+            routeMode = when {
+                isSaved -> RouteMode.ONLINE
+                isOfflineNow -> RouteMode.MESH
+                else -> routingEngine.activeRoute.value
+            },
             delivered = isSaved,
-            deliveryStatus = if (isSaved) MessageStatus.READ else MessageStatus.PENDING,
+            deliveryStatus = when {
+                isSaved -> MessageStatus.READ
+                isOfflineNow -> MessageStatus.PENDING_MESH
+                else -> MessageStatus.PENDING
+            },
             replyToMsgId = replyToMsgId,
             replyToPreview = replyToPreview
         )
@@ -969,17 +1058,41 @@ class RelayService : Service() {
 
         val targetWireId = store.getPeerByAnyId(convKey)?.id ?: peerIdOrKey
         val targets = resolveWireTargets(convKey)
+        val sharedKey = store.deriveSessionKey(targetWireId)
         val result = routingEngine.sendMessageWithResult(
             messageId = messageId,
             senderId = store.deviceId,
             receiverId = targetWireId,
             plainText = text,
-            sharedKey = store.deriveSessionKey(targetWireId),
+            sharedKey = sharedKey,
             type = PacketType.TEXT,
             onlineTargets = targets
         )
-        val finalStatus = if (result.deliveredToTransport) MessageStatus.SENT else MessageStatus.PENDING
-        if (result.deliveredToTransport) {
+        // Always push encrypted packet into Wi-Fi Direct / LAN Offline-to-Online Bridge when offline
+        if (isOfflineNow || !result.deliveredToTransport) {
+            val usesEcdh = targetWireId != HybridPacket.BROADCAST_RECEIVER &&
+                !sharedKey.contentEquals(CryptoManager.deriveBootstrapKey(store.deviceId, targetWireId))
+            val bridgePkt = HybridPacket(
+                messageId = messageId,
+                senderId = store.deviceId,
+                receiverId = targetWireId,
+                encryptedPayload = CryptoManager.encrypt(text, sharedKey),
+                ttl = com.airhybrid.app.transports.MeshRelayManager.MAX_MESH_TTL,
+                type = PacketType.TEXT,
+                senderName = store.displayName,
+                senderUsername = store.username,
+                senderUserId = store.userId,
+                senderPublicKey = store.publicKeyBase64,
+                usesEcdh = usesEcdh
+            )
+            runCatching { meshRelayManager.broadcastHybridPacket(bridgePkt, targetWireId) }
+        }
+        val finalStatus = when {
+            result.deliveredToTransport && !isOfflineNow -> MessageStatus.SENT
+            isOfflineNow -> MessageStatus.PENDING_MESH
+            else -> MessageStatus.PENDING
+        }
+        if (result.deliveredToTransport && !isOfflineNow) {
             store.updateMessageStatus(convKey, messageId, finalStatus, result.route)
         }
         return initialMessage.copy(routeMode = result.route, deliveryStatus = finalStatus)
@@ -1178,6 +1291,7 @@ class RelayService : Service() {
     ): ChatMessage {
         val convKey = store.resolveConversationKey(peerId)
         val targetWireId = store.getPeerByAnyId(convKey)?.id ?: peerId
+        val isOfflineNow = !networkMonitor.hasInternet()
         val messageId = java.util.UUID.randomUUID().toString()
         val initialMessage = ChatMessage(
             id = messageId,
@@ -1189,9 +1303,9 @@ class RelayService : Service() {
             attachmentName = fileName,
             mimeType = mimeType,
             timestamp = System.currentTimeMillis(),
-            routeMode = routingEngine.activeRoute.value,
+            routeMode = if (isOfflineNow) RouteMode.MESH else routingEngine.activeRoute.value,
             delivered = false,
-            deliveryStatus = MessageStatus.PENDING
+            deliveryStatus = if (isOfflineNow) MessageStatus.PENDING_MESH else MessageStatus.PENDING
         )
         if (store.isAccountRestricted()) {
             return initialMessage.copy(deliveryStatus = MessageStatus.PENDING)
@@ -1202,6 +1316,7 @@ class RelayService : Service() {
             com.airhybrid.app.core.MediaSaveHelper.compressImageForOffline(rawBytes, 720, 62)
         } else rawBytes
         val targets = resolveWireTargets(convKey)
+        val sharedKey = store.deriveSessionKey(targetWireId)
 
         val result = if (sendBytes.size > ChunkManager.CHUNK_SIZE_BYTES &&
             (type == PacketType.VOICE || type == PacketType.IMAGE)
@@ -1215,7 +1330,7 @@ class RelayService : Service() {
                     senderId = store.deviceId,
                     receiverId = targetWireId,
                     plainText = chunkJson,
-                    sharedKey = store.deriveSessionKey(targetWireId),
+                    sharedKey = sharedKey,
                     type = PacketType.FILE_CHUNK,
                     onlineTargets = targets
                 )
@@ -1229,7 +1344,7 @@ class RelayService : Service() {
                 senderId = store.deviceId,
                 receiverId = targetWireId,
                 rawBytes = sendBytes,
-                sharedKey = store.deriveSessionKey(targetWireId),
+                sharedKey = sharedKey,
                 type = type,
                 mimeType = mimeType,
                 fileName = fileName,
@@ -1237,8 +1352,32 @@ class RelayService : Service() {
             )
         }
 
-        val finalStatus = if (result.deliveredToTransport) MessageStatus.SENT else MessageStatus.PENDING
-        if (result.deliveredToTransport) {
+        if ((isOfflineNow || !result.deliveredToTransport) && sendBytes.size <= 512 * 1024) {
+            val usesEcdh = !sharedKey.contentEquals(CryptoManager.deriveBootstrapKey(store.deviceId, targetWireId))
+            val bridgePkt = HybridPacket(
+                messageId = messageId,
+                senderId = store.deviceId,
+                receiverId = targetWireId,
+                encryptedPayload = CryptoManager.encodeBase64(CryptoManager.encryptBytes(sendBytes, sharedKey)),
+                ttl = com.airhybrid.app.transports.MeshRelayManager.MAX_MESH_TTL,
+                type = type,
+                senderName = store.displayName,
+                senderUsername = store.username,
+                senderUserId = store.userId,
+                senderPublicKey = store.publicKeyBase64,
+                mimeType = mimeType,
+                fileName = fileName,
+                usesEcdh = usesEcdh
+            )
+            runCatching { meshRelayManager.broadcastHybridPacket(bridgePkt, targetWireId) }
+        }
+
+        val finalStatus = when {
+            result.deliveredToTransport && !isOfflineNow -> MessageStatus.SENT
+            isOfflineNow -> MessageStatus.PENDING_MESH
+            else -> MessageStatus.PENDING
+        }
+        if (result.deliveredToTransport && !isOfflineNow) {
             store.updateMessageStatus(convKey, messageId, finalStatus, result.route)
         }
         return initialMessage.copy(routeMode = result.route, deliveryStatus = finalStatus)
@@ -1456,7 +1595,8 @@ class RelayService : Service() {
 
     fun meshRadarStats(): String {
         val lanCount = lanTransport.getDiscoveredPeers().size
-        val nearbyCount = nearbyMeshTransport.connectedCount()
+        val meshCount = meshRelayManager.neighborCount()
+        val meshBuf = meshRelayManager.bufferedRelayCount()
         val dtnCount = dtnBuffer.getAllIds().size
         val avgHops = dtnBuffer.getAllPackets().let { list ->
             if (list.isEmpty()) 0.0 else list.map { it.hopCount }.average()
@@ -1464,7 +1604,8 @@ class RelayService : Service() {
         val throttled = store.isBatterySaverThrottled()
         return buildString {
             append("• LAN peers reachable: $lanCount\n")
-            append("• Nearby P2P_CLUSTER links: $nearbyCount\n")
+            append("• Wi-Fi/LAN Bridge neighbors: $meshCount\n")
+            append("• Mesh Relay buffer (max 4 hops): $meshBuf packets\n")
             append("• DTN Relay buffer (TTL=25): $dtnCount packets\n")
             append("• Average relay hops: ${String.format(java.util.Locale.US, "%.1f", avgHops)}\n")
             append("• Battery Saver Relay (<15%): ${if (throttled) "ACTIVE (SOS prioritized)" else "OFF"}")
@@ -2195,16 +2336,19 @@ class RelayService : Service() {
             runCatching { relayWakeLock?.acquire(5_000L) }
             try {
                 if (networkMonitor.hasInternet()) {
-                    onlineTransport.send(packet)
-                }
-                if (store.offlineModeEnabled) {
+                    val allTargets = (listOf(packet.receiverId) + resolveWireTargets(packet.receiverId))
+                        .filter { it.isNotBlank() && it != HybridPacket.BROADCAST_RECEIVER }
+                        .distinct()
+                    FirebaseSyncManager.pushPacketToCloudMailbox(this@RelayService, allTargets, packet)
+                    onlineTransport.send(packet, allTargets)
+                } else {
                     if (networkMonitor.isConnectedToWifiRouter()) {
                         lanTransport.forwardEncryptedPacket(packet)
                     }
-                    if (nearbyMeshTransport.hasConnectedPeers()) {
-                        nearbyMeshTransport.sendPacket(packet)
+                    meshRelayManager.broadcastHybridPacket(packet)
+                    if (store.offlineModeEnabled) {
+                        meshTransport.broadcastEncryptedPacket(packet)
                     }
-                    meshTransport.broadcastEncryptedPacket(packet)
                 }
             } finally {
                 // Immediately delete relayed packet from cache once forwarded
