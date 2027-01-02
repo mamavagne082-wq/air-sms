@@ -1,16 +1,20 @@
 package com.airhybrid.app
 
-import android.content.ComponentName
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.content.ServiceConnection
+import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.os.Bundle
-import android.os.IBinder
+import android.util.Base64
+import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.widget.EditText
-import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ScrollView
@@ -19,370 +23,770 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.airhybrid.app.core.AppStore
-import com.airhybrid.app.core.CommunityMessage
-import com.airhybrid.app.core.CommunitySubRoom
-import com.airhybrid.app.core.Peer
-import com.airhybrid.app.service.RelayService
+import com.airhybrid.app.core.ChannelKind
+import com.airhybrid.app.core.ChannelPost
+import com.airhybrid.app.core.CommunityChannel
+import com.airhybrid.app.core.CommunityHubItem
+import com.airhybrid.app.core.CommunityHubRepository
+import com.airhybrid.app.core.CommunityHubType
+import com.airhybrid.app.core.CommunityVoiceEngine
+import com.airhybrid.app.core.MediaSaveHelper
+import com.airhybrid.app.core.StaffRole
+import com.airhybrid.app.core.VoiceRoomParticipant
+import com.airhybrid.app.media.MediaEngine
+import com.airhybrid.app.ui.VerifiedBadgeHelper
+import com.google.android.material.bottomsheet.BottomSheetDialog
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 
 /**
- * Strictly Online-Only, Opt-In Global Community ("AM Air Community").
- * - Permanent OWNER / ADMIN badge & full powers for @alaminislam3829 (ID: 985487).
- * - Strictly @username-only privacy (NEVER displays or broadcasts Gmail/phone).
- * - 4 Sub-rooms: General, Tech & Gaming, Help & Support, Announcements (Owner/Admin/Mod only).
- * - Supports text, polls, photo posts, and voice note posts (including in Announcements).
- * - In-app `Admin Controls` sheet inside 3-dot menu (visible strictly when isAdmin == true).
+ * Unified Community Hub Room (Discord Server + Telegram Broadcast Channel + WhatsApp/Messenger Group).
+ *
+ * - Persistent real-time Firestore messages (`communities/{cid}/channels/{chid}/messages`).
+ * - Expandable Discord channel categories (Announcements, Text Channels, Voice Rooms).
+ * - Low-latency WebRTC + Cloudflare TURN Voice Room with Force-Mute Mic moderation.
+ * - Creator/Owner + promoted Admin/Moderator RBAC controls (Global OWNER @alaminislam3829 | 985487 retains master oversight).
+ * - Zero Gmail/phone exposure: strictly Display Name + @username + Blue Verified Checkmark (✓).
  */
 class CommunityActivity : AppCompatActivity() {
 
     private lateinit var store: AppStore
-    private var relayService: RelayService? = null
-    private var bound = false
-    private var activeRoom = CommunitySubRoom.GENERAL
+    private lateinit var mediaEngine: MediaEngine
+    private lateinit var voiceEngine: CommunityVoiceEngine
+
+    private var communityId: String = CommunityHubItem.GLOBAL_SERVER_ID
+    private var currentHub: CommunityHubItem? = null
+    private var channels: List<CommunityChannel> = emptyList()
+    private var activeChannel: CommunityChannel? = null
+    private var categoryExpandedState = mutableMapOf(
+        ChannelKind.ANNOUNCEMENT to true,
+        ChannelKind.TEXT to true,
+        ChannelKind.VOICE to true
+    )
+
+    private var replyTarget: ChannelPost? = null
     private var lastSentAtMs = 0L
-    private var isHandRaised = false
+    private var isRecordingVoice = false
+    private var pendingVoiceChannelId: String? = null
+
+    private lateinit var tvCommHeaderIcon: TextView
+    private lateinit var tvCommTitle: TextView
+    private lateinit var tvCommSubtitle: TextView
+    private lateinit var btnCommChannelDrawer: TextView
+    private lateinit var containerChannelStrip: LinearLayout
+    private lateinit var panelCategoryDrawer: View
+    private lateinit var containerCategoryDrawer: LinearLayout
+
+    private lateinit var layoutPinnedBanner: View
+    private lateinit var tvPinnedText: TextView
+    private lateinit var btnUnpin: View
+
+    private lateinit var layoutVoiceStage: View
+    private lateinit var tvVoiceStageTitle: TextView
+    private lateinit var tvVoiceStageStatus: TextView
+    private lateinit var containerVoiceParticipants: LinearLayout
+    private lateinit var btnVoiceJoinLeave: TextView
+    private lateinit var btnVoiceMute: TextView
+    private lateinit var btnVoiceSpeaker: TextView
 
     private lateinit var scrollMsgs: ScrollView
     private lateinit var containerMsgs: LinearLayout
+    private lateinit var layoutReplyBar: View
+    private lateinit var tvReplyPreview: TextView
+    private lateinit var tvReadOnlyBanner: TextView
+    private lateinit var layoutComposer: View
     private lateinit var etInput: EditText
+    private lateinit var btnVoiceNote: View
     private lateinit var btnSend: TextView
-    private lateinit var btnMute: ImageButton
 
-    private val pickPhotoLauncher =
-        registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-            if (uri != null) {
-                val label = uri.lastPathSegment?.substringAfterLast("/")?.take(40).orEmpty().ifBlank { "photo.jpg" }
-                postCommunityMedia("PHOTO", "📷 Photo shared: $label")
-            }
-        }
+    private val timeFmt = SimpleDateFormat("h:mm a", Locale.getDefault())
 
-    private val pickVoiceLauncher =
-        registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-            if (uri != null) {
-                val label = uri.lastPathSegment?.substringAfterLast("/")?.take(40).orEmpty().ifBlank { "voice-note.m4a" }
-                postCommunityMedia("VOICE", "🎤 Voice note: $label")
-            }
+    private val audioPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val voiceChId = pendingVoiceChannelId
+        pendingVoiceChannelId = null
+        if (granted && voiceChId != null) {
+            voiceEngine.joinRoom(communityId, voiceChId)
+        } else if (!granted) {
+            Toast.makeText(this, "Microphone permission is needed for audio", Toast.LENGTH_SHORT).show()
         }
+    }
 
-    private val conn = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-            relayService = (binder as? RelayService.LocalBinder)?.getService()
-            bound = true
-        }
-        override fun onServiceDisconnected(name: ComponentName?) {
-            relayService = null
-            bound = false
-        }
+    private val pickPhotoLauncher = registerForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) sendImageFromUri(uri)
+    }
+
+    private val pickAudioLauncher = registerForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) sendVoiceFromUri(uri)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_community)
         store = AppStore.getInstance(this)
+        mediaEngine = MediaEngine(this)
+        voiceEngine = CommunityVoiceEngine(this)
+
+        communityId = intent.getStringExtra(EXTRA_COMMUNITY_ID)
+            ?.takeIf { it.isNotBlank() }
+            ?: CommunityHubItem.GLOBAL_SERVER_ID
+
+        bindViews()
+        setupListeners()
+        observeHubStreams()
+
+        CommunityHubRepository.startHubListSync(this, store)
+        CommunityHubRepository.listenCommunityChannels(this, communityId)
+    }
+
+    override fun onDestroy() {
+        voiceEngine.leaveRoom()
+        mediaEngine.release()
+        CommunityHubRepository.stopRoomListeners()
+        super.onDestroy()
+    }
+
+    private fun bindViews() {
+        tvCommHeaderIcon = findViewById(R.id.tvCommHeaderIcon)
+        tvCommTitle = findViewById(R.id.tvCommTitle)
+        tvCommSubtitle = findViewById(R.id.tvCommSubtitle)
+        btnCommChannelDrawer = findViewById(R.id.btnCommChannelDrawer)
+        containerChannelStrip = findViewById(R.id.containerCommChannelStrip)
+        panelCategoryDrawer = findViewById(R.id.panelCommCategoryDrawer)
+        containerCategoryDrawer = findViewById(R.id.containerCommCategoryDrawer)
+
+        layoutPinnedBanner = findViewById(R.id.layoutCommPinnedBanner)
+        tvPinnedText = findViewById(R.id.tvCommPinnedText)
+        btnUnpin = findViewById(R.id.btnCommUnpin)
+
+        layoutVoiceStage = findViewById(R.id.layoutCommVoiceStage)
+        tvVoiceStageTitle = findViewById(R.id.tvVoiceStageTitle)
+        tvVoiceStageStatus = findViewById(R.id.tvVoiceStageStatus)
+        containerVoiceParticipants = findViewById(R.id.containerVoiceParticipants)
+        btnVoiceJoinLeave = findViewById(R.id.btnVoiceJoinLeave)
+        btnVoiceMute = findViewById(R.id.btnVoiceMute)
+        btnVoiceSpeaker = findViewById(R.id.btnVoiceSpeaker)
 
         scrollMsgs = findViewById(R.id.scrollCommMsgs)
         containerMsgs = findViewById(R.id.containerCommMsgs)
+        layoutReplyBar = findViewById(R.id.layoutCommReplyBar)
+        tvReplyPreview = findViewById(R.id.tvCommReplyPreview)
+        tvReadOnlyBanner = findViewById(R.id.tvCommReadOnlyBanner)
+        layoutComposer = findViewById(R.id.layoutCommComposer)
         etInput = findViewById(R.id.etCommInput)
+        btnVoiceNote = findViewById(R.id.btnCommVoice)
         btnSend = findViewById(R.id.btnCommSend)
-        btnMute = findViewById(R.id.btnCommMute)
+    }
 
-        updateMuteIcon()
-
+    private fun setupListeners() {
         findViewById<View>(R.id.btnCommBack).setOnClickListener { finish() }
-        findViewById<View>(R.id.btnCommMute).setOnClickListener {
-            store.isCommunityMuted = !store.isCommunityMuted
-            updateMuteIcon()
-            Toast.makeText(
-                this,
-                if (store.isCommunityMuted) "Community muted (mentions still notify)" else "Community unmuted",
-                Toast.LENGTH_SHORT
-            ).show()
+        findViewById<View>(R.id.btnCommMenu).setOnClickListener { showRoomOverflowMenu(it) }
+        findViewById<View>(R.id.layoutCommHeaderTitle).setOnClickListener { showSettingsAndModerationSheet() }
+        btnCommChannelDrawer.setOnClickListener {
+            val open = panelCategoryDrawer.visibility == View.VISIBLE
+            panelCategoryDrawer.visibility = if (open) View.GONE else View.VISIBLE
         }
-        findViewById<View>(R.id.btnCommVoiceRoom).setOnClickListener { showVoiceLoungeDialog() }
-        findViewById<View>(R.id.btnCommMenu).setOnClickListener { showCommunityOverflow(it) }
-        findViewById<View>(R.id.btnCommPoll).setOnClickListener { showCreatePollDialog() }
-        findViewById<View>(R.id.btnCommPhoto).setOnClickListener {
-            if (canPostHere()) pickPhotoLauncher.launch("image/*")
+        findViewById<View>(R.id.btnCommVoiceRoom).setOnClickListener {
+            val voiceCh = channels.firstOrNull { it.kind == ChannelKind.VOICE }
+            if (voiceCh != null) {
+                selectChannel(voiceCh)
+                layoutVoiceStage.visibility = View.VISIBLE
+            } else if (myHubRole().rank >= StaffRole.ADMIN.rank) {
+                showCreateChannelDialog(ChannelKind.VOICE)
+            } else {
+                Toast.makeText(this, "No Voice Room in this hub yet", Toast.LENGTH_SHORT).show()
+            }
         }
-        findViewById<View>(R.id.btnCommVoice).setOnClickListener {
-            if (canPostHere()) showVoicePostDialog()
-        }
-        btnSend.setOnClickListener { sendCommunityText() }
 
-        val chips = listOf(
-            R.id.chipRoomGeneral to CommunitySubRoom.GENERAL,
-            R.id.chipRoomTech to CommunitySubRoom.TECH,
-            R.id.chipRoomHelp to CommunitySubRoom.HELP,
-            R.id.chipRoomAnnounce to CommunitySubRoom.ANNOUNCEMENTS
-        )
-        chips.forEach { (id, room) ->
-            findViewById<View>(id).setOnClickListener {
-                activeRoom = room
-                updateRoomChips(chips)
-                renderMessages(store.getCommunityMessages())
+        findViewById<View>(R.id.btnCommCancelReply).setOnClickListener { clearReply() }
+        findViewById<View>(R.id.btnCommPhoto).setOnClickListener {
+            if (canPostInCurrentChannel()) pickPhotoLauncher.launch("image/*")
+        }
+        btnVoiceNote.setOnClickListener { handleVoiceNoteTap() }
+        btnSend.setOnClickListener { sendTextMessage() }
+
+        btnVoiceJoinLeave.setOnClickListener {
+            val joined = voiceEngine.joinedRoom.value
+            val voiceCh = activeChannel?.takeIf { it.kind == ChannelKind.VOICE }
+                ?: channels.firstOrNull { it.kind == ChannelKind.VOICE }
+            if (voiceCh == null) return@setOnClickListener
+            if (joined != null && joined.second == voiceCh.id) {
+                voiceEngine.leaveRoom()
+            } else {
+                requestMicAndJoinVoice(voiceCh)
+            }
+        }
+        btnVoiceMute.setOnClickListener {
+            if (voiceEngine.isForceMuted.value) {
+                Toast.makeText(this, "Your mic is force-muted by Admin/Mod", Toast.LENGTH_SHORT).show()
+            } else {
+                voiceEngine.toggleMute()
+            }
+        }
+        btnVoiceSpeaker.setOnClickListener { voiceEngine.toggleSpeaker() }
+    }
+
+    private fun observeHubStreams() {
+        lifecycleScope.launch {
+            CommunityHubRepository.communitiesFlow.collect { list ->
+                val hub = list.firstOrNull { it.id == communityId }
+                    ?: currentHub
+                    ?: list.firstOrNull()
+                if (hub != null) {
+                    val firstBind = currentHub == null
+                    currentHub = hub
+                    if (firstBind) {
+                        lifecycleScope.launch {
+                            CommunityHubRepository.ensureMemberJoined(this@CommunityActivity, store, hub)
+                        }
+                    }
+                    renderHubHeader(hub)
+                    updateComposerPermissions()
+                }
             }
         }
 
         lifecycleScope.launch {
-            store.communityMessagesFlow.collect { list ->
-                renderMessages(list)
+            CommunityHubRepository.channelsFlow.collect { chList ->
+                channels = chList
+                if (chList.isNotEmpty()) {
+                    val currentId = activeChannel?.id
+                    val matched = chList.firstOrNull { it.id == currentId }
+                        ?: chList.firstOrNull { it.kind == ChannelKind.TEXT }
+                        ?: chList.first()
+                    if (activeChannel?.id != matched.id) {
+                        selectChannel(matched)
+                    } else {
+                        activeChannel = matched
+                        updateComposerPermissions()
+                    }
+                }
+                renderChannelControls()
+            }
+        }
+
+        lifecycleScope.launch {
+            CommunityHubRepository.messagesFlow.collect { posts ->
+                renderPinnedBanner(posts)
+                renderMessages(posts)
+            }
+        }
+
+        lifecycleScope.launch {
+            voiceEngine.participants.collect { renderVoiceParticipants(it) }
+        }
+        lifecycleScope.launch {
+            voiceEngine.joinedRoom.collect { updateVoiceStageButtons() }
+        }
+        lifecycleScope.launch {
+            voiceEngine.isMuted.collect { updateVoiceStageButtons() }
+        }
+        lifecycleScope.launch {
+            voiceEngine.isForceMuted.collect { updateVoiceStageButtons() }
+        }
+        lifecycleScope.launch {
+            voiceEngine.isSpeakerOn.collect { updateVoiceStageButtons() }
+        }
+        lifecycleScope.launch {
+            voiceEngine.statusText.collect { tvVoiceStageStatus.text = it }
+        }
+    }
+
+    private fun renderHubHeader(hub: CommunityHubItem) {
+        tvCommHeaderIcon.text = hub.iconEmoji.ifBlank { "🌐" }
+        val verifiedBadge = if (hub.verified) StaffRole.ADMIN else StaffRole.USER
+        VerifiedBadgeHelper.bindNameWithBadge(tvCommTitle, hub.name, verifiedBadge)
+
+        val ch = activeChannel
+        val countLabel = if (hub.type == CommunityHubType.CHANNEL) {
+            "${hub.subscriberCount} subscribers"
+        } else {
+            "${hub.subscriberCount} members"
+        }
+        val lockTag = if (hub.isLocked || ch?.locked == true) " • 🔒 Locked" else ""
+        tvCommSubtitle.text = "${ch?.displayTitle() ?: hub.type.badgeLabel} • $countLabel$lockTag"
+        btnCommChannelDrawer.visibility = if (hub.type == CommunityHubType.SERVER) View.VISIBLE else View.GONE
+    }
+
+    private fun renderChannelControls() {
+        val hub = currentHub
+        val activeId = activeChannel?.id
+        containerChannelStrip.removeAllViews()
+        channels.forEach { ch ->
+            val selected = ch.id == activeId
+            val pill = TextView(this).apply {
+                text = if (ch.locked) "${ch.displayTitle()} 🔒" else ch.displayTitle()
+                setTextColor(Color.parseColor(if (selected) "#0B141A" else "#94A3B8"))
+                setBackgroundResource(if (selected) R.drawable.bg_chip_active else R.drawable.bg_chip_inactive)
+                setPadding(24, 12, 24, 12)
+                textSize = 12f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = 10 }
+                setOnClickListener { selectChannel(ch) }
+            }
+            containerChannelStrip.addView(pill)
+        }
+
+        if (hub?.type == CommunityHubType.CHANNEL && channels.size <= 1) {
+            findViewById<View>(R.id.scrollCommChannelStrip).visibility = View.GONE
+        } else {
+            findViewById<View>(R.id.scrollCommChannelStrip).visibility = View.VISIBLE
+        }
+
+        // Expandable Discord Categories Drawer
+        containerCategoryDrawer.removeAllViews()
+        listOf(ChannelKind.ANNOUNCEMENT, ChannelKind.TEXT, ChannelKind.VOICE).forEach { kind ->
+            val listForKind = channels.filter { it.kind == kind }
+            val expanded = categoryExpandedState[kind] != false
+            val catHeader = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(8, 12, 8, 8)
+            }
+            val titleTv = TextView(this).apply {
+                text = "${if (expanded) "▼" else "▶"}  ${kind.categoryLabel} (${listForKind.size})"
+                setTextColor(Color.parseColor("#94A3B8"))
+                textSize = 11f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                setOnClickListener {
+                    categoryExpandedState[kind] = !expanded
+                    renderChannelControls()
+                }
+            }
+            catHeader.addView(titleTv)
+            if (myHubRole().rank >= StaffRole.ADMIN.rank) {
+                val addBtn = TextView(this).apply {
+                    text = "+ Add"
+                    setTextColor(Color.parseColor("#25D366"))
+                    textSize = 11f
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                    setPadding(16, 4, 8, 4)
+                    setOnClickListener { showCreateChannelDialog(kind) }
+                }
+                catHeader.addView(addBtn)
+            }
+            containerCategoryDrawer.addView(catHeader)
+
+            if (expanded) {
+                listForKind.forEach { ch ->
+                    val isSel = ch.id == activeId
+                    val row = TextView(this).apply {
+                        text = if (ch.locked) "   ${ch.displayTitle()}  🔒" else "   ${ch.displayTitle()}"
+                        setTextColor(Color.parseColor(if (isSel) "#25D366" else "#E2E8F0"))
+                        setBackgroundResource(if (isSel) R.drawable.bg_input_bar else 0)
+                        setPadding(16, 14, 16, 14)
+                        textSize = 13f
+                        setOnClickListener {
+                            selectChannel(ch)
+                            panelCategoryDrawer.visibility = View.GONE
+                        }
+                        setOnLongClickListener {
+                            if (myHubRole().rank >= StaffRole.ADMIN.rank) {
+                                showChannelModerationMenu(ch)
+                            }
+                            true
+                        }
+                    }
+                    containerCategoryDrawer.addView(row)
+                }
             }
         }
     }
 
-    override fun onStart() {
-        super.onStart()
-        bindService(Intent(this, RelayService::class.java), conn, Context.BIND_AUTO_CREATE)
+    private fun selectChannel(ch: CommunityChannel) {
+        activeChannel = ch
+        renderChannelControls()
+        currentHub?.let { renderHubHeader(it) }
+        updateComposerPermissions()
+
+        if (ch.kind == ChannelKind.VOICE) {
+            layoutVoiceStage.visibility = View.VISIBLE
+            tvVoiceStageTitle.text = "🔊 ${ch.name} • Cloudflare TURN"
+            requestMicAndJoinVoice(ch)
+        } else {
+            if (voiceEngine.joinedRoom.value == null) {
+                layoutVoiceStage.visibility = View.GONE
+            }
+        }
+        CommunityHubRepository.listenChannelMessages(this, communityId, ch.id)
     }
 
-    override fun onStop() {
-        super.onStop()
-        if (bound) {
-            unbindService(conn)
-            bound = false
-        }
+    private fun myHubRole(): StaffRole {
+        val hub = currentHub ?: return store.myStaffRole()
+        return hub.roleFor(store.username, store.userId, store)
     }
 
-    private fun updateMuteIcon() {
-        btnMute.alpha = if (store.isCommunityMuted) 0.45f else 1.0f
-    }
-
-    private fun updateRoomChips(chips: List<Pair<Int, CommunitySubRoom>>) {
-        val activeColor = ContextCompat.getColor(this, R.color.wa_chip_active_text)
-        val idleColor = Color.parseColor("#8696A0")
-        chips.forEach { (id, room) ->
-            val tv = findViewById<TextView>(id)
-            val selected = room == activeRoom
-            tv.setBackgroundResource(if (selected) R.drawable.bg_chip_active else R.drawable.bg_chip_inactive)
-            tv.setTextColor(if (selected) activeColor else idleColor)
-        }
-    }
-
-    private fun canPostHere(): Boolean {
-        if (relayService?.networkMonitor?.hasInternet() != true) {
-            Toast.makeText(this, "Internet connection required for AM Air Community.", Toast.LENGTH_SHORT).show()
+    private fun canPostInCurrentChannel(): Boolean {
+        val hub = currentHub ?: return false
+        val ch = activeChannel ?: return false
+        if (hub.isBanned(store.username, store.userId, store)) {
+            Toast.makeText(this, "You are banned from this community", Toast.LENGTH_SHORT).show()
             return false
         }
-        if (store.isCommunityUserBanned(store.username, store.userId)) {
-            Toast.makeText(this, "You are banned from posting in AM Air Community.", Toast.LENGTH_SHORT).show()
+        if (hub.isMuted(store.username, store.userId, store)) {
+            Toast.makeText(this, "You are muted by Moderator", Toast.LENGTH_SHORT).show()
             return false
         }
-        if (store.isCommunityUserMuted(store.username, store.userId)) {
-            Toast.makeText(this, "You are muted in AM Air Community.", Toast.LENGTH_SHORT).show()
+        if (!hub.canPost(ch, store.username, store.userId, store)) {
+            Toast.makeText(this, "Posting is locked / restricted to Admins in this channel", Toast.LENGTH_SHORT).show()
             return false
         }
-        if (activeRoom == CommunitySubRoom.ANNOUNCEMENTS && !store.isModerator) {
-            Toast.makeText(this, "Only Admins / Moderators can post in Announcements", Toast.LENGTH_SHORT).show()
-            return false
-        }
-        val slowSec = store.communitySlowModeSec
-        if (slowSec > 0 && !store.isModerator) {
+        val slow = hub.slowModeSec
+        if (slow > 0 && myHubRole().rank < StaffRole.MODERATOR.rank) {
             val elapsed = (System.currentTimeMillis() - lastSentAtMs) / 1000L
-            if (elapsed < slowSec) {
-                Toast.makeText(this, "Slow mode: wait ${slowSec - elapsed}s", Toast.LENGTH_SHORT).show()
+            if (elapsed < slow) {
+                Toast.makeText(this, "Slow mode: wait ${slow - elapsed}s", Toast.LENGTH_SHORT).show()
                 return false
             }
         }
         return true
     }
 
-    private fun sendCommunityText() {
-        if (!canPostHere()) return
+    private fun updateComposerPermissions() {
+        val hub = currentHub ?: return
+        val ch = activeChannel ?: return
+        val canPost = hub.canPost(ch, store.username, store.userId, store)
+        val isBanned = hub.isBanned(store.username, store.userId, store)
+        val isMuted = hub.isMuted(store.username, store.userId, store)
+        if (canPost && !isBanned && !isMuted) {
+            layoutComposer.visibility = View.VISIBLE
+            tvReadOnlyBanner.visibility = View.GONE
+            etInput.hint = "Message ${ch.displayTitle()}…"
+        } else {
+            layoutComposer.visibility = View.GONE
+            tvReadOnlyBanner.visibility = View.VISIBLE
+            tvReadOnlyBanner.text = when {
+                isBanned -> "🚫 You are banned from this hub"
+                isMuted -> "🔇 You are muted in this hub"
+                hub.isLocked || ch.locked -> "🔒 Chat locked by Admin/Moderator"
+                hub.type == CommunityHubType.CHANNEL -> "📢 Broadcast Channel • Read & react with emojis"
+                else -> "📢 Announcements • Only Owner / Admins / Mods can post"
+            }
+        }
+    }
+
+    private fun sendTextMessage() {
+        if (!canPostInCurrentChannel()) return
+        val hub = currentHub ?: return
+        val ch = activeChannel ?: return
         val raw = etInput.text?.toString()?.trim().orEmpty()
         if (raw.isEmpty()) return
 
-        // Auto-moderation: lightweight spam/phishing link + profanity filter (Owner/Mods bypass)
-        if (!store.isModerator) {
-            val lowered = raw.lowercase()
-            val blockedTerms = listOf("free-nitro", "claim-prize", "bit.ly/", "scam", "phish")
-            if (blockedTerms.any { lowered.contains(it) }) {
-                Toast.makeText(this, "Message blocked by auto-moderation (suspicious link/spam)", Toast.LENGTH_LONG).show()
+        val reply = replyTarget
+        val post = ChannelPost(
+            id = UUID.randomUUID().toString(),
+            communityId = hub.id,
+            channelId = ch.id,
+            senderUsername = store.username,
+            senderUserId = store.userId,
+            senderName = store.displayName,
+            senderDeviceId = store.deviceId,
+            text = raw,
+            replyToId = reply?.id.orEmpty(),
+            replyPreview = reply?.let { "@${it.senderUsername}: ${it.text.take(45)}" }.orEmpty(),
+            timestampMs = System.currentTimeMillis()
+        )
+        etInput.setText("")
+        clearReply()
+        lastSentAtMs = System.currentTimeMillis()
+        lifecycleScope.launch {
+            val ok = CommunityHubRepository.sendPost(this@CommunityActivity, post)
+            if (!ok) {
+                Toast.makeText(this@CommunityActivity, "Message saved locally; will sync when connected", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun sendImageFromUri(uri: android.net.Uri) {
+        val hub = currentHub ?: return
+        val ch = activeChannel ?: return
+        lifecycleScope.launch {
+            val b64 = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
+                    val compressed = MediaSaveHelper.compressImageForOffline(bytes, 640, 58)
+                    if (compressed.size > 380 * 1024) return@runCatching null
+                    Base64.encodeToString(compressed, Base64.NO_WRAP)
+                }.getOrNull()
+            }
+            if (b64 == null) {
+                Toast.makeText(this@CommunityActivity, "Image too large (keep under 350 KB compressed)", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val post = ChannelPost(
+                communityId = hub.id,
+                channelId = ch.id,
+                senderUsername = store.username,
+                senderUserId = store.userId,
+                senderName = store.displayName,
+                senderDeviceId = store.deviceId,
+                text = "Photo",
+                mediaType = "IMAGE",
+                mediaBase64 = b64,
+                mediaName = "photo_${System.currentTimeMillis()}.jpg"
+            )
+            CommunityHubRepository.sendPost(this@CommunityActivity, post)
+        }
+    }
+
+    private fun handleVoiceNoteTap() {
+        if (!canPostInCurrentChannel()) return
+        if (isRecordingVoice) {
+            isRecordingVoice = false
+            etInput.hint = "Message ${activeChannel?.displayTitle().orEmpty()}…"
+            val res = mediaEngine.stopVoiceNote()
+            if (res == null) {
+                Toast.makeText(this, "Hold/record longer for a voice note", Toast.LENGTH_SHORT).show()
                 return
             }
+            val (file, durMs) = res
+            lifecycleScope.launch { sendVoiceFile(file, durMs) }
+            return
         }
-
-        val alias = store.communityAlias.ifBlank { store.displayName }
-        val msg = CommunityMessage(
-            id = UUID.randomUUID().toString(),
-            roomId = activeRoom.id,
-            senderPeerKey = store.username,
-            senderDeviceId = store.deviceId,
-            senderAlias = alias,
-            senderUsername = store.username,
-            senderUserId = store.userId,
-            senderRole = store.myCommunityRole,
-            text = raw,
-            isMine = true
-        )
-        store.addCommunityMessage(msg)
-        etInput.setText("")
-        lastSentAtMs = System.currentTimeMillis()
-        if (store.communitySlowModeSec > 0 && !store.isModerator) {
-            startSlowModeCountdown(store.communitySlowModeSec)
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            return
         }
-        lifecycleScope.launch { relayService?.broadcastCommunityMessageOnlineOnly(msg) }
+        val outFile = store.createVoiceNoteFile()
+        if (mediaEngine.startVoiceNote(outFile)) {
+            isRecordingVoice = true
+            etInput.hint = "🎙 Recording… tap Mic again to send"
+            Toast.makeText(this, "Recording voice note — tap Mic again to send", Toast.LENGTH_SHORT).show()
+        }
     }
 
-    private fun postCommunityMedia(mediaType: String, caption: String) {
-        if (!canPostHere()) return
-        val msg = CommunityMessage(
-            id = UUID.randomUUID().toString(),
-            roomId = activeRoom.id,
-            senderPeerKey = store.username,
-            senderDeviceId = store.deviceId,
-            senderAlias = store.communityAlias.ifBlank { store.displayName },
-            senderUsername = store.username,
-            senderUserId = store.userId,
-            senderRole = store.myCommunityRole,
-            text = caption,
-            isMine = true,
-            mediaType = mediaType,
-            mediaCaption = caption
-        )
-        store.addCommunityMessage(msg)
-        lastSentAtMs = System.currentTimeMillis()
-        lifecycleScope.launch { relayService?.broadcastCommunityMessageOnlineOnly(msg) }
-        Toast.makeText(this, "Posted to ${activeRoom.label}", Toast.LENGTH_SHORT).show()
-    }
-
-    private fun showVoicePostDialog() {
-        val input = EditText(this).apply {
-            hint = "Voice note caption (or pick an audio file)"
-            setPadding(40, 24, 40, 12)
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Post Voice Note")
-            .setView(input)
-            .setPositiveButton("Post Note") { _, _ ->
-                val txt = input.text?.toString()?.trim().orEmpty().ifBlank { "Announcement voice note" }
-                postCommunityMedia("VOICE", "🎤 Voice note: $txt")
-            }
-            .setNeutralButton("Pick Audio File") { _, _ ->
-                pickVoiceLauncher.launch("audio/*")
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
-    }
-
-    private fun startSlowModeCountdown(seconds: Int) {
+    private fun sendVoiceFromUri(uri: android.net.Uri) {
         lifecycleScope.launch {
-            for (left in seconds downTo 1) {
-                btnSend.text = "${left}s"
-                delay(1000)
+            val bytes = withContext(Dispatchers.IO) {
+                contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            } ?: return@launch
+            if (bytes.size > 380 * 1024) {
+                Toast.makeText(this@CommunityActivity, "Audio file must be under 380 KB", Toast.LENGTH_SHORT).show()
+                return@launch
             }
-            btnSend.text = "Send"
+            val tmp = store.saveOwnMediaFile("voice_${System.currentTimeMillis()}.m4a", bytes)
+            sendVoiceFile(tmp, 10_000L)
         }
     }
 
-    private fun roleBadgeText(role: String): String = when (role.uppercase()) {
-        "OWNER", "ADMIN" -> "  •  OWNER / ADMIN"
-        "MOD" -> "  •  MOD"
-        else -> ""
+    private suspend fun sendVoiceFile(file: File, durMs: Long) {
+        val hub = currentHub ?: return
+        val ch = activeChannel ?: return
+        val b64 = withContext(Dispatchers.IO) {
+            val bytes = file.readBytes()
+            if (bytes.size > 380 * 1024) null else Base64.encodeToString(bytes, Base64.NO_WRAP)
+        }
+        if (b64 == null) {
+            Toast.makeText(this, "Voice note too long for cloud sync (keep under 35s)", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val sec = (durMs / 1000L).coerceAtLeast(1L)
+        val post = ChannelPost(
+            communityId = hub.id,
+            channelId = ch.id,
+            senderUsername = store.username,
+            senderUserId = store.userId,
+            senderName = store.displayName,
+            senderDeviceId = store.deviceId,
+            text = "🎤 Voice note (${sec}s)",
+            mediaType = "VOICE",
+            mediaBase64 = b64,
+            mediaName = "voice_${sec}s.m4a"
+        )
+        CommunityHubRepository.sendPost(this, post)
     }
 
-    private fun roleBadgeColor(role: String): Int = when (role.uppercase()) {
-        "OWNER", "ADMIN" -> Color.parseColor("#FFD279")
-        "MOD" -> Color.parseColor("#4DD0E1")
-        else -> Color.parseColor("#25D366")
+    private fun renderPinnedBanner(posts: List<ChannelPost>) {
+        val pinned = posts.lastOrNull { it.pinned && !it.deleted }
+        if (pinned == null) {
+            layoutPinnedBanner.visibility = View.GONE
+            return
+        }
+        layoutPinnedBanner.visibility = View.VISIBLE
+        tvPinnedText.text = "📌 @${pinned.senderUsername}: ${pinned.text.take(80)}"
+        val canMod = myHubRole().rank >= StaffRole.MODERATOR.rank
+        btnUnpin.visibility = if (canMod) View.VISIBLE else View.GONE
+        btnUnpin.setOnClickListener {
+            CommunityHubRepository.pinOrUnpinPost(this, pinned, pinned = false)
+        }
     }
 
-    private fun renderMessages(all: List<CommunityMessage>) {
-        val roomMsgs = all.filter { it.roomId == activeRoom.id }
+    private fun renderMessages(posts: List<ChannelPost>) {
         containerMsgs.removeAllViews()
-        if (roomMsgs.isEmpty()) {
+        val hub = currentHub
+        if (posts.isEmpty()) {
             val empty = TextView(this).apply {
-                text = "Welcome to ${activeRoom.label}!\nNo messages yet. Stay respectful & never share private info."
+                text = "Welcome to ${activeChannel?.displayTitle() ?: "this channel"}!\n" +
+                    "Instant Firestore messaging — type below or share a voice note/photo."
                 setTextColor(Color.parseColor("#8696A0"))
                 textSize = 13f
-                gravity = android.view.Gravity.CENTER
+                gravity = Gravity.CENTER
                 setPadding(24, 96, 24, 24)
             }
             containerMsgs.addView(empty)
             return
         }
 
-        val myMention = "@${store.username}".lowercase()
-        roomMsgs.forEach { m ->
-            val resolvedRole = store.resolveCommunityRole(m.senderUserId, m.senderUsername, m.senderRole)
+        val myU = CommunityHubItem.cleanHandle(store.username)
+        posts.forEach { p ->
+            val isMine = p.senderUsername.equals(myU, ignoreCase = true) || p.senderDeviceId == store.deviceId
+            val senderHubRole = hub?.roleFor(p.senderUsername, p.senderUserId, store) ?: StaffRole.USER
+            val visualBadge = if (senderHubRole != StaffRole.USER) {
+                senderHubRole
+            } else {
+                store.badgeRoleFor(p.senderUserId, p.senderUsername, p.senderDeviceId)
+            }
+
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setBackgroundResource(if (m.isMine) R.drawable.bg_bubble_out else R.drawable.bg_bubble_in)
-                setPadding(28, 18, 28, 18)
+                setBackgroundResource(if (isMine) R.drawable.bg_bubble_out else R.drawable.bg_bubble_in)
+                setPadding(26, 16, 26, 16)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(0, 6, 0, 10) }
+                ).apply { setMargins(0, 6, 0, 8) }
             }
 
-            // STRICT PRIVACY: ONLY alias/name, @username, role badge — NEVER Gmail or phone!
-            val header = TextView(this).apply {
-                text = "${m.senderAlias} (@${m.senderUsername})${roleBadgeText(resolvedRole)}"
-                setTextColor(roleBadgeColor(resolvedRole))
+            // Header: Name + ✓ badge + @username + role + time (ZERO Gmail/phone!)
+            val roleLabel = if (senderHubRole != StaffRole.USER) "[${senderHubRole.badge}]" else ""
+            val headerTv = TextView(this).apply {
+                val baseName = p.senderName.ifBlank { "@${p.senderUsername}" }
+                VerifiedBadgeHelper.bindNameWithBadge(
+                    this,
+                    baseName,
+                    visualBadge,
+                    "@${p.senderUsername} $roleLabel • ${timeFmt.format(Date(p.timestampMs))}".trim()
+                )
+                setTextColor(
+                    when (senderHubRole) {
+                        StaffRole.OWNER -> Color.parseColor("#FFD279")
+                        StaffRole.ADMIN -> Color.parseColor("#60A5FA")
+                        StaffRole.MODERATOR -> Color.parseColor("#4DD0E1")
+                        StaffRole.USER -> Color.parseColor("#25D366")
+                    }
+                )
                 textSize = 12f
                 setTypeface(null, android.graphics.Typeface.BOLD)
-                setOnClickListener { showPrivacySafeMiniProfile(m, resolvedRole) }
             }
-            card.addView(header)
+            card.addView(headerTv)
 
-            if (m.isPoll && !m.deleted) {
-                val q = TextView(this).apply {
-                    text = "📊 ${m.text}"
-                    setTextColor(Color.WHITE)
-                    textSize = 15f
-                    setPadding(0, 8, 0, 6)
+            if (p.replyPreview.isNotBlank() && !p.deleted) {
+                val rep = TextView(this).apply {
+                    text = "↩ ${p.replyPreview}"
+                    setTextColor(Color.parseColor("#94A3B8"))
+                    setBackgroundColor(Color.parseColor("#101D24"))
+                    setPadding(14, 8, 14, 8)
+                    textSize = 11.5f
                 }
-                card.addView(q)
-                val totalVotes = m.pollVotes.size.coerceAtLeast(1)
-                m.pollOptions.forEachIndexed { idx, opt ->
-                    val count = m.pollVotes.values.count { it == idx }
-                    val pct = (count * 100) / totalVotes
-                    val optTv = TextView(this).apply {
-                        text = "• $opt  —  $count vote${if (count == 1) "" else "s"} ($pct%)"
-                        setTextColor(Color.parseColor("#E9EDEF"))
-                        setBackgroundResource(R.drawable.bg_date_chip)
-                        setPadding(18, 10, 18, 10)
-                        layoutParams = LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.MATCH_PARENT,
-                            LinearLayout.LayoutParams.WRAP_CONTENT
-                        ).apply { setMargins(0, 4, 0, 4) }
-                        setOnClickListener {
-                            it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                            store.voteCommunityPoll(m.id, store.username, idx)
-                            lifecycleScope.launch { relayService?.broadcastCommunityPollVoteOnlineOnly(m.id, idx) }
+                card.addView(rep)
+            }
+
+            if (p.mediaType == "IMAGE" && p.mediaBase64.isNotBlank() && !p.deleted) {
+                val bytes = runCatching { Base64.decode(p.mediaBase64, Base64.DEFAULT) }.getOrNull()
+                if (bytes != null) {
+                    val bmp = runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+                    if (bmp != null) {
+                        val iv = ImageView(this).apply {
+                            setImageBitmap(bmp)
+                            adjustViewBounds = true
+                            maxHeight = (240 * resources.displayMetrics.density).toInt()
+                            scaleType = ImageView.ScaleType.FIT_CENTER
+                            setPadding(0, 10, 0, 6)
+                            setOnClickListener {
+                                val f = store.saveOwnMediaFile(p.mediaName.ifBlank { "${p.id}.jpg" }, bytes)
+                                PhotoViewerActivity.start(this@CommunityActivity, f.absolutePath, "Photo by @${p.senderUsername}")
+                            }
                         }
+                        card.addView(iv)
                     }
-                    card.addView(optTv)
                 }
+            } else if (p.mediaType == "VOICE" && p.mediaBase64.isNotBlank() && !p.deleted) {
+                val btnPlay = TextView(this).apply {
+                    text = "▶  ${p.text.ifBlank { "Play Voice Note" }}"
+                    setTextColor(Color.parseColor("#53BDEB"))
+                    setBackgroundResource(R.drawable.bg_date_chip)
+                    setPadding(18, 12, 18, 12)
+                    textSize = 13f
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                    setOnClickListener {
+                        val bytes = runCatching { Base64.decode(p.mediaBase64, Base64.DEFAULT) }.getOrNull() ?: return@setOnClickListener
+                        val file = store.saveOwnMediaFile(p.mediaName.ifBlank { "${p.id}.m4a" }, bytes)
+                        val playing = mediaEngine.togglePlayVoiceNote(file.absolutePath) {}
+                        text = if (playing) "⏸  Playing…" else "▶  ${p.text}"
+                    }
+                }
+                card.addView(btnPlay)
             } else {
-                val body = TextView(this).apply {
-                    text = m.text
-                    setTextColor(
-                        if (m.deleted) Color.parseColor("#8696A0")
-                        else if (m.text.lowercase().contains(myMention)) Color.parseColor("#FFD279")
-                        else Color.WHITE
-                    )
+                val bodyTv = TextView(this).apply {
+                    text = p.text
+                    setTextColor(if (p.deleted) Color.parseColor("#8696A0") else Color.WHITE)
                     textSize = 15f
                     setPadding(0, 6, 0, 0)
                 }
-                card.addView(body)
+                card.addView(bodyTv)
             }
 
-            if (m.reaction.isNotBlank() && !m.deleted) {
-                val reactTv = TextView(this).apply {
-                    text = m.reaction
-                    textSize = 13f
-                    setPadding(0, 4, 0, 0)
+            // Emoji Reaction Pills (Instagram / Telegram / Discord style)
+            if (!p.deleted) {
+                val reactRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(0, 10, 0, 0)
                 }
-                card.addView(reactTv)
+                p.reactions.forEach { (emoji, voters) ->
+                    val reactedByMe = voters.contains(myU)
+                    val pill = TextView(this).apply {
+                        text = "$emoji ${voters.size}"
+                        textSize = 12f
+                        setTextColor(Color.parseColor(if (reactedByMe) "#25D366" else "#E2E8F0"))
+                        setBackgroundResource(if (reactedByMe) R.drawable.bg_chip_active else R.drawable.bg_chip_inactive)
+                        setPadding(14, 4, 14, 4)
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { marginEnd = 8 }
+                        setOnClickListener {
+                            it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            CommunityHubRepository.toggleReaction(this@CommunityActivity, p, emoji, store.username)
+                        }
+                    }
+                    reactRow.addView(pill)
+                }
+                val addReact = TextView(this).apply {
+                    text = "＋"
+                    textSize = 12f
+                    setTextColor(Color.parseColor("#8696A0"))
+                    setBackgroundResource(R.drawable.bg_chip_inactive)
+                    setPadding(12, 4, 12, 4)
+                    setOnClickListener { showQuickReactionPicker(p) }
+                }
+                reactRow.addView(addReact)
+                card.addView(reactRow)
             }
 
             card.setOnLongClickListener {
-                showCommunityMsgActions(m, resolvedRole)
+                showPostModerationMenu(p, isMine, senderHubRole)
                 true
             }
             containerMsgs.addView(card)
@@ -390,418 +794,427 @@ class CommunityActivity : AppCompatActivity() {
         scrollMsgs.post { scrollMsgs.fullScroll(View.FOCUS_DOWN) }
     }
 
-    private fun showPrivacySafeMiniProfile(m: CommunityMessage, resolvedRole: String) {
-        val isSelf = m.senderDeviceId == store.deviceId ||
-            m.senderUsername.equals(store.username, ignoreCase = true)
-        val roleLine = when (resolvedRole.uppercase()) {
-            "OWNER", "ADMIN" -> "Role: OWNER / ADMIN\n"
-            "MOD" -> "Role: MODERATOR\n"
-            else -> "Role: Member\n"
-        }
-        // STRICT PRIVACY: ONLY alias, @username, User ID, role — NEVER Gmail or phone!
-        val info = "$roleLine@${m.senderUsername}\nUser ID: ${m.senderUserId.ifBlank { m.senderDeviceId.take(8) }}"
-
-        val options = mutableListOf<String>()
-        if (!isSelf) {
-            val existing = store.getPeerByAnyId(m.senderUsername.ifBlank { m.senderDeviceId })
-            if (existing?.isAccepted == true) {
-                options.add("Open Chat")
-            } else {
-                options.add("Send Friend Request")
+    private fun showQuickReactionPicker(post: ChannelPost) {
+        val emojis = arrayOf("❤️", "👍", "🔥", "😂", "😮", "🎉")
+        AlertDialog.Builder(this)
+            .setTitle("React")
+            .setItems(emojis) { _, i ->
+                CommunityHubRepository.toggleReaction(this, post, emojis[i], store.username)
             }
-            if (store.isAdmin && !store.isOwnerAccountPublic(m.senderUserId, m.senderUsername)) {
-                val isMod = store.isCommunityModerator(m.senderUsername, m.senderUserId)
-                val isMuted = store.isCommunityUserMuted(m.senderUsername, m.senderUserId)
-                val isBanned = store.isCommunityUserBanned(m.senderUsername, m.senderUserId)
-                options.add(if (isMod) "Remove Moderator" else "Make Moderator")
-                options.add(if (isMuted) "Unmute User" else "Mute User")
-                options.add(if (isBanned) "Unban User" else "Ban User")
-            }
-            options.add("Block")
-            options.add("Report")
+            .show()
+    }
+
+    private fun showPostModerationMenu(post: ChannelPost, isMine: Boolean, targetRole: StaffRole) {
+        val myRole = myHubRole()
+        val options = mutableListOf("React ❤️", "React 👍", "React 🔥", "Reply")
+        if (myRole.rank >= StaffRole.MODERATOR.rank && !post.deleted) {
+            options.add(if (post.pinned) "Unpin Message" else "Pin Important Message")
         }
+        if ((myRole.rank >= StaffRole.MODERATOR.rank || isMine) && !post.deleted) {
+            options.add("Delete Message")
+        }
+        if (myRole.rank >= StaffRole.MODERATOR.rank && !isMine && targetRole.rank < myRole.rank &&
+            !store.isOwnerAccountPublic(post.senderUserId, post.senderUsername)
+        ) {
+            options.add("Mute @${post.senderUsername}")
+            options.add("Ban @${post.senderUsername}")
+        }
+        AlertDialog.Builder(this)
+            .setItems(options.toTypedArray()) { _, i ->
+                val choice = options[i]
+                when {
+                    choice == "React ❤️" -> CommunityHubRepository.toggleReaction(this, post, "❤️", store.username)
+                    choice == "React 👍" -> CommunityHubRepository.toggleReaction(this, post, "👍", store.username)
+                    choice == "React 🔥" -> CommunityHubRepository.toggleReaction(this, post, "🔥", store.username)
+                    choice == "Reply" -> {
+                        replyTarget = post
+                        layoutReplyBar.visibility = View.VISIBLE
+                        tvReplyPreview.text = "Replying to @${post.senderUsername}: ${post.text.take(50)}"
+                    }
+                    choice == "Pin Important Message" -> CommunityHubRepository.pinOrUnpinPost(this, post, true)
+                    choice == "Unpin Message" -> CommunityHubRepository.pinOrUnpinPost(this, post, false)
+                    choice == "Delete Message" -> CommunityHubRepository.deletePost(this, post)
+                    choice.startsWith("Mute ") -> {
+                        CommunityHubRepository.muteOrUnmuteMember(this, communityId, post.senderUsername, true)
+                        Toast.makeText(this, "Muted @${post.senderUsername}", Toast.LENGTH_SHORT).show()
+                    }
+                    choice.startsWith("Ban ") -> {
+                        CommunityHubRepository.banOrUnbanMember(this, communityId, post.senderUsername, true)
+                        Toast.makeText(this, "Banned @${post.senderUsername}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .show()
+    }
 
-        val builder = AlertDialog.Builder(this)
-            .setTitle("${m.senderAlias}${if (resolvedRole == "OWNER" || resolvedRole == "ADMIN") "  [OWNER / ADMIN]" else if (resolvedRole == "MOD") "  [MOD]" else ""}")
-            .setMessage(info)
+    private fun clearReply() {
+        replyTarget = null
+        layoutReplyBar.visibility = View.GONE
+    }
 
-        if (options.isEmpty()) {
-            builder.setPositiveButton("OK", null).show()
+    // ==================== LIVE WEBRTC VOICE STAGE ====================
+
+    private fun requestMicAndJoinVoice(ch: CommunityChannel) {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingVoiceChannelId = ch.id
+            audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
             return
         }
-
-        builder.setItems(options.toTypedArray()) { _, idx ->
-            val targetKey = m.senderUsername.ifBlank { m.senderUserId }.trim().lowercase().removePrefix("@")
-            when (options[idx]) {
-                "Open Chat" -> finish()
-                "Send Friend Request" -> {
-                    val target = Peer(
-                        id = m.senderDeviceId,
-                        name = m.senderAlias,
-                        username = m.senderUsername,
-                        userId = m.senderUserId,
-                        isAccepted = false
-                    )
-                    relayService?.let { svc -> lifecycleScope.launch { svc.sendFriendRequest(target) } }
-                    Toast.makeText(this, "Friend request sent to @${m.senderUsername}", Toast.LENGTH_SHORT).show()
-                }
-                "Make Moderator" -> {
-                    store.addCommunityModerator(targetKey)
-                    lifecycleScope.launch { relayService?.broadcastCommunityAdminActionOnlineOnly("SET_MOD", targetKey) }
-                    renderMessages(store.getCommunityMessages())
-                    Toast.makeText(this, "@$targetKey promoted to MOD", Toast.LENGTH_SHORT).show()
-                }
-                "Remove Moderator" -> {
-                    store.removeCommunityModerator(targetKey)
-                    lifecycleScope.launch { relayService?.broadcastCommunityAdminActionOnlineOnly("REMOVE_MOD", targetKey) }
-                    renderMessages(store.getCommunityMessages())
-                    Toast.makeText(this, "Removed MOD role from @$targetKey", Toast.LENGTH_SHORT).show()
-                }
-                "Mute User" -> {
-                    store.muteCommunityUser(targetKey)
-                    lifecycleScope.launch { relayService?.broadcastCommunityAdminActionOnlineOnly("MUTE_USER", targetKey) }
-                    Toast.makeText(this, "Muted @$targetKey in Community", Toast.LENGTH_SHORT).show()
-                }
-                "Unmute User" -> {
-                    store.unmuteCommunityUser(targetKey)
-                    lifecycleScope.launch { relayService?.broadcastCommunityAdminActionOnlineOnly("UNMUTE_USER", targetKey) }
-                    Toast.makeText(this, "Unmuted @$targetKey", Toast.LENGTH_SHORT).show()
-                }
-                "Ban User" -> {
-                    store.banCommunityUser(targetKey)
-                    lifecycleScope.launch { relayService?.broadcastCommunityAdminActionOnlineOnly("BAN_USER", targetKey) }
-                    Toast.makeText(this, "Banned @$targetKey from Community", Toast.LENGTH_SHORT).show()
-                }
-                "Unban User" -> {
-                    store.unbanCommunityUser(targetKey)
-                    lifecycleScope.launch { relayService?.broadcastCommunityAdminActionOnlineOnly("UNBAN_USER", targetKey) }
-                    Toast.makeText(this, "Unbanned @$targetKey", Toast.LENGTH_SHORT).show()
-                }
-                "Block" -> {
-                    store.setBlocked(m.senderDeviceId, true)
-                    Toast.makeText(this, "Blocked @${m.senderUsername}", Toast.LENGTH_SHORT).show()
-                }
-                "Report" -> {
-                    Toast.makeText(this, "Reported @${m.senderUsername} for review", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-        builder.setNegativeButton("Close", null).show()
+        voiceEngine.joinRoom(communityId, ch.id)
     }
 
-    private fun showCommunityMsgActions(m: CommunityMessage, resolvedRole: String) {
-        val options = mutableListOf("React ❤️", "React 👍", "React 😂", "View profile", "Report", "Block user")
-        if (store.isModerator || m.isMine) options.add("Delete message for everyone")
-        if (store.isAdmin && !m.isMine && !store.isOwnerAccountPublic(m.senderUserId, m.senderUsername)) {
-            options.add("Mute @${m.senderUsername}")
-            options.add("Ban @${m.senderUsername}")
+    private fun renderVoiceParticipants(list: List<VoiceRoomParticipant>) {
+        containerVoiceParticipants.removeAllViews()
+        if (list.isEmpty()) {
+            val tv = TextView(this).apply {
+                text = "Room empty — tap Join Voice to start speaking"
+                setTextColor(Color.parseColor("#8696A0"))
+                textSize = 12f
+            }
+            containerVoiceParticipants.addView(tv)
+            return
         }
-        val targetKey = m.senderUsername.ifBlank { m.senderUserId }.trim().lowercase().removePrefix("@")
-        AlertDialog.Builder(this)
-            .setItems(options.toTypedArray()) { _, idx ->
-                when (val choice = options[idx]) {
-                    "React ❤️" -> store.reactCommunityMessage(m.id, "❤️")
-                    "React 👍" -> store.reactCommunityMessage(m.id, "👍")
-                    "React 😂" -> store.reactCommunityMessage(m.id, "😂")
-                    "View profile" -> showPrivacySafeMiniProfile(m, resolvedRole)
-                    "Report" -> Toast.makeText(this, "Message reported", Toast.LENGTH_SHORT).show()
-                    "Block user" -> {
-                        store.setBlocked(m.senderDeviceId, true)
-                        Toast.makeText(this, "User blocked", Toast.LENGTH_SHORT).show()
-                    }
-                    "Delete message for everyone" -> {
-                        store.deleteCommunityMessage(m.id)
-                        lifecycleScope.launch { relayService?.broadcastCommunityAdminActionOnlineOnly("DELETE_MSG", m.id) }
-                        Toast.makeText(this, "Message removed", Toast.LENGTH_SHORT).show()
-                    }
-                    else -> {
-                        if (choice.startsWith("Mute ")) {
-                            store.muteCommunityUser(targetKey)
-                            lifecycleScope.launch { relayService?.broadcastCommunityAdminActionOnlineOnly("MUTE_USER", targetKey) }
-                            Toast.makeText(this, "Muted @$targetKey", Toast.LENGTH_SHORT).show()
-                        } else if (choice.startsWith("Ban ")) {
-                            store.banCommunityUser(targetKey)
-                            lifecycleScope.launch { relayService?.broadcastCommunityAdminActionOnlineOnly("BAN_USER", targetKey) }
-                            Toast.makeText(this, "Banned @$targetKey", Toast.LENGTH_SHORT).show()
-                        }
+        val myRole = myHubRole()
+        val chId = activeChannel?.id ?: voiceEngine.joinedRoom.value?.second.orEmpty()
+        list.forEach { p ->
+            val chip = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setBackgroundResource(R.drawable.bg_input_bar)
+                setPadding(20, 12, 20, 12)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = 10 }
+                setOnClickListener {
+                    if (myRole.rank >= StaffRole.MODERATOR.rank &&
+                        !p.username.equals(store.username, true) &&
+                        !store.isOwnerAccountPublic(p.userId, p.username) &&
+                        chId.isNotEmpty()
+                    ) {
+                        val nextForce = !p.forceMuted
+                        CommunityHubRepository.forceMuteVoiceParticipant(this@CommunityActivity, communityId, chId, p.username, nextForce)
+                        Toast.makeText(
+                            this@CommunityActivity,
+                            if (nextForce) "Force-muted @${p.username}" else "Allowed mic for @${p.username}",
+                            Toast.LENGTH_SHORT
+                        ).show()
                     }
                 }
             }
-            .show()
-    }
-
-    private fun showCreatePollDialog() {
-        if (!canPostHere()) return
-        val qInput = EditText(this).apply { hint = "Poll question"; setPadding(40, 24, 40, 12) }
-        val o1 = EditText(this).apply { hint = "Option 1"; setPadding(40, 12, 40, 12) }
-        val o2 = EditText(this).apply { hint = "Option 2"; setPadding(40, 12, 40, 12) }
-        val o3 = EditText(this).apply { hint = "Option 3 (optional)"; setPadding(40, 12, 40, 12) }
-        val wrap = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(qInput); addView(o1); addView(o2); addView(o3)
+            val iconState = when {
+                p.forceMuted -> "🚫"
+                p.muted -> "🔇"
+                else -> "🎙"
+            }
+            val nameTv = TextView(this).apply {
+                val roleBadge = store.badgeRoleFor(p.userId, p.username, "")
+                VerifiedBadgeHelper.bindNameWithBadge(this, "$iconState ${p.displayName}", roleBadge)
+                setTextColor(if (p.effectiveMuted()) Color.parseColor("#94A3B8") else Color.parseColor("#25D366"))
+                textSize = 12f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+            }
+            val handleTv = TextView(this).apply {
+                text = if (p.forceMuted) "@${p.username} • Force Muted" else "@${p.username}"
+                setTextColor(Color.parseColor("#8696A0"))
+                textSize = 10f
+            }
+            chip.addView(nameTv)
+            chip.addView(handleTv)
+            containerVoiceParticipants.addView(chip)
         }
-        AlertDialog.Builder(this)
-            .setTitle("Create Community Poll")
-            .setView(wrap)
-            .setPositiveButton("Post Poll") { _, _ ->
-                val q = qInput.text?.toString()?.trim().orEmpty()
-                val opts = listOf(o1, o2, o3).mapNotNull { it.text?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }
-                if (q.isNotEmpty() && opts.size >= 2) {
-                    val msg = CommunityMessage(
-                        id = UUID.randomUUID().toString(),
-                        roomId = activeRoom.id,
-                        senderPeerKey = store.username,
-                        senderDeviceId = store.deviceId,
-                        senderAlias = store.communityAlias.ifBlank { store.displayName },
-                        senderUsername = store.username,
-                        senderUserId = store.userId,
-                        senderRole = store.myCommunityRole,
-                        text = q,
-                        isMine = true,
-                        isPoll = true,
-                        pollOptions = opts
-                    )
-                    store.addCommunityMessage(msg)
-                    lifecycleScope.launch { relayService?.broadcastCommunityMessageOnlineOnly(msg) }
-                } else {
-                    Toast.makeText(this, "Enter a question and at least 2 options", Toast.LENGTH_SHORT).show()
-                }
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
     }
 
-    private fun showVoiceLoungeDialog() {
-        val label = if (isHandRaised) "Lower Hand" else "✋ Raise Hand to Speak"
-        AlertDialog.Builder(this)
-            .setTitle("🎙 Community Voice Lounge")
-            .setMessage(
-                "Active Room: ${activeRoom.label}\n" +
-                    "Online-only drop-in audio lounge.\n" +
-                    "Your status: ${if (isHandRaised) "Hand raised (waiting for Admin/Mod)" else "Listening"}"
-            )
-            .setPositiveButton(label) { _, _ ->
-                isHandRaised = !isHandRaised
-                Toast.makeText(
-                    this,
-                    if (isHandRaised) "✋ Hand raised!" else "Hand lowered",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-            .setNegativeButton("Close", null)
-            .show()
+    private fun updateVoiceStageButtons() {
+        val joined = voiceEngine.joinedRoom.value
+        val curCh = activeChannel
+        val isHere = joined != null && (curCh == null || joined.second == curCh.id)
+        btnVoiceJoinLeave.text = if (isHere) "Leave Voice" else "Join Voice"
+        btnVoiceJoinLeave.backgroundTintList = android.content.res.ColorStateList.valueOf(
+            Color.parseColor(if (isHere) "#EF4444" else "#25D366")
+        )
+        btnVoiceJoinLeave.setTextColor(Color.parseColor(if (isHere) "#FFFFFF" else "#0B141A"))
+
+        val muted = voiceEngine.isMuted.value || voiceEngine.isForceMuted.value
+        btnVoiceMute.text = when {
+            voiceEngine.isForceMuted.value -> "🚫 Force-Muted"
+            muted -> "🔇 Unmute"
+            else -> "🎙 Mute"
+        }
+        btnVoiceSpeaker.text = if (voiceEngine.isSpeakerOn.value) "🔈 Speaker ON" else "🎧 Earpiece"
     }
 
-    private fun showCommunityOverflow(anchor: View) {
+    // ==================== MODERATION & SETTINGS SHEET ====================
+
+    private fun showRoomOverflowMenu(anchor: View) {
         val popup = PopupMenu(this, anchor)
-        // Strictly visible ONLY to Owner/Admin (`isAdmin == true`)
-        if (store.isAdmin) {
-            popup.menu.add(0, 100, 0, "Admin Controls")
+        popup.menu.add(0, 1, 0, "Settings & Moderation")
+        popup.menu.add(0, 2, 1, "Copy Invite Code")
+        popup.menu.add(0, 3, 2, "View Members (${currentHub?.members?.size ?: 0})")
+        if (myHubRole().rank >= StaffRole.ADMIN.rank && currentHub?.type == CommunityHubType.SERVER) {
+            popup.menu.add(0, 4, 3, "+ Create Channel")
         }
-        popup.menu.add(0, 1, 1, "Members")
-        popup.menu.add(0, 2, 2, "Edit Anonymous Alias")
-        popup.menu.add(0, 3, 3, "Leave Community")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
-                100 -> {
-                    if (store.isAdmin) showAdminControlsDialog()
-                    true
-                }
-                1 -> {
-                    showPrivacySafeMemberList()
-                    true
-                }
-                2 -> {
-                    val input = EditText(this).apply {
-                        setText(store.communityAlias)
-                        hint = "Optional anonymous alias"
-                        setPadding(48, 28, 48, 12)
-                    }
-                    AlertDialog.Builder(this)
-                        .setTitle("Community Display Alias")
-                        .setView(input)
-                        .setPositiveButton(R.string.save) { _, _ ->
-                            store.communityAlias = input.text?.toString().orEmpty()
-                            Toast.makeText(this, "Alias updated", Toast.LENGTH_SHORT).show()
-                        }
-                        .setNegativeButton(R.string.cancel, null)
-                        .show()
-                    true
-                }
-                3 -> {
-                    AlertDialog.Builder(this)
-                        .setTitle("Leave AM Air Community?")
-                        .setMessage("Your profile and alias will be removed immediately and you will stop receiving all community messages.")
-                        .setPositiveButton("Leave & Clear") { _, _ ->
-                            store.leaveCommunity(clearHistory = true)
-                            Toast.makeText(this, "Left AM Air Community", Toast.LENGTH_SHORT).show()
-                            finish()
-                        }
-                        .setNeutralButton("Leave") { _, _ ->
-                            store.leaveCommunity(clearHistory = false)
-                            finish()
-                        }
-                        .setNegativeButton(R.string.cancel, null)
-                        .show()
-                    true
-                }
+                1 -> { showSettingsAndModerationSheet(); true }
+                2 -> { copyInviteCode(); true }
+                3 -> { showMembersDialog(); true }
+                4 -> { showCreateChannelDialog(ChannelKind.TEXT); true }
                 else -> false
             }
         }
         popup.show()
     }
 
-    private fun showPrivacySafeMemberList() {
-        val seen = linkedMapOf<String, String>()
-        // Include self strictly without email/phone
-        val selfRole = store.myCommunityRole.let { if (it.isBlank()) "" else " [$it]" }
-        seen[store.username.lowercase()] = "${store.communityAlias.ifBlank { store.displayName }} (@${store.username} • ID: ${store.userId})$selfRole"
-        store.getCommunityMessages().forEach { m ->
-            val key = m.senderUsername.ifBlank { m.senderDeviceId }.lowercase()
-            if (!seen.containsKey(key)) {
-                val r = store.resolveCommunityRole(m.senderUserId, m.senderUsername, m.senderRole)
-                val badge = when (r) {
-                    "OWNER", "ADMIN" -> " [OWNER / ADMIN]"
-                    "MOD" -> " [MOD]"
-                    else -> ""
-                }
-                seen[key] = "${m.senderAlias} (@${m.senderUsername} • ID: ${m.senderUserId.ifBlank { m.senderDeviceId.take(6) }})$badge"
-            }
-        }
-        AlertDialog.Builder(this)
-            .setTitle("AM Air Community Members (${seen.size})")
-            .setItems(seen.values.toTypedArray(), null)
-            .setPositiveButton("Close", null)
-            .show()
+    private fun copyInviteCode() {
+        val hub = currentHub ?: return
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("AM Air Invite", hub.inviteCode))
+        Toast.makeText(this, "Copied Invite Code: ${hub.inviteCode}", Toast.LENGTH_LONG).show()
     }
 
-    private fun showAdminControlsDialog() {
-        val slowLabel = if (store.communitySlowModeSec == 0) "Off" else "${store.communitySlowModeSec}s"
-        val retLabel = when (store.communityRetentionHours) {
-            0 -> "Off"
-            24 -> "24 hours"
-            else -> "7 days"
-        }
-        val modsCount = store.getCommunityModerators().size
-        val mutedCount = store.getCommunityMutedUsers().size
-        val bannedCount = store.getCommunityBannedUsers().size
+    private fun showMembersDialog() {
+        val hub = currentHub ?: return
+        val myRole = myHubRole()
+        val list = (hub.members + hub.admins + hub.moderators + hub.ownerUsername)
+            .map(CommunityHubItem::cleanHandle)
+            .filter { it.isNotEmpty() }
+            .distinct()
+        val labels = list.map { u ->
+            val r = hub.roleFor(u, "", store)
+            val mutedTag = if (hub.mutedMembers.contains(u)) " [MUTED]" else ""
+            "@$u • ${r.badge}$mutedTag"
+        }.toTypedArray()
 
-        val items = arrayOf(
-            "Slow Mode: $slowLabel",
-            "Auto-Delete Retention: $retLabel",
-            "Moderators List ($modsCount)",
-            "Muted Users ($mutedCount)",
-            "Banned Users ($bannedCount)"
-        )
         AlertDialog.Builder(this)
-            .setTitle("Admin Controls • OWNER / ADMIN")
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> showSlowModePicker()
-                    1 -> showRetentionPicker()
-                    2 -> showModeratorsManager()
-                    3 -> showUserModerationList(isBanList = false)
-                    4 -> showUserModerationList(isBanList = true)
+            .setTitle("Members (${list.size})")
+            .setItems(labels) { _, idx ->
+                val target = list[idx]
+                if (myRole.rank >= StaffRole.MODERATOR.rank &&
+                    !target.equals(store.username, true) &&
+                    !store.isOwnerAccountPublic(target, target)
+                ) {
+                    showMemberModerationActions(target, hub)
                 }
             }
+            .setPositiveButton("Invite / Add") { _, _ -> showAddMemberDialog() }
             .setNegativeButton("Close", null)
             .show()
     }
 
-    private fun showSlowModePicker() {
-        val labels = arrayOf("Off", "5s", "10s", "30s")
-        val vals = intArrayOf(0, 5, 10, 30)
+    private fun showMemberModerationActions(target: String, hub: CommunityHubItem) {
+        val myRole = myHubRole()
+        val opts = mutableListOf(
+            if (hub.mutedMembers.contains(target)) "Unmute Member" else "Mute Member",
+            "Kick from Hub",
+            "Ban Permanently"
+        )
+        if (myRole == StaffRole.OWNER || store.isOwner) {
+            opts.add("Make Admin")
+            opts.add("Make Moderator")
+            opts.add("Remove Staff Role")
+        }
         AlertDialog.Builder(this)
-            .setTitle("Slow Mode")
-            .setItems(labels) { _, i ->
-                store.communitySlowModeSec = vals[i]
-                lifecycleScope.launch {
-                    relayService?.broadcastCommunityAdminActionOnlineOnly("SLOW_MODE", "", vals[i].toString())
+            .setTitle("Manage @$target")
+            .setItems(opts.toTypedArray()) { _, i ->
+                when (opts[i]) {
+                    "Mute Member" -> CommunityHubRepository.muteOrUnmuteMember(this, hub.id, target, true)
+                    "Unmute Member" -> CommunityHubRepository.muteOrUnmuteMember(this, hub.id, target, false)
+                    "Kick from Hub" -> CommunityHubRepository.kickMember(this, hub.id, target)
+                    "Ban Permanently" -> CommunityHubRepository.banOrUnbanMember(this, hub.id, target, true)
+                    "Make Admin" -> CommunityHubRepository.setMemberRole(this, hub.id, target, StaffRole.ADMIN)
+                    "Make Moderator" -> CommunityHubRepository.setMemberRole(this, hub.id, target, StaffRole.MODERATOR)
+                    "Remove Staff Role" -> CommunityHubRepository.setMemberRole(this, hub.id, target, StaffRole.USER)
                 }
-                Toast.makeText(this, "Slow mode: ${labels[i]}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Updated @$target", Toast.LENGTH_SHORT).show()
             }
             .show()
     }
 
-    private fun showRetentionPicker() {
-        val labels = arrayOf("24 hours", "7 days", "Off")
-        val vals = intArrayOf(24, 168, 0)
+    private fun showAddMemberDialog() {
+        val hub = currentHub ?: return
+        val input = EditText(this).apply {
+            hint = "Enter @username"
+            setPadding(44, 24, 44, 12)
+        }
         AlertDialog.Builder(this)
-            .setTitle("Auto-Delete Retention")
-            .setItems(labels) { _, i ->
-                store.communityRetentionHours = vals[i]
-                lifecycleScope.launch {
-                    relayService?.broadcastCommunityAdminActionOnlineOnly("RETENTION", "", vals[i].toString())
+            .setTitle("Add / Invite Member")
+            .setView(input)
+            .setPositiveButton("Add") { _, _ ->
+                val raw = input.text?.toString()?.trim().orEmpty()
+                if (raw.isNotEmpty()) {
+                    CommunityHubRepository.addOrInviteMember(this, hub.id, raw)
+                    Toast.makeText(this, "Added @$raw", Toast.LENGTH_SHORT).show()
                 }
-                Toast.makeText(this, "Auto-delete retention: ${labels[i]}", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun showCreateChannelDialog(defaultKind: ChannelKind) {
+        val hub = currentHub ?: return
+        val input = EditText(this).apply {
+            hint = "Channel name (e.g. memes, tech-voice)"
+            setPadding(44, 24, 44, 12)
+        }
+        val kinds = arrayOf("💬 Text Channel", "📢 Announcement Channel", "🔊 Voice Room")
+        var selectedKind = defaultKind
+        val checkedIdx = when (defaultKind) {
+            ChannelKind.TEXT -> 0
+            ChannelKind.ANNOUNCEMENT -> 1
+            ChannelKind.VOICE -> 2
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Create Channel")
+            .setSingleChoiceItems(kinds, checkedIdx) { _, which ->
+                selectedKind = when (which) {
+                    1 -> ChannelKind.ANNOUNCEMENT
+                    2 -> ChannelKind.VOICE
+                    else -> ChannelKind.TEXT
+                }
+            }
+            .setView(input)
+            .setPositiveButton("Create") { _, _ ->
+                val name = input.text?.toString()?.trim().orEmpty()
+                if (name.isNotEmpty()) {
+                    CommunityHubRepository.createChannel(this, hub.id, name, selectedKind)
+                    Toast.makeText(this, "Created ${selectedKind.prefix}$name", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun showChannelModerationMenu(ch: CommunityChannel) {
+        val lockText = if (ch.locked) "Unlock Channel" else "Lock Channel (Read-Only)"
+        AlertDialog.Builder(this)
+            .setTitle(ch.displayTitle())
+            .setItems(arrayOf(lockText, "Delete Channel")) { _, i ->
+                when (i) {
+                    0 -> CommunityHubRepository.setChannelLocked(this, communityId, ch.id, !ch.locked)
+                    1 -> CommunityHubRepository.deleteChannel(this, communityId, ch.id)
+                }
             }
             .show()
     }
 
-    private fun showModeratorsManager() {
-        val mods = store.getCommunityModerators().toList().sorted()
-        val display = if (mods.isEmpty()) arrayOf("No extra moderators yet (tap Add MOD)") else mods.map { "@$it  (tap to remove)" }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("Moderators List")
-            .setItems(display) { _, idx ->
-                if (mods.isNotEmpty()) {
-                    val target = mods[idx]
-                    store.removeCommunityModerator(target)
-                    lifecycleScope.launch {
-                        relayService?.broadcastCommunityAdminActionOnlineOnly("REMOVE_MOD", target)
+    private fun showSettingsAndModerationSheet() {
+        val hub = currentHub ?: return
+        val ch = activeChannel
+        val myRole = myHubRole()
+        val sheet = BottomSheetDialog(this)
+        val density = resources.displayMetrics.density
+        val pad = (20 * density).toInt()
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#111B21"))
+            setPadding(pad, pad, pad, (28 * density).toInt())
+        }
+
+        val header = TextView(this).apply {
+            VerifiedBadgeHelper.bindNameWithBadge(
+                this,
+                "${hub.iconEmoji} ${hub.name}",
+                if (hub.verified) StaffRole.ADMIN else StaffRole.USER,
+                "[${hub.type.badgeLabel} • Role: ${myRole.badge}]"
+            )
+            setTextColor(Color.WHITE)
+            textSize = 17f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+        }
+        root.addView(header)
+
+        val inviteRow = TextView(this).apply {
+            text = "🔗 Invite Code: ${hub.inviteCode} (Tap to copy)"
+            setTextColor(Color.parseColor("#60A5FA"))
+            textSize = 13f
+            setPadding(0, (12 * density).toInt(), 0, (12 * density).toInt())
+            setOnClickListener { copyInviteCode() }
+        }
+        root.addView(inviteRow)
+
+        if (myRole.rank >= StaffRole.MODERATOR.rank) {
+            val lockHubSwitch = SwitchCompat(this).apply {
+                text = "🔒 Lock Entire ${hub.type.badgeLabel} Chat"
+                setTextColor(Color.WHITE)
+                isChecked = hub.isLocked
+                setOnCheckedChangeListener { _, isChecked ->
+                    CommunityHubRepository.setCommunityLocked(this@CommunityActivity, hub.id, isChecked)
+                }
+            }
+            root.addView(lockHubSwitch)
+
+            if (ch != null && ch.kind != ChannelKind.VOICE) {
+                val lockChSwitch = SwitchCompat(this).apply {
+                    text = "🔇 Lock Active Channel (${ch.displayTitle()})"
+                    setTextColor(Color.WHITE)
+                    isChecked = ch.locked
+                    setOnCheckedChangeListener { _, isChecked ->
+                        CommunityHubRepository.setChannelLocked(this@CommunityActivity, hub.id, ch.id, isChecked)
                     }
-                    Toast.makeText(this, "Removed MOD @$target", Toast.LENGTH_SHORT).show()
-                    renderMessages(store.getCommunityMessages())
+                }
+                root.addView(lockChSwitch)
+            }
+        }
+
+        fun addSheetButton(label: String, colorHex: String = "#E2E8F0", onClick: () -> Unit) {
+            val tv = TextView(this).apply {
+                text = label
+                setTextColor(Color.parseColor(colorHex))
+                setBackgroundResource(R.drawable.bg_input_bar)
+                setPadding(24, 18, 24, 18)
+                textSize = 14f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = (10 * density).toInt() }
+                setOnClickListener {
+                    sheet.dismiss()
+                    onClick()
                 }
             }
-            .setPositiveButton("Add MOD") { _, _ ->
-                val input = EditText(this).apply {
-                    hint = "@username or 6-digit User ID"
-                    setPadding(40, 24, 40, 12)
-                }
+            root.addView(tv)
+        }
+
+        addSheetButton("👥 Manage / View Members (${hub.members.size})") { showMembersDialog() }
+        if (myRole.rank >= StaffRole.ADMIN.rank && hub.type == CommunityHubType.SERVER) {
+            addSheetButton("➕ Create Channel (Text / Announcement / Voice)", "#25D366") {
+                showCreateChannelDialog(ChannelKind.TEXT)
+            }
+        }
+        if (store.isOwner) {
+            val toggleTxt = if (hub.verified) "✕ Remove Verified Badge ✓" else "✓ Verify Hub (Blue Checkmark)"
+            addSheetButton(toggleTxt, "#60A5FA") {
+                CommunityHubRepository.setHubVerifiedByGlobalOwner(this, store, hub.id, !hub.verified)
+            }
+        }
+        if (hub.bannedMembers.isNotEmpty() && myRole.rank >= StaffRole.MODERATOR.rank) {
+            addSheetButton("🔓 Unban Members (${hub.bannedMembers.size})", "#FBBF24") {
+                val arr = hub.bannedMembers.toTypedArray()
                 AlertDialog.Builder(this)
-                    .setTitle("Add Moderator")
-                    .setView(input)
-                    .setPositiveButton("Promote") { _, _ ->
-                        val raw = input.text?.toString()?.trim()?.lowercase()?.removePrefix("@").orEmpty()
-                        if (raw.isNotEmpty()) {
-                            store.addCommunityModerator(raw)
-                            lifecycleScope.launch {
-                                relayService?.broadcastCommunityAdminActionOnlineOnly("SET_MOD", raw)
-                            }
-                            Toast.makeText(this, "Promoted @$raw to MOD", Toast.LENGTH_SHORT).show()
-                            renderMessages(store.getCommunityMessages())
-                        }
+                    .setTitle("Tap to Unban")
+                    .setItems(arr) { _, i ->
+                        CommunityHubRepository.banOrUnbanMember(this, hub.id, arr[i], false)
                     }
-                    .setNegativeButton(R.string.cancel, null)
                     .show()
             }
-            .setNegativeButton("Close", null)
-            .show()
+        }
+
+        sheet.setContentView(root)
+        sheet.show()
     }
 
-    private fun showUserModerationList(isBanList: Boolean) {
-        val list = (if (isBanList) store.getCommunityBannedUsers() else store.getCommunityMutedUsers()).toList().sorted()
-        val title = if (isBanList) "Banned Users (tap to unban)" else "Muted Users (tap to unmute)"
-        val emptyMsg = if (isBanList) "No banned users." else "No muted users."
-        val display = if (list.isEmpty()) arrayOf(emptyMsg) else list.map { "@$it" }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle(title)
-            .setItems(display) { _, idx ->
-                if (list.isNotEmpty()) {
-                    val target = list[idx]
-                    if (isBanList) {
-                        store.unbanCommunityUser(target)
-                        lifecycleScope.launch { relayService?.broadcastCommunityAdminActionOnlineOnly("UNBAN_USER", target) }
-                        Toast.makeText(this, "Unbanned @$target", Toast.LENGTH_SHORT).show()
-                    } else {
-                        store.unmuteCommunityUser(target)
-                        lifecycleScope.launch { relayService?.broadcastCommunityAdminActionOnlineOnly("UNMUTE_USER", target) }
-                        Toast.makeText(this, "Unmuted @$target", Toast.LENGTH_SHORT).show()
-                    }
-                }
+    companion object {
+        const val EXTRA_COMMUNITY_ID = "community_id"
+
+        fun start(context: Context, communityId: String = CommunityHubItem.GLOBAL_SERVER_ID) {
+            val intent = Intent(context, CommunityActivity::class.java).apply {
+                putExtra(EXTRA_COMMUNITY_ID, communityId)
             }
-            .setPositiveButton("Close", null)
-            .show()
+            context.startActivity(intent)
+        }
     }
 }

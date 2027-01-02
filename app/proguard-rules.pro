@@ -16,6 +16,14 @@
 -keep class com.airhybrid.app.core.FriendRequestEntry { *; }
 -keep class com.airhybrid.app.core.CommunityMessage { *; }
 -keep class com.airhybrid.app.core.CommunitySubRoom { *; }
+-keep class com.airhybrid.app.core.CommunityHubType { *; }
+-keep class com.airhybrid.app.core.ChannelKind { *; }
+-keep class com.airhybrid.app.core.CommunityChannel { *; }
+-keep class com.airhybrid.app.core.CommunityHubItem { *; }
+-keep class com.airhybrid.app.core.ChannelPost { *; }
+-keep class com.airhybrid.app.core.VoiceRoomParticipant { *; }
+-keep class com.airhybrid.app.core.CommunityHubRepository** { *; }
+-keep class com.airhybrid.app.core.CommunityVoiceEngine** { *; }
 -keep class com.airhybrid.app.core.OtpResult { *; }
 -keep class com.airhybrid.app.core.ReleaseInfo { *; }
 -keep class com.airhybrid.app.core.NoteEntry { *; }
@@ -27,7 +35,6 @@
 -keep class com.airhybrid.app.core.EnforcementAction { *; }
 -keep class com.airhybrid.app.core.AccountEnforcement { *; }
 -keep class com.airhybrid.app.core.ModerationReport { *; }
--keep class com.airhybrid.app.core.StrangerMessage { *; }
 -keep class com.airhybrid.app.core.OnlineTrack { *; }
 -keep class com.airhybrid.app.core.MusicClipSelection { *; }
 -keep class com.airhybrid.app.core.DriveOpResult** { *; }
@@ -40,7 +47,6 @@
 -keep public class com.airhybrid.app.StoryComposerActivity { *; }
 -keep public class com.airhybrid.app.NoteComposerActivity { *; }
 -keep public class com.airhybrid.app.CommunityActivity { *; }
--keep public class com.airhybrid.app.StrangerChatActivity { *; }
 -keep public class com.airhybrid.app.AdminDashboardActivity { *; }
 -keep public class com.airhybrid.app.ChatBackupActivity { *; }
 -keep public class com.airhybrid.app.service.RelayService { *; }

@@ -463,7 +463,7 @@ class AdminDashboardActivity : AppCompatActivity() {
             val isRestricted = enf?.isActiveRestriction(now) == true
             val isOnline = now - u.lastSeen <= 3 * 60_000L
             val reportCount = store.getReportCountForUser(u.username, u.userId)
-            val strangerFlag = store.hasStrangerReportForUser(u.username, u.userId)
+            val strangerFlag = false
 
             val card = makeCardLayout()
             val roleTag = buildString {

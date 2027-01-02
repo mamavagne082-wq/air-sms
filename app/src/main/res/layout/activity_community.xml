@@ -6,7 +6,7 @@
     android:background="#0B141A"
     android:orientation="vertical">
 
-    <!-- Header -->
+    <!-- Top Bar (Discord + Telegram + WhatsApp unified header) -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="58dp"
@@ -17,144 +17,261 @@
 
         <ImageButton
             android:id="@+id/btnCommBack"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="Back"
-            android:padding="8dp"
+            android:padding="7dp"
             android:src="@drawable/ic_back"
             app:tint="@color/white" />
 
+        <TextView
+            android:id="@+id/tvCommHeaderIcon"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:background="@drawable/bg_avatar_circle"
+            android:backgroundTint="#1F2C34"
+            android:gravity="center"
+            android:text="🌐"
+            android:textSize="17sp" />
+
         <LinearLayout
+            android:id="@+id/layoutCommHeaderTitle"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
+            android:layout_marginStart="8dp"
             android:layout_weight="1"
             android:orientation="vertical">
 
             <TextView
+                android:id="@+id/tvCommTitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="AM Air Community"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="AM Air Global Rooms"
                 android:textColor="@color/white"
-                android:textSize="17sp"
+                android:textSize="16sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/tvCommSubtitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Global • Online only • @username privacy"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="#general • 128 members"
                 android:textColor="#8696A0"
                 android:textSize="11sp" />
         </LinearLayout>
 
+        <TextView
+            android:id="@+id/btnCommChannelDrawer"
+            android:layout_width="wrap_content"
+            android:layout_height="30dp"
+            android:layout_marginEnd="4dp"
+            android:background="@drawable/bg_chip_inactive"
+            android:gravity="center"
+            android:paddingHorizontal="10dp"
+            android:text="Channels ▾"
+            android:textColor="#E2E8F0"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
         <ImageButton
             android:id="@+id/btnCommVoiceRoom"
-            android:layout_width="38dp"
-            android:layout_height="38dp"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="Voice Room"
-            android:padding="8dp"
+            android:padding="7dp"
             android:src="@drawable/ic_call"
             app:tint="#25D366" />
 
         <ImageButton
-            android:id="@+id/btnCommMute"
-            android:layout_width="38dp"
-            android:layout_height="38dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Mute"
-            android:padding="8dp"
-            android:src="@drawable/ic_bell"
-            app:tint="@color/white" />
-
-        <ImageButton
             android:id="@+id/btnCommMenu"
-            android:layout_width="38dp"
-            android:layout_height="38dp"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
             android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Menu"
-            android:padding="8dp"
+            android:contentDescription="Settings and Moderation"
+            android:padding="7dp"
             android:src="@drawable/ic_more_vert"
             app:tint="@color/white" />
     </LinearLayout>
 
-    <!-- 4 Topic Sub-Room Chips -->
+    <!-- Horizontal Quick Channel Switcher Strip -->
     <HorizontalScrollView
+        android:id="@+id/scrollCommChannelStrip"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="#0B141A"
+        android:background="#0F181E"
         android:scrollbars="none">
 
         <LinearLayout
+            android:id="@+id/containerCommChannelStrip"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:orientation="horizontal"
-            android:paddingHorizontal="12dp"
-            android:paddingVertical="8dp">
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="7dp" />
+    </HorizontalScrollView>
+
+    <!-- Expandable Discord-Style Categories Drawer -->
+    <ScrollView
+        android:id="@+id/panelCommCategoryDrawer"
+        android:layout_width="match_parent"
+        android:layout_height="220dp"
+        android:background="#111B21"
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="8dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/containerCommCategoryDrawer"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+    </ScrollView>
+
+    <!-- Pinned Message Banner -->
+    <LinearLayout
+        android:id="@+id/layoutCommPinnedBanner"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="#162229"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="14dp"
+        android:paddingVertical="7dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/tvCommPinnedText"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="📌 Pinned message"
+            android:textColor="#FFD279"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnCommUnpin"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:paddingHorizontal="8dp"
+            android:text="✕"
+            android:textColor="#8696A0"
+            android:textSize="13sp"
+            android:visibility="gone" />
+    </LinearLayout>
+
+    <!-- Embedded Live WebRTC Voice Stage Card -->
+    <LinearLayout
+        android:id="@+id/layoutCommVoiceStage"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="#102129"
+        android:orientation="vertical"
+        android:padding="12dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
             <TextView
-                android:id="@+id/chipRoomGeneral"
+                android:id="@+id/tvVoiceStageTitle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="🔊 General Voice • Cloudflare TURN"
+                android:textColor="#25D366"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvVoiceStageStatus"
                 android:layout_width="wrap_content"
-                android:layout_height="32dp"
+                android:layout_height="wrap_content"
+                android:text="Tap Join"
+                android:textColor="#94A3B8"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <HorizontalScrollView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:id="@+id/containerVoiceParticipants"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal" />
+        </HorizontalScrollView>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/btnVoiceJoinLeave"
+                android:layout_width="0dp"
+                android:layout_height="34dp"
+                android:layout_weight="1.2"
                 android:background="@drawable/bg_chip_active"
+                android:backgroundTint="#25D366"
                 android:gravity="center"
-                android:paddingHorizontal="14dp"
-                android:text="General"
-                android:textColor="@color/wa_chip_active_text"
+                android:text="Join Voice"
+                android:textColor="#0B141A"
                 android:textSize="12sp"
                 android:textStyle="bold" />
 
             <TextView
-                android:id="@+id/chipRoomTech"
-                android:layout_width="wrap_content"
-                android:layout_height="32dp"
-                android:layout_marginStart="8dp"
+                android:id="@+id/btnVoiceMute"
+                android:layout_width="0dp"
+                android:layout_height="34dp"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
                 android:background="@drawable/bg_chip_inactive"
                 android:gravity="center"
-                android:paddingHorizontal="14dp"
-                android:text="Tech &amp; Gaming"
-                android:textColor="#8696A0"
+                android:text="🎙 Mute"
+                android:textColor="@color/white"
                 android:textSize="12sp"
                 android:textStyle="bold" />
 
             <TextView
-                android:id="@+id/chipRoomHelp"
-                android:layout_width="wrap_content"
-                android:layout_height="32dp"
-                android:layout_marginStart="8dp"
+                android:id="@+id/btnVoiceSpeaker"
+                android:layout_width="0dp"
+                android:layout_height="34dp"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
                 android:background="@drawable/bg_chip_inactive"
                 android:gravity="center"
-                android:paddingHorizontal="14dp"
-                android:text="Help &amp; Support"
-                android:textColor="#8696A0"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/chipRoomAnnounce"
-                android:layout_width="wrap_content"
-                android:layout_height="32dp"
-                android:layout_marginStart="8dp"
-                android:background="@drawable/bg_chip_inactive"
-                android:gravity="center"
-                android:paddingHorizontal="14dp"
-                android:text="Announcements"
-                android:textColor="#8696A0"
+                android:text="🔈 Speaker"
+                android:textColor="#60A5FA"
                 android:textSize="12sp"
                 android:textStyle="bold" />
         </LinearLayout>
-    </HorizontalScrollView>
+    </LinearLayout>
 
-    <!-- Community Messages List -->
+    <!-- Channel / Chat Messages -->
     <ScrollView
         android:id="@+id/scrollCommMsgs"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
         android:background="@drawable/bg_chat_wallpaper"
-        android:padding="12dp">
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="8dp">
 
         <LinearLayout
             android:id="@+id/containerCommMsgs"
@@ -163,8 +280,55 @@
             android:orientation="vertical" />
     </ScrollView>
 
-    <!-- Input Bar (Poll + Text + Send with Slow Mode countdown) -->
+    <!-- Reply Preview Bar -->
     <LinearLayout
+        android:id="@+id/layoutCommReplyBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="#152229"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="14dp"
+        android:paddingVertical="6dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/tvCommReplyPreview"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="Replying to…"
+            android:textColor="#A7F3D0"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/btnCommCancelReply"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:paddingHorizontal="8dp"
+            android:text="✕"
+            android:textColor="#8696A0"
+            android:textSize="14sp" />
+    </LinearLayout>
+
+    <!-- Read-Only / Locked Banner -->
+    <TextView
+        android:id="@+id/tvCommReadOnlyBanner"
+        android:layout_width="match_parent"
+        android:layout_height="44dp"
+        android:background="#111B21"
+        android:gravity="center"
+        android:text="📢 Only Admins can post • Tap emojis below messages to react"
+        android:textColor="#94A3B8"
+        android:textSize="12sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
+    <!-- Bottom Input Bar -->
+    <LinearLayout
+        android:id="@+id/layoutCommComposer"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:background="#111B21"
@@ -172,16 +336,6 @@
         android:orientation="horizontal"
         android:paddingHorizontal="10dp"
         android:paddingVertical="8dp">
-
-        <ImageButton
-            android:id="@+id/btnCommPoll"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Create Poll"
-            android:padding="6dp"
-            android:src="@drawable/ic_add"
-            app:tint="#8696A0" />
 
         <ImageButton
             android:id="@+id/btnCommPhoto"
@@ -210,7 +364,7 @@
             android:layout_marginHorizontal="6dp"
             android:layout_weight="1"
             android:background="@drawable/bg_input_bar"
-            android:hint="Message AM Air Community…"
+            android:hint="Message…"
             android:paddingHorizontal="14dp"
             android:singleLine="true"
             android:textColor="@color/white"
@@ -224,7 +378,7 @@
             android:background="@drawable/bg_chip_active"
             android:backgroundTint="#25D366"
             android:gravity="center"
-            android:minWidth="56dp"
+            android:minWidth="58dp"
             android:paddingHorizontal="14dp"
             android:text="Send"
             android:textColor="#0B141A"

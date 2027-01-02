@@ -102,12 +102,6 @@
             android:windowSoftInputMode="adjustResize" />
 
         <activity
-            android:name=".StrangerChatActivity"
-            android:exported="false"
-            android:theme="@style/Theme.AirHybrid.Midnight"
-            android:windowSoftInputMode="adjustResize" />
-
-        <activity
             android:name=".AdminDashboardActivity"
             android:exported="false"
             android:theme="@style/Theme.AirHybrid.Midnight"

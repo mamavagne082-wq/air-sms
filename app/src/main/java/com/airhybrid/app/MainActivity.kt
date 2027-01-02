@@ -51,6 +51,9 @@ import com.airhybrid.app.core.AppTheme
 import com.airhybrid.app.core.AppUpdater
 import com.airhybrid.app.core.CallLogEntry
 import com.airhybrid.app.core.ChatMessage
+import com.airhybrid.app.core.CommunityHubItem
+import com.airhybrid.app.core.CommunityHubRepository
+import com.airhybrid.app.core.CommunityHubType
 import com.airhybrid.app.core.CryptoManager
 import com.airhybrid.app.core.DiscoverUser
 import com.airhybrid.app.core.DriveBackupManager
@@ -229,15 +232,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvSuspendedMessage: TextView
     private lateinit var tvSuspendedDetails: TextView
 
-    // Anonymous Stranger Chat setup views inside Community tab
-    private lateinit var chipMyMale: TextView
-    private lateinit var chipMyFemale: TextView
-    private lateinit var chipMyAnon: TextView
-    private lateinit var chipWantAny: TextView
-    private lateinit var chipWantMale: TextView
-    private lateinit var chipWantFemale: TextView
-    private lateinit var containerStrangerTags: android.widget.LinearLayout
-    private lateinit var btnStartStrangerChat: TextView
+    // Unified Community Hub (Discord Servers + Telegram Channels + Groups)
+    private lateinit var chipHubAll: TextView
+    private lateinit var chipHubServers: TextView
+    private lateinit var chipHubChannels: TextView
+    private lateinit var chipHubGroups: TextView
+    private lateinit var containerCommunityHubs: android.widget.LinearLayout
+    private lateinit var btnFabNewChat: ImageButton
+    private var hubFilterType: CommunityHubType? = null
+    private var allHubItems: List<CommunityHubItem> = emptyList()
 
     // App Lock views
     private lateinit var layoutAppLockScreen: View
@@ -248,9 +251,6 @@ class MainActivity : AppCompatActivity() {
     // Profile views
     private lateinit var tvProfileStatusBubble: TextView
     private lateinit var tvProfileBioBody: TextView
-    private lateinit var tvCommunityCardSub: TextView
-    private lateinit var tvCommunityActionPill: TextView
-    private lateinit var cardGlobalCommunity: View
     private lateinit var tvProfileAvatar: TextView
     private lateinit var ivProfileAvatar: android.widget.ImageView
     private lateinit var tvProfileName: TextView
@@ -617,7 +617,10 @@ class MainActivity : AppCompatActivity() {
             }
         }
         lifecycleScope.launch {
-            store.communityMemberFlow.collect { updateCommunityCard() }
+            CommunityHubRepository.communitiesFlow.collect { list ->
+                allHubItems = list
+                renderCommunityHubList()
+            }
         }
         lifecycleScope.launch {
             store.myEnforcementFlow.collect { enf -> updateSuspensionLockUi(enf) }
@@ -685,47 +688,361 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun updateCommunityCard() {
-        val online = isCurrentlyOnline()
-        cardGlobalCommunity.alpha = if (online) 1.0f else 0.65f
-        if (!online) {
-            tvCommunityCardSub.text = "Internet required • Connect to join or chat"
-            tvCommunityActionPill.text = "Offline"
-        } else if (store.isCommunityMember) {
-            tvCommunityCardSub.text = "Joined as ${store.communityAlias.ifBlank { store.displayName }} • Global chat"
-            tvCommunityActionPill.text = "Open"
-        } else {
-            tvCommunityCardSub.text = "Tap to join • Global chat • Online only"
-            tvCommunityActionPill.text = "Join"
+    private fun setHubFilter(type: CommunityHubType?) {
+        hubFilterType = type
+        listOf(
+            chipHubAll to null,
+            chipHubServers to CommunityHubType.SERVER,
+            chipHubChannels to CommunityHubType.CHANNEL,
+            chipHubGroups to CommunityHubType.GROUP
+        ).forEach { (tv, t) ->
+            val sel = t == type
+            tv.setBackgroundResource(if (sel) R.drawable.bg_chip_active else R.drawable.bg_chip_inactive)
+            tv.setTextColor(android.graphics.Color.parseColor(if (sel) "#0B141A" else "#8696A0"))
+        }
+        renderCommunityHubList()
+    }
+
+    private fun renderCommunityHubList() {
+        if (!::containerCommunityHubs.isInitialized) return
+        val items = when (val f = hubFilterType) {
+            null -> allHubItems
+            else -> allHubItems.filter { it.type == f }
+        }
+        containerCommunityHubs.removeAllViews()
+        val density = resources.displayMetrics.density
+
+        if (items.isEmpty()) {
+            val tv = TextView(this).apply {
+                text = "No rooms in this filter yet.\nTap + below to create a Server, Broadcast Channel, or Group!"
+                setTextColor(android.graphics.Color.parseColor("#8696A0"))
+                textSize = 13.5f
+                gravity = android.view.Gravity.CENTER
+                setPadding(24, (56 * density).toInt(), 24, 24)
+            }
+            containerCommunityHubs.addView(tv)
+            return
+        }
+
+        items.forEach { hub ->
+            val isPinnedGlobal = hub.pinned || hub.id == CommunityHubItem.GLOBAL_SERVER_ID
+            val card = android.widget.LinearLayout(this).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setBackgroundResource(R.drawable.bg_input_bar)
+                backgroundTintList = ColorStateList.valueOf(
+                    android.graphics.Color.parseColor(if (isPinnedGlobal) "#103529" else "#162026")
+                )
+                setPadding((14 * density).toInt(), (13 * density).toInt(), (14 * density).toInt(), (13 * density).toInt())
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = (10 * density).toInt() }
+                setOnClickListener {
+                    if (hub.isBanned(store.username, store.userId, store)) {
+                        Toast.makeText(this@MainActivity, "You are banned from ${hub.name}", Toast.LENGTH_SHORT).show()
+                        return@setOnClickListener
+                    }
+                    CommunityActivity.start(this@MainActivity, hub.id)
+                }
+            }
+
+            val iconTv = TextView(this).apply {
+                text = hub.iconEmoji.ifBlank { "💬" }
+                gravity = android.view.Gravity.CENTER
+                textSize = 20f
+                setBackgroundResource(R.drawable.bg_avatar_circle)
+                backgroundTintList = ColorStateList.valueOf(
+                    android.graphics.Color.parseColor(
+                        when (hub.type) {
+                            CommunityHubType.SERVER -> if (isPinnedGlobal) "#25D366" else "#1E293B"
+                            CommunityHubType.CHANNEL -> "#1E3A5F"
+                            CommunityHubType.GROUP -> "#2A2438"
+                        }
+                    )
+                )
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    (46 * density).toInt(),
+                    (46 * density).toInt()
+                )
+            }
+            card.addView(iconTv)
+
+            val col = android.widget.LinearLayout(this).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    0,
+                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+                    1f
+                ).apply { marginStart = (12 * density).toInt() }
+            }
+
+            val titleTv = TextView(this).apply {
+                val badgeRole = if (hub.verified) StaffRole.ADMIN else StaffRole.USER
+                val pinTag = if (isPinnedGlobal) "📌 " else ""
+                VerifiedBadgeHelper.bindNameWithBadge(this, "$pinTag${hub.name}", badgeRole)
+                setTextColor(android.graphics.Color.WHITE)
+                textSize = 15f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+            }
+            col.addView(titleTv)
+
+            val metaTv = TextView(this).apply {
+                val countLabel = if (hub.type == CommunityHubType.CHANNEL) {
+                    "${hub.subscriberCount} subscribers"
+                } else {
+                    "${hub.subscriberCount} members"
+                }
+                val preview = hub.lastMessagePreview.ifBlank { hub.description }.ifBlank { "Tap to open" }
+                text = "${hub.type.badgeLabel} • $countLabel\n$preview"
+                setTextColor(android.graphics.Color.parseColor(if (isPinnedGlobal) "#A7F3D0" else "#94A3B8"))
+                textSize = 11.5f
+                maxLines = 2
+                setPadding(0, 2, 0, 0)
+            }
+            col.addView(metaTv)
+            card.addView(col)
+
+            val pill = TextView(this).apply {
+                text = if (isPinnedGlobal) "Pinned" else "Open"
+                setTextColor(android.graphics.Color.parseColor(if (isPinnedGlobal) "#0B141A" else "#25D366"))
+                setBackgroundResource(if (isPinnedGlobal) R.drawable.bg_chip_active else R.drawable.bg_chip_inactive)
+                if (isPinnedGlobal) backgroundTintList = ColorStateList.valueOf(android.graphics.Color.parseColor("#25D366"))
+                gravity = android.view.Gravity.CENTER
+                textSize = 11.5f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                setPadding((12 * density).toInt(), (6 * density).toInt(), (12 * density).toInt(), (6 * density).toInt())
+            }
+            card.addView(pill)
+
+            containerCommunityHubs.addView(card)
         }
     }
 
-    private fun onGlobalCommunityCardClick() {
+    private fun showCreateCommunityBottomSheet() {
         if (!isCurrentlyOnline()) {
-            Toast.makeText(this, "Internet connection required for AM Air Community.", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Internet connection required to create a Server, Channel, or Group.", Toast.LENGTH_LONG).show()
             return
         }
-        if (store.isCommunityMember) {
-            startActivity(Intent(this, CommunityActivity::class.java))
-            return
+        val sheet = BottomSheetDialog(this)
+        val density = resources.displayMetrics.density
+        val pad = (22 * density).toInt()
+        val sheetBg = android.graphics.drawable.GradientDrawable().apply {
+            setColor(android.graphics.Color.parseColor("#111B21"))
+            val r = 22f * density
+            cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
         }
-        val aliasInput = EditText(this).apply {
-            hint = "Optional anonymous alias (leave empty for name)"
-            setPadding(48, 28, 48, 12)
+        val root = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            background = sheetBg
+            setPadding(pad, (14 * density).toInt(), pad, (26 * density).toInt())
+        }
+        val titleTv = TextView(this).apply {
+            text = "Create New…"
+            setTextColor(android.graphics.Color.WHITE)
+            textSize = 18f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setPadding(0, 6, 0, (14 * density).toInt())
+        }
+        root.addView(titleTv)
+
+        fun addOptionCard(emoji: String, title: String, subtitle: String, type: CommunityHubType) {
+            val row = android.widget.LinearLayout(this).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setBackgroundResource(R.drawable.bg_input_bar)
+                backgroundTintList = ColorStateList.valueOf(android.graphics.Color.parseColor("#162026"))
+                setPadding((14 * density).toInt(), (14 * density).toInt(), (14 * density).toInt(), (14 * density).toInt())
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = (10 * density).toInt() }
+                setOnClickListener {
+                    sheet.dismiss()
+                    when (type) {
+                        CommunityHubType.SERVER -> showCreateServerOrChannelDialog(CommunityHubType.SERVER)
+                        CommunityHubType.CHANNEL -> showCreateServerOrChannelDialog(CommunityHubType.CHANNEL)
+                        CommunityHubType.GROUP -> showCreatePrivateGroupDialog()
+                    }
+                }
+            }
+            val icon = TextView(this).apply {
+                text = emoji
+                textSize = 22f
+                gravity = android.view.Gravity.CENTER
+                layoutParams = android.widget.LinearLayout.LayoutParams((40 * density).toInt(), (40 * density).toInt())
+            }
+            val textCol = android.widget.LinearLayout(this).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                layoutParams = android.widget.LinearLayout.LayoutParams(0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    .apply { marginStart = (10 * density).toInt() }
+            }
+            textCol.addView(TextView(this).apply {
+                text = title
+                setTextColor(android.graphics.Color.WHITE)
+                textSize = 14.5f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+            })
+            textCol.addView(TextView(this).apply {
+                text = subtitle
+                setTextColor(android.graphics.Color.parseColor("#94A3B8"))
+                textSize = 12f
+                setPadding(0, 3, 0, 0)
+            })
+            row.addView(icon)
+            row.addView(textCol)
+            root.addView(row)
+        }
+
+        addOptionCard(
+            "🏰",
+            "Community Server (Discord-style)",
+            "Multi-channel hub with Announcements, Text Channels & Live Voice Rooms",
+            CommunityHubType.SERVER
+        )
+        addOptionCard(
+            "📣",
+            "Broadcast Channel (Telegram-style)",
+            "Admin-only posting channel where members read, react & view subscriber count",
+            CommunityHubType.CHANNEL
+        )
+        addOptionCard(
+            "👥",
+            "Group Chat (WhatsApp / Messenger-style)",
+            "Pick friends from your contacts, set group icon & name, and chat immediately",
+            CommunityHubType.GROUP
+        )
+
+        sheet.setContentView(root)
+        sheet.show()
+    }
+
+    private fun showCreateServerOrChannelDialog(type: CommunityHubType) {
+        val label = if (type == CommunityHubType.SERVER) "Community Server" else "Broadcast Channel"
+        val etName = EditText(this).apply {
+            hint = "$label name"
+            setPadding(40, 22, 40, 12)
+        }
+        val etEmoji = EditText(this).apply {
+            hint = "Icon emoji (e.g. ${if (type == CommunityHubType.SERVER) "🏰" else "📣"})"
+            setText(if (type == CommunityHubType.SERVER) "🏰" else "📣")
+            setPadding(40, 12, 40, 12)
+        }
+        val etDesc = EditText(this).apply {
+            hint = "Short description"
+            setPadding(40, 12, 40, 12)
+        }
+        val cbPrivate = android.widget.CheckBox(this).apply {
+            text = "Private (Invite code only)"
+            setTextColor(android.graphics.Color.WHITE)
+        }
+        val wrap = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            addView(etName); addView(etEmoji); addView(etDesc); addView(cbPrivate)
         }
         AlertDialog.Builder(this)
-            .setTitle("Join AM Air Community")
-            .setMessage(
-                "Rules: Be respectful • No spam or abuse • Privacy protected\n\n" +
-                    "Only your chosen Display Name/Alias and @username will be visible inside " +
-                    "(never your Gmail or phone number). You can leave anytime."
-            )
-            .setView(aliasInput)
-            .setPositiveButton("Agree & Join") { _, _ ->
-                store.communityAlias = aliasInput.text?.toString().orEmpty()
-                store.isCommunityMember = true
-                updateCommunityCard()
-                startActivity(Intent(this, CommunityActivity::class.java))
+            .setTitle("New $label")
+            .setView(wrap)
+            .setPositiveButton("Create") { _, _ ->
+                val name = etName.text?.toString()?.trim().orEmpty()
+                if (name.isEmpty()) {
+                    Toast.makeText(this, "Enter a name", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                lifecycleScope.launch {
+                    val created = CommunityHubRepository.createCommunityHub(
+                        context = this@MainActivity,
+                        store = store,
+                        name = name,
+                        description = etDesc.text?.toString().orEmpty(),
+                        iconEmoji = etEmoji.text?.toString()?.trim().orEmpty(),
+                        type = type,
+                        isPrivate = cbPrivate.isChecked,
+                        invitedUsernames = emptyList()
+                    )
+                    if (created != null) {
+                        CommunityActivity.start(this@MainActivity, created.id)
+                    } else {
+                        Toast.makeText(this@MainActivity, "Failed to create $label (check internet)", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun showCreatePrivateGroupDialog() {
+        val contacts = store.getPeers()
+            .filter { it.id != AppStore.SAVED_MESSAGES_KEY && !it.isGroup && it.username.isNotBlank() }
+        val checked = BooleanArray(contacts.size)
+        val etName = EditText(this).apply {
+            hint = "Group name"
+            setPadding(40, 22, 40, 12)
+        }
+        val etEmoji = EditText(this).apply {
+            hint = "Group icon emoji (e.g. 👥)"
+            setText("👥")
+            setPadding(40, 12, 40, 12)
+        }
+        val wrap = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            addView(etName); addView(etEmoji)
+        }
+        val builder = AlertDialog.Builder(this)
+            .setTitle("New Community Group Chat")
+            .setView(wrap)
+        if (contacts.isNotEmpty()) {
+            val labels = contacts.map { "${it.displayTitle()} (@${it.username})" }.toTypedArray()
+            builder.setMultiChoiceItems(labels, checked) { _, which, isChecked ->
+                checked[which] = isChecked
+            }
+        }
+        builder.setPositiveButton("Create Group") { _, _ ->
+            val name = etName.text?.toString()?.trim().orEmpty()
+            if (name.isEmpty()) {
+                Toast.makeText(this, "Enter a group name", Toast.LENGTH_SHORT).show()
+                return@setPositiveButton
+            }
+            val selectedUsers = contacts.filterIndexed { i, _ -> checked[i] }.map { it.username }
+            lifecycleScope.launch {
+                val created = CommunityHubRepository.createCommunityHub(
+                    context = this@MainActivity,
+                    store = store,
+                    name = name,
+                    description = "Group Chat (${selectedUsers.size + 1} members)",
+                    iconEmoji = etEmoji.text?.toString()?.trim().orEmpty().ifBlank { "👥" },
+                    type = CommunityHubType.GROUP,
+                    isPrivate = true,
+                    invitedUsernames = selectedUsers
+                )
+                if (created != null) {
+                    CommunityActivity.start(this@MainActivity, created.id)
+                } else {
+                    Toast.makeText(this@MainActivity, "Failed to create group", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        builder.setNegativeButton(R.string.cancel, null).show()
+    }
+
+    private fun showJoinByInviteCodeDialog() {
+        val input = EditText(this).apply {
+            hint = "Enter 8-character Invite Code (e.g. AMGLOBAL)"
+            setPadding(44, 24, 44, 12)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Join via Invite Code")
+            .setView(input)
+            .setPositiveButton("Join") { _, _ ->
+                val code = input.text?.toString()?.trim().orEmpty()
+                lifecycleScope.launch {
+                    val hub = CommunityHubRepository.joinByInviteCode(this@MainActivity, store, code)
+                    if (hub != null) {
+                        CommunityActivity.start(this@MainActivity, hub.id)
+                    } else {
+                        Toast.makeText(this@MainActivity, "Invite code not found or restricted", Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
             .setNegativeButton(R.string.cancel, null)
             .show()
@@ -929,23 +1246,18 @@ class MainActivity : AppCompatActivity() {
         tvSuspendedMessage = findViewById(R.id.tvSuspendedMessage)
         tvSuspendedDetails = findViewById(R.id.tvSuspendedDetails)
 
-        chipMyMale = findViewById(R.id.chipMyMale)
-        chipMyFemale = findViewById(R.id.chipMyFemale)
-        chipMyAnon = findViewById(R.id.chipMyAnon)
-        chipWantAny = findViewById(R.id.chipWantAny)
-        chipWantMale = findViewById(R.id.chipWantMale)
-        chipWantFemale = findViewById(R.id.chipWantFemale)
-        containerStrangerTags = findViewById(R.id.containerStrangerTags)
-        btnStartStrangerChat = findViewById(R.id.btnStartStrangerChat)
+        chipHubAll = findViewById(R.id.chipHubAll)
+        chipHubServers = findViewById(R.id.chipHubServers)
+        chipHubChannels = findViewById(R.id.chipHubChannels)
+        chipHubGroups = findViewById(R.id.chipHubGroups)
+        containerCommunityHubs = findViewById(R.id.containerCommunityHubs)
+        btnFabNewChat = findViewById(R.id.btnFabNewChat)
 
         layoutAppLockScreen = findViewById(R.id.layoutAppLockScreen)
         etAppLockPin = findViewById(R.id.etAppLockPin)
 
         tvProfileStatusBubble = findViewById(R.id.tvProfileStatusBubble)
         tvProfileBioBody = findViewById(R.id.tvProfileBioBody)
-        tvCommunityCardSub = findViewById(R.id.tvCommunityCardSub)
-        tvCommunityActionPill = findViewById(R.id.tvCommunityActionPill)
-        cardGlobalCommunity = findViewById(R.id.cardGlobalCommunity)
         tvProfileAvatar = findViewById(R.id.tvProfileAvatar)
         ivProfileAvatar = findViewById(R.id.ivProfileAvatar)
         tvProfileName = findViewById(R.id.tvProfileName)
@@ -1140,9 +1452,19 @@ class MainActivity : AppCompatActivity() {
         // --- Home Header & Overflow Menu ---
         findViewById<View>(R.id.btnHomeCamera).setOnClickListener { openCameraShortcut() }
         findViewById<View>(R.id.btnHomeMenu).setOnClickListener { showHomeOverflowMenu(it) }
-        findViewById<View>(R.id.cardGlobalCommunity).setOnClickListener { onGlobalCommunityCardClick() }
         findViewById<View>(R.id.cardProfileBio).setOnClickListener { showEditStatusDialog() }
-        findViewById<View>(R.id.btnFabNewChat).setOnClickListener { showAddContactDialog(isGroup = false) }
+        btnFabNewChat.setOnClickListener {
+            if (currentTab == HomeTab.COMMUNITY) {
+                showCreateCommunityBottomSheet()
+            } else {
+                showAddContactDialog(isGroup = false)
+            }
+        }
+        chipHubAll.setOnClickListener { setHubFilter(null) }
+        chipHubServers.setOnClickListener { setHubFilter(CommunityHubType.SERVER) }
+        chipHubChannels.setOnClickListener { setHubFilter(CommunityHubType.CHANNEL) }
+        chipHubGroups.setOnClickListener { setHubFilter(CommunityHubType.GROUP) }
+        findViewById<View>(R.id.btnJoinInviteCode).setOnClickListener { showJoinByInviteCodeDialog() }
 
         // --- Search bar ---
         etSearchChats.addTextChangedListener(object : TextWatcher {
@@ -1186,7 +1508,6 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<View>(R.id.navRequests).setOnClickListener { selectTab(HomeTab.REQUESTS) }
         findViewById<View>(R.id.navCalls).setOnClickListener { selectTab(HomeTab.CALLS) }
-        setupStrangerSetupUi()
 
         // --- Chat Screen ---
         findViewById<View>(R.id.btnChatBack).setOnClickListener { closeChat() }
@@ -1561,6 +1882,7 @@ class MainActivity : AppCompatActivity() {
         layoutProfileScreen.visibility = View.GONE
         selectTab(currentTab)
         refreshPeersList()
+        CommunityHubRepository.startHubListSync(this, store)
         updateSuspensionLockUi(store.getMyActiveRestriction())
         if (DriveBackupManager.shouldRunAutoBackup(this, store)) {
             lifecycleScope.launch {
@@ -1595,7 +1917,11 @@ class MainActivity : AppCompatActivity() {
             HomeTab.CALLS -> "Calls"
         }
 
-        if (tab == HomeTab.COMMUNITY) updateCommunityCard()
+        btnFabNewChat.visibility = if (tab == HomeTab.CHATS || tab == HomeTab.COMMUNITY) View.VISIBLE else View.GONE
+        if (tab == HomeTab.COMMUNITY) {
+            CommunityHubRepository.startHubListSync(this, store)
+            renderCommunityHubList()
+        }
         if (tab == HomeTab.REQUESTS) {
             relayService?.onlineTransport?.publishDirectoryPresenceNow()
             refreshDiscoverDirectory(store.getDiscoverUsers())
@@ -2650,7 +2976,6 @@ class MainActivity : AppCompatActivity() {
         }
 
         val online = isCurrentlyOnline()
-        updateCommunityCard()
         val storiesByKey = if (online) {
             store.getActiveStories().filterNot { it.isMine }.associateBy { it.peerKey }
         } else emptyMap()
@@ -4164,95 +4489,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // ==================== STRANGER CHAT SETUP, REPORTING & ENFORCEMENT ====================
-
-    private fun setupStrangerSetupUi() {
-        fun refreshGenderChips() {
-            val g = store.strangerMyGender
-            listOf(chipMyMale to "Male", chipMyFemale to "Female", chipMyAnon to "Anonymous").forEach { (tv, valStr) ->
-                val sel = g.equals(valStr, true)
-                tv.setBackgroundResource(if (sel) R.drawable.bg_chip_active else R.drawable.bg_chip_inactive)
-                tv.setTextColor(android.graphics.Color.parseColor(if (sel) "#0B141A" else "#8696A0"))
-            }
-            val w = store.strangerInterestedIn
-            listOf(chipWantAny to "Anyone", chipWantMale to "Male", chipWantFemale to "Female").forEach { (tv, valStr) ->
-                val sel = w.equals(valStr, true)
-                tv.setBackgroundResource(if (sel) R.drawable.bg_chip_active else R.drawable.bg_chip_inactive)
-                tv.setTextColor(android.graphics.Color.parseColor(if (sel) "#0B141A" else "#8696A0"))
-            }
-        }
-        chipMyMale.setOnClickListener { store.strangerMyGender = "Male"; refreshGenderChips() }
-        chipMyFemale.setOnClickListener { store.strangerMyGender = "Female"; refreshGenderChips() }
-        chipMyAnon.setOnClickListener { store.strangerMyGender = "Anonymous"; refreshGenderChips() }
-        chipWantAny.setOnClickListener { store.strangerInterestedIn = "Anyone"; refreshGenderChips() }
-        chipWantMale.setOnClickListener { store.strangerInterestedIn = "Male"; refreshGenderChips() }
-        chipWantFemale.setOnClickListener { store.strangerInterestedIn = "Female"; refreshGenderChips() }
-        refreshGenderChips()
-
-        val tagOptions = listOf(
-            "Bangla", "English", "Chatting",
-            "Music", "Story", "Gaming",
-            "Movies", "Tech", "Travel",
-            "Study", "Poetry", "Friends"
-        )
-        fun renderTagChips() {
-            containerStrangerTags.removeAllViews()
-            val selected = store.strangerInterests.toMutableSet()
-            tagOptions.chunked(3).forEach { rowTags ->
-                val row = android.widget.LinearLayout(this).apply {
-                    orientation = android.widget.LinearLayout.HORIZONTAL
-                    layoutParams = android.widget.LinearLayout.LayoutParams(
-                        android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
-                        android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { bottomMargin = (8 * resources.displayMetrics.density).toInt() }
-                }
-                rowTags.forEachIndexed { idx, tag ->
-                    val isOn = selected.contains(tag)
-                    val tv = TextView(this).apply {
-                        text = tag
-                        gravity = android.view.Gravity.CENTER
-                        textSize = 12f
-                        setTypeface(null, android.graphics.Typeface.BOLD)
-                        setBackgroundResource(if (isOn) R.drawable.bg_chip_active else R.drawable.bg_chip_inactive)
-                        setTextColor(android.graphics.Color.parseColor(if (isOn) "#0B141A" else "#8696A0"))
-                        layoutParams = android.widget.LinearLayout.LayoutParams(
-                            0,
-                            (34 * resources.displayMetrics.density).toInt(),
-                            1f
-                        ).apply {
-                            if (idx > 0) marginStart = (6 * resources.displayMetrics.density).toInt()
-                        }
-                        setOnClickListener {
-                            val next = store.strangerInterests.toMutableSet()
-                            if (next.contains(tag)) next.remove(tag) else next.add(tag)
-                            store.strangerInterests = next
-                            renderTagChips()
-                        }
-                    }
-                    row.addView(tv)
-                }
-                containerStrangerTags.addView(row)
-            }
-        }
-        renderTagChips()
-
-        btnStartStrangerChat.setOnClickListener {
-            if (store.isAccountRestricted()) {
-                Toast.makeText(this, "Your account is currently suspended.", Toast.LENGTH_LONG).show()
-                return@setOnClickListener
-            }
-            if (!isCurrentlyOnline()) {
-                Toast.makeText(this, "Internet connection required for Anonymous Stranger Chat.", Toast.LENGTH_LONG).show()
-                return@setOnClickListener
-            }
-            StrangerChatActivity.start(
-                context = this,
-                myGender = store.strangerMyGender,
-                wantGender = store.strangerInterestedIn,
-                interests = ArrayList(store.strangerInterests)
-            )
-        }
-    }
+    // ==================== MODERATION & ENFORCEMENT ====================
 
     private fun updateSuspensionLockUi(enf: AccountEnforcement?) {
         val active = store.isSignedIn && !store.isOwner && enf != null && enf.isActiveRestriction()

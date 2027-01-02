@@ -1,29 +1,26 @@
 # AM Air sms — Global Messaging, Community & WebRTC Calling 🚀
 
-[![Latest Release](https://img.shields.io/badge/Latest%20Release-v4.0.0-25D366?style=for-the-badge)](https://github.com/mamavagne082-wq/air-sms/releases/latest)
+[![Latest Release](https://img.shields.io/badge/Latest%20Release-v4.1.0-25D366?style=for-the-badge)](https://github.com/mamavagne082-wq/air-sms/releases/latest)
 [![Platform](https://img.shields.io/badge/Android-7.0%2B%20(API%2024%E2%80%9334)-1877F2?style=for-the-badge)](https://github.com/mamavagne082-wq/air-sms/releases/latest)
 
-**AM Air sms** একটি WhatsApp / Messenger / Telegram-হাইব্রিড প্রাইভেসি-ফার্স্ট মেসেজিং ও কলিং অ্যাপ। এটি **Online-First (Firebase Firestore/FCM + MQTT-over-WSS + Cloudflare Realtime TURN)** এবং Bluetooth-মুক্ত **Wi-Fi Direct / NSD MeshRelayManager (Offline-to-Online Bridge)**-এর মাধ্যমে **Android 7.0 থেকে 15** পর্যন্ত সব ফোনে দ্রুত কাজ করে।
+**AM Air sms** একটি WhatsApp / Messenger / Telegram / Discord-হাইব্রিড প্রাইভেসি-ফার্স্ট মেসেজিং, কমিউনিটি ও কলিং অ্যাপ। এটি **Firebase (Firestore + Auth + FCM) + MQTT-over-WSS + Cloudflare Realtime TURN** এবং Bluetooth-মুক্ত **Wi-Fi Direct / NSD MeshRelayManager (Offline-to-Online Bridge)**-এর মাধ্যমে **Android 7.0 থেকে 15** পর্যন্ত সব ফোনে দ্রুত কাজ করে।
 
 ---
 
-## ✨ মূল ফিচারসমূহ (`v4.0.0`)
+## ✨ মূল ফিচারসমূহ (`v4.1.0`)
 
-- **Zero Startup Popups & ১০০% Bluetooth-মুক্ত:** অ্যাপ ওপেন করলে অনলাইনে কোনো Bluetooth, Wi-Fi, Hotspot বা Location পপআপ আসে না; Firebase + Cloudflare TURN নীরবে কাজ করে।
-- **Quick Share / SHAREit স্টাইল অফলাইন প্রম্পট:** কেবল সত্যিকারের ইন্টারনেট না থাকলে (`!hasInternet`) মেসেজ `PENDING_MESH`-এ কিউ হয়ে `Enable Offline Mode` শীট দেখায়; এক ট্যাপে Wi-Fi + Location অন করা যায় এবং নেট ফিরলে অটো-হাইড হয়ে Firebase-এ সিঙ্ক হয়।
+- **Unified Community Hub (Discord + Telegram + Group Chat):** স্পিনিং Stranger Chat সরিয়ে Firebase Firestore-ব্যাকড **Servers** (Announcements, `#general`/`#media` Text Channels ও **Cloudflare TURN WebRTC Voice Rooms**), **Broadcast Channels** (Telegram স্টাইল রিঅ্যাকশন ও সাবস্ক্রাইবার সংখ্যা), এবং **Group Chats** (`All | Servers | Channels | Groups` ফিল্টার ও পিন্ড **AM Air Global Rooms**, `Bangla Adda`, `Tech & AI`, `Gaming Zone`, `Study & Help`)।
+- **শক্তিশালী রোল ও মডারেশন কন্ট্রোল:** সার্ভার/চ্যানেল/গ্রুপের মধ্যে Lock Chat, Kick/Ban, Admin/Moderator নিয়োগ, Voice Room Force-Mute Mic, পিন/ডিলিট মেসেজ, চ্যানেল তৈরি/মুছা, ও Blue Verified (`✓`) ব্যাজ।
+- **Zero Startup Popups & ১০০% Bluetooth-মুক্ত:** অ্যাপ ওপেন করলে অনলাইনে কোনো Bluetooth, Wi-Fi, Hotspot বা Location পপআপ আসে না; কেবল ইন্টারনেট না থাকলে Quick Share স্টাইল `Enable Offline Mode` শীট দেখায়।
 - **Wi-Fi Direct + LAN ব্রিজ রিলে (`MeshRelayManager`):** Bluetooth ছাড়াই সর্বোচ্চ ৪ হপ পর্যন্ত এনক্রিপ্টেড অফলাইন রিলে; কাছের কোনো AM Air sms ফোনে ইন্টারনেট থাকলে সেটি সাইলেন্ট Bridge Node হিসেবে Firebase Firestore-এ পৌঁছে দেয়।
 - **আল্ট্রা-লো-ল্যাটেন্সি WebRTC + Cloudflare TURN (`turn.cloudflare.com`):** ৩০–৬০ ms লো-ল্যাটেন্সি **Opus (48 kHz, FEC, DTX অফ)** ভয়েস ও নেটওয়ার্ক-অ্যাডাপ্টিভ **HD ভিডিও কল**।
-- **গ্লোবাল `"online"` প্রেজেন্স ও তাৎক্ষণিক ডেলিভারি (`✓✓`):** Robi / Banglalink / GP / Wi-Fi সব নেটওয়ার্কে MQTT **LWT + Retained Presence** এবং `NetworkCallback` অটো-রিকানেক্ট।
-- **Facebook / Instagram-স্টাইল Blue Verified ব্যাজ (`✓`), Paid Plans ও লাইভ RBAC:** Owner (গোল্ড), Admin / Verified Subscriber (`1M / 1Y / Lifetime / Manual`), ও Moderator (টিল শিল্ড) ব্যাজ; **Trust & Safety Admin Dashboard**।
-- **Anonymous Stranger Chat ও AM Air Community:** `Chats • Community • Requests • Calls` ৪-ট্যাব নেভিগেশন, ইন্টারেস্ট-ম্যাচড অ্যানোনিমাস Stranger Chat (ব্যাজহীন)।
-- **E2EE ও প্রাইভেট Google Drive ব্যাকআপ (`appDataFolder`):** AES-256-GCM + ECDH (`secp256r1`); `.ambak` ও Drive এনক্রিপ্টেড চ্যাট ব্যাকআপ।
-- **ডুয়াল-ABI রিলিজ APK ও ইন-অ্যাপ অটো-আপডেটার:** নতুন ৬৪-বিট (`arm64-v8a`) ও পুরোনো ৩২-বিট (`armeabi-v7a`) ফোনের জন্য আলাদা `< 20 MB` APK।
+- **Paid Verified Plans & 3-Tier Global RBAC:** Owner (`@alaminislam3829` | `985487`), Paid Verified (`1M / 1Y / Lifetime / Manual`), Google Drive প্রাইভেট `appDataFolder` ব্যাকআপ ও ইন-অ্যাপ অটো-আপডেটার।
 
 ---
 
-## 📥 Download Dual ABI APKs (`v4.0.0`)
+## 📥 Download Dual ABI APKs (`v4.1.0`)
 
-👉 **[ডাউনলোড করুন: AM Air sms Latest Release (v4.0.0)](https://github.com/mamavagne082-wq/air-sms/releases/latest)**
+👉 **[ডাউনলোড করুন: AM Air sms Latest Release (v4.1.0)](https://github.com/mamavagne082-wq/air-sms/releases/latest)**
 
 - **নতুন 64-bit ফোন (Android 10–15):** [`app-arm64-v8a-release.apk`](https://github.com/mamavagne082-wq/air-sms/releases/latest/download/app-arm64-v8a-release.apk)
 - **পুরোনো 32-bit ফোন (Android 7/8/9):** [`app-armeabi-v7a-release.apk`](https://github.com/mamavagne082-wq/air-sms/releases/latest/download/app-armeabi-v7a-release.apk)
