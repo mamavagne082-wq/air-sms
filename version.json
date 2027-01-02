@@ -4,5 +4,5 @@
   "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.7.0/app-arm64-v8a-release.apk",
   "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.7.0/app-armeabi-v7a-release.apk",
   "changelog": "Free Fire-style 10-Digit Sequential UID System (v4.7.0): Locked Owner @alaminislam3829 ID permanently to 0000000001; reserved 0000000002-0000000050 for official staff/system accounts; atomic Firebase Firestore transaction counter (system/counters.lastUserId) assigning new signups from 0000000051+; safe Owner one-time migration tool for legacy 6-digit accounts in Admin Dashboard; and instant 10-digit UID / numeric search & tap-to-copy profile ID across Friends, Chats, Invite Sheet, and User Profiles.",
-  "apkSizeBytes": 15609347
+  "apkSizeBytes": 15625731
 }
