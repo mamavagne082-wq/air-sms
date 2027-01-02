@@ -4,5 +4,5 @@
   "arm64Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.2.0/app-arm64-v8a-release.apk",
   "arm32Url": "https://github.com/mamavagne082-wq/air-sms/releases/download/v4.2.0/app-armeabi-v7a-release.apk",
   "changelog": "Authentic Discord 2-Column Community Hub (v4.2.0): Left #1E1F22 Server Rail (DM Home toggle, active white pill, server badges, live speaker indicators, pinned green + Create button) + Right #2B2D31 Channel Tree (WELCOME / ENTRANCE / CHAT / VOICE ROOMS) & Messages view (Telegram Broadcast Channels + Private Group Chats), Server Settings & Moderation, Cloudflare TURN Voice Rooms, zero startup popups & Bluetooth-free Wi-Fi+Location Mesh Relay.",
-  "apkSizeBytes": 15456855
+  "apkSizeBytes": 15475395
 }
